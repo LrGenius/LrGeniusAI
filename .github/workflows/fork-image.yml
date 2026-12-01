@@ -2,7 +2,13 @@
 # of this fork and publishes them, so the fork can run its own build without
 # cutting a release. Not meant for upstream (the job skips LrGenius/LrGeniusAI).
 #
-# Run it from the default branch and name the branch to build in `ref`:
+# It runs by itself on every push to the default branch that touches the
+# backend, the plugin or this file, and publishes the default image for
+# aarch64 as <branch>-aarch64 (here: main-aarch64), so a Docker host that
+# follows that tag needs only `pull` and `up` after a merge.
+#
+# To build another branch, variant or architecture, run it by hand from the
+# default branch and name the branch to build in `ref`:
 #
 #   gh workflow run fork-image.yml -f ref=feat/virtual-copy-identity
 #
@@ -24,6 +30,12 @@
 name: Fork image and plugin
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - "server-rs/**"
+      - "plugin/**"
+      - ".github/workflows/fork-image.yml"
   workflow_dispatch:
     inputs:
       ref:
@@ -42,7 +54,7 @@ on:
         default: aarch64
 
 concurrency:
-  group: fork-image-${{ inputs.ref }}-${{ inputs.variant }}-${{ inputs.arch }}
+  group: fork-image-${{ inputs.ref || github.ref_name }}-${{ (inputs.variant || 'none') }}-${{ (inputs.arch || 'aarch64') }}
   cancel-in-progress: true
 
 permissions:
@@ -51,26 +63,28 @@ permissions:
 jobs:
   image:
     if: github.repository != 'LrGenius/LrGeniusAI'
-    name: Image (${{ inputs.variant }}, ${{ inputs.arch }})
+    name: Image (${{ (inputs.variant || 'none') }}, ${{ (inputs.arch || 'aarch64') }})
     # Native ARM runners: emulating arm64 under QEMU is many times slower for
     # a Rust build of this size.
-    runs-on: ${{ inputs.arch == 'x64' && 'ubuntu-latest' || 'ubuntu-24.04-arm' }}
-    timeout-minutes: ${{ inputs.variant == 'cuda' && 300 || (inputs.variant == 'vulkan' && 150 || 90) }}
+    runs-on: ${{ (inputs.arch || 'aarch64') == 'x64' && 'ubuntu-latest' || 'ubuntu-24.04-arm' }}
+    timeout-minutes: ${{ (inputs.variant || 'none') == 'cuda' && 300 || ((inputs.variant || 'none') == 'vulkan' && 150 || 90) }}
     permissions:
       contents: read
       packages: write
     env:
-      VARIANT: ${{ inputs.variant }}
-      ARCH: ${{ inputs.arch }}
-      REF: ${{ inputs.ref }}
+      # A push has no inputs: build the pushed commit, named after its branch,
+      # as the default image for aarch64.
+      VARIANT: ${{ (inputs.variant || 'none') }}
+      ARCH: ${{ (inputs.arch || 'aarch64') }}
+      REF: ${{ inputs.ref || github.ref_name }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ inputs.ref || github.sha }}
 
       - name: Free disk space
-        if: inputs.variant != 'none'
+        if: (inputs.variant || 'none') != 'none'
         shell: bash
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
@@ -116,13 +130,13 @@ jobs:
           platforms: ${{ steps.meta.outputs.platform }}
           push: true
           build-args: |
-            LLAMACPP=${{ inputs.variant }}
+            LLAMACPP=${{ (inputs.variant || 'none') }}
             LRG_BACKEND_VERSION=0.0.0-dev
             LRG_BACKEND_RELEASE_TAG=${{ steps.meta.outputs.release_tag }}
             LRG_BACKEND_BUILD=${{ steps.meta.outputs.build }}
           tags: ${{ steps.meta.outputs.tags }}
-          cache-from: type=gha,scope=fork-image-${{ inputs.variant }}-${{ inputs.arch }}
-          cache-to: type=gha,mode=min,scope=fork-image-${{ inputs.variant }}-${{ inputs.arch }}
+          cache-from: type=gha,scope=fork-image-${{ (inputs.variant || 'none') }}-${{ (inputs.arch || 'aarch64') }}
+          cache-to: type=gha,mode=min,scope=fork-image-${{ (inputs.variant || 'none') }}-${{ (inputs.arch || 'aarch64') }}
 
       - name: Summary
         shell: bash
@@ -146,7 +160,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ inputs.ref || github.sha }}
 
       # Info.lua keeps its 9.9.9 placeholder on purpose; see the top of this file.
       - name: Prepare the plugin folder
