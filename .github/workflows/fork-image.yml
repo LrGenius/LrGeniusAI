@@ -82,6 +82,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref || github.sha }}
+          # History (trees, no blobs) for the sha-<built> tag below.
+          fetch-depth: 0
+          filter: blob:none
 
       - name: Free disk space
         if: (inputs.variant || 'none') != 'none'
@@ -99,13 +102,20 @@ jobs:
           set -euo pipefail
           OWNER_LC=$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
           IMAGE="ghcr.io/${OWNER_LC}/lrgeniusai"
-          SHA=$(git rev-parse --short=7 HEAD)
+          SHA=$(git rev-parse HEAD | cut -c1-7)
           REF_SLUG=$(echo "$REF" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9._-]+/-/g; s/^[-.]+//; s/-+$//' | cut -c1-100)
           SUFFIX=""
           if [[ "$VARIANT" != "none" ]]; then SUFFIX="-${VARIANT}"; fi
           if [[ "$ARCH" == "x64" ]]; then PLATFORM="linux/amd64"; else PLATFORM="linux/arm64"; fi
+          TAGS="${IMAGE}:${REF_SLUG}${SUFFIX}-${ARCH},${IMAGE}:sha-${SHA}${SUFFIX}-${ARCH}"
+          # Also tag the newest first-parent commit that touched what this
+          # builds: what fork/lrgenius.zsh asks for. A push of several commits
+          # builds only its tip, which may touch only fork/ or docs; along the
+          # first-parent line these paths are the same at both commits.
+          BUILT=$(git log -1 --first-parent --format=%H HEAD -- server-rs plugin .github/workflows/fork-image.yml | cut -c1-7)
+          if [[ -n "$BUILT" && "$BUILT" != "$SHA" ]]; then TAGS="${TAGS},${IMAGE}:sha-${BUILT}${SUFFIX}-${ARCH}"; fi
           {
-            echo "tags=${IMAGE}:${REF_SLUG}${SUFFIX}-${ARCH},${IMAGE}:sha-${SHA}${SUFFIX}-${ARCH}"
+            echo "tags=${TAGS}"
             echo "first_tag=${IMAGE}:${REF_SLUG}${SUFFIX}-${ARCH}"
             echo "platform=${PLATFORM}"
             echo "release_tag=v0.0.0-dev-${SHA}"
@@ -171,7 +181,7 @@ jobs:
           mkdir -p build
           cp -r plugin/LrGeniusAI.lrdevplugin build/
           cp LICENSE build/LrGeniusAI.lrdevplugin/
-          echo "sha=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD | cut -c1-7)" >> "$GITHUB_OUTPUT"
 
       - name: Upload the plugin
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

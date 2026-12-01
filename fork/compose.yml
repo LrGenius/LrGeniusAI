@@ -1,0 +1,47 @@
+# Fork only: the backend container for Lightroom Classic on a Mac, run by the
+# `lrgenius` helper (fork/lrgenius.zsh). Don't run it with plain `docker compose`:
+# the helper sets every variable below from ~/.config/lrgenius/env and picks the
+# image that matches the plugin it runs (see fork/README.md).
+#
+# The plugin's Backend Server URL is http://localhost:19819, its "same computer"
+# mode. The agent bridge (MCP) needs that mode: its routes only accept requests
+# addressed to 127.0.0.1/localhost. In that mode the plugin sends Mac paths, so
+# the container mirrors them:
+#   - Index: the plugin's custom DB location is LRGENIUS_INDEX_DIR, an empty
+#     folder on the Mac. The lrgenius-data volume is mounted at that same path,
+#     so the index (<path>/lrgenius-lance) lands in the volume. Without it the
+#     server writes the index into the container's throwaway layer.
+#   - Originals: LRGENIUS_ORIGINALS is mounted read-only at the same path, so
+#     files sent by path (culling) can be read.
+#   - Agent previews: the Mac temp folder Lightroom renders view_photo JPEGs
+#     into; mounted under /var and /private/var, as /var is a symlink on macOS.
+# The index can't live on an exFAT drive: LanceDB needs atomic renames, which
+# exFAT does not provide through OrbStack/Docker Desktop. `lrgenius backup`
+# copies the volume to LRGENIUS_BACKUPS.
+#
+# restart "no": it runs only while started, never by itself at login.
+# Published on 127.0.0.1 only.
+
+name: lrgenius
+
+services:
+  geniusai-server:
+    image: ${LRGENIUS_IMAGE:?run via the lrgenius helper}
+    container_name: geniusai-server
+    restart: "no"
+    ports:
+      - "127.0.0.1:19819:19819"
+    volumes:
+      - "lrgenius-data:/data"
+      - "lrgenius-data:${LRGENIUS_INDEX_DIR:?set in ~/.config/lrgenius/env}"
+      - "${LRGENIUS_MODELS:?set in ~/.config/lrgenius/env}:/models"
+      - "${LRGENIUS_ORIGINALS:?set in ~/.config/lrgenius/env}:${LRGENIUS_ORIGINALS}:ro"
+      - "/private${LRGENIUS_PREVIEWS:?run via the lrgenius helper}:${LRGENIUS_PREVIEWS}"
+      - "/private${LRGENIUS_PREVIEWS}:/private${LRGENIUS_PREVIEWS}"
+    environment:
+      - GENIUSAI_HOST=0.0.0.0
+      - GENIUSAI_PORT=19819
+
+volumes:
+  lrgenius-data:
+    name: lrgenius-data
