@@ -41,6 +41,16 @@ services:
     environment:
       - GENIUSAI_HOST=0.0.0.0
       - GENIUSAI_PORT=19819
+      # The image sets LRG_* paths into /models for SigLIP, faces, aesthetic and
+      # BioCLIP, not for these: without them they default to
+      # $HOME/.cache/lrgenius/models inside the container and are lost on every
+      # recreate. (The GBIF species-link cache, $HOME/.cache/lrgenius/
+      # species_links.json, is still lost then; it refills from the network.)
+      - LRG_FACE_MESH_ONNX=/models/face_state/face_mesh_v2.onnx
+      - LRG_FACE_BLENDSHAPES_ONNX=/models/face_state/face_blendshapes_v2.onnx
+      - LRG_SUBJECT_ONNX=/models/subject/subject_rfdetr_seg_nano.onnx
+      - LRG_AURAFACE_ONNX=/models/face/auraface_glintr100.onnx
+      - LRG_FACE_RECOGNIZER_FILE=/models/face/face_recognizer.txt
 
 volumes:
   lrgenius-data:
