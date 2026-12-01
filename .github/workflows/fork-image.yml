@@ -1,0 +1,167 @@
+# Fork only: builds the backend image and the matching plugin from any branch
+# of this fork and publishes them, so the fork can run its own build without
+# cutting a release. Not meant for upstream (the job skips LrGenius/LrGeniusAI).
+#
+# Run it from the default branch and name the branch to build in `ref`:
+#
+#   gh workflow run fork-image.yml -f ref=feat/virtual-copy-identity
+#
+# A workflow_dispatch workflow has to live on the default branch, and runs as
+# that branch has it, so the branch being built does not need this file.
+#
+# Both halves carry the dev version: the image reports 0.0.0-dev, and the
+# plugin keeps the 9.9.9 placeholder it has in git. The backend accepts that
+# pair (lrg-common/src/version.rs, the dev fallback), and the plugin's update
+# check never offers an upstream release over it, so an update cannot replace
+# the fork's code by accident.
+#
+# Image: ghcr.io/<owner>/lrgeniusai:<branch>[-<variant>]-<arch>, plus a
+# sha-<commit> tag. The first push creates the package as private; make it
+# public in the package settings, or `docker login ghcr.io` to pull it.
+# Plugin: the run's artifact "lrgenius-plugin-<commit>", a zip holding the
+# LrGeniusAI.lrdevplugin folder.
+
+name: Fork image and plugin
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch, tag or commit to build"
+        type: string
+        default: main
+      variant:
+        description: "Local-model engine in the image: none (CPU, the default image), vulkan or cuda"
+        type: choice
+        options: [none, vulkan, cuda]
+        default: none
+      arch:
+        description: "aarch64 (Apple silicon, ARM servers) or x64"
+        type: choice
+        options: [aarch64, x64]
+        default: aarch64
+
+concurrency:
+  group: fork-image-${{ inputs.ref }}-${{ inputs.variant }}-${{ inputs.arch }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    if: github.repository != 'LrGenius/LrGeniusAI'
+    name: Image (${{ inputs.variant }}, ${{ inputs.arch }})
+    # Native ARM runners: emulating arm64 under QEMU is many times slower for
+    # a Rust build of this size.
+    runs-on: ${{ inputs.arch == 'x64' && 'ubuntu-latest' || 'ubuntu-24.04-arm' }}
+    timeout-minutes: ${{ inputs.variant == 'cuda' && 300 || (inputs.variant == 'vulkan' && 150 || 90) }}
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VARIANT: ${{ inputs.variant }}
+      ARCH: ${{ inputs.arch }}
+      REF: ${{ inputs.ref }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Free disk space
+        if: inputs.variant != 'none'
+        shell: bash
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/share/powershell
+          sudo docker image prune --all --force >/dev/null
+          df -h /
+
+      - name: Image name, tags and version
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          OWNER_LC=$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
+          IMAGE="ghcr.io/${OWNER_LC}/lrgeniusai"
+          SHA=$(git rev-parse --short=7 HEAD)
+          REF_SLUG=$(echo "$REF" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9._-]+/-/g; s/^[-.]+//; s/-+$//' | cut -c1-100)
+          SUFFIX=""
+          if [[ "$VARIANT" != "none" ]]; then SUFFIX="-${VARIANT}"; fi
+          if [[ "$ARCH" == "x64" ]]; then PLATFORM="linux/amd64"; else PLATFORM="linux/arm64"; fi
+          {
+            echo "tags=${IMAGE}:${REF_SLUG}${SUFFIX}-${ARCH},${IMAGE}:sha-${SHA}${SUFFIX}-${ARCH}"
+            echo "first_tag=${IMAGE}:${REF_SLUG}${SUFFIX}-${ARCH}"
+            echo "platform=${PLATFORM}"
+            echo "release_tag=v0.0.0-dev-${SHA}"
+            echo "build=$(date +%Y%m%d)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build and push the image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ./server-rs
+          file: ./server-rs/Dockerfile
+          platforms: ${{ steps.meta.outputs.platform }}
+          push: true
+          build-args: |
+            LLAMACPP=${{ inputs.variant }}
+            LRG_BACKEND_VERSION=0.0.0-dev
+            LRG_BACKEND_RELEASE_TAG=${{ steps.meta.outputs.release_tag }}
+            LRG_BACKEND_BUILD=${{ steps.meta.outputs.build }}
+          tags: ${{ steps.meta.outputs.tags }}
+          cache-from: type=gha,scope=fork-image-${{ inputs.variant }}-${{ inputs.arch }}
+          cache-to: type=gha,mode=min,scope=fork-image-${{ inputs.variant }}-${{ inputs.arch }}
+
+      - name: Summary
+        shell: bash
+        run: |
+          {
+            echo "### Image"
+            echo
+            echo '```'
+            echo "${{ steps.meta.outputs.first_tag }}"
+            echo '```'
+            echo
+            echo "Backend version 0.0.0-dev, release tag ${{ steps.meta.outputs.release_tag }}."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  plugin:
+    if: github.repository != 'LrGenius/LrGeniusAI'
+    name: Plugin
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+
+      # Info.lua keeps its 9.9.9 placeholder on purpose; see the top of this file.
+      - name: Prepare the plugin folder
+        id: plugin
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          cp -r plugin/LrGeniusAI.lrdevplugin build/
+          cp LICENSE build/LrGeniusAI.lrdevplugin/
+          echo "sha=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the plugin
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lrgenius-plugin-${{ steps.plugin.outputs.sha }}
+          path: build/
+          retention-days: 30

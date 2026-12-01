@@ -58,8 +58,14 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p ~/.cache/lrgenius/models
+          # A fork has none of upstream's asset releases; the assets are
+          # public there, so fall back to them instead of failing.
+          repo="$GITHUB_REPOSITORY"
+          if ! gh release view face-assets-v1 --repo "$repo" >/dev/null 2>&1; then
+            repo="LrGenius/LrGeniusAI"
+          fi
           gh release download face-assets-v1 \
-            --repo "$GITHUB_REPOSITORY" \
+            --repo "$repo" \
             --pattern 'yunet_face_detection.onnx' \
             --pattern 'facenet_vggface2.onnx' \
             --dir ~/.cache/lrgenius/models
