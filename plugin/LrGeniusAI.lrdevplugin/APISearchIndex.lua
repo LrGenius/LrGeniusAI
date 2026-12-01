@@ -508,6 +508,12 @@ end
 local CATALOG_DB_MIGRATIONS = {
 	{
 		id = "claim_photos_v1",
+		progressTitle = LOC("$$$/LrGeniusAI/SearchIndexAPI/claimingPhotos=Claiming photos for this catalog..."),
+		messageTitle = LOC("$$$/LrGeniusAI/PluginInfo/ClaimPhotosTitle=Claim photos"),
+		failureTitle = LOC("$$$/LrGeniusAI/PluginInfo/ClaimPhotosFailed=Claim photos failed"),
+		failureHint = LOC(
+			"$$$/LrGeniusAI/SearchIndexAPI/ClaimPhotosRetryHint=You can try again from Plug-in Manager → LrGeniusAI → Backend Server → Claim photos for this catalog."
+		),
 		run = function(progressScope)
 			local ok, err, result = SearchIndexAPI.claimPhotosForCatalog(progressScope)
 			local msg = (ok and result and (result.claimed or 0) >= 0)
@@ -517,6 +523,63 @@ local CATALOG_DB_MIGRATIONS = {
 					))
 				or nil
 			return ok, err, msg
+		end,
+	},
+	{
+		-- Virtual copies used to share their original's photo ID, so the
+		-- original and all its copies were one entry in the index. Each copy
+		-- now has its own ID (Util.getGlobalPhotoIdForPhoto); this resolves
+		-- them all once and tells the user which copies need indexing.
+		id = "virtual_copy_identity_v1",
+		progressTitle = "Giving virtual copies their own LrGeniusAI identity...",
+		messageTitle = "Virtual copies",
+		failureTitle = "Virtual copies could not be updated",
+		failureHint = "LrGeniusAI tries again the next time Lightroom starts.",
+		run = function(progressScope)
+			-- Without global IDs the photo ID is Lightroom's own UUID, which
+			-- already differs for every copy.
+			if prefs and prefs.useGlobalPhotoId == false then
+				return true, nil, nil
+			end
+			local catalog = LrApplication.activeCatalog()
+			local result = Util.migrateVirtualCopyIdentities(catalog, function(done, total)
+				if progressScope then
+					progressScope:setPortionComplete(done, total)
+				end
+			end)
+			local parts = {}
+			if result.separated > 0 then
+				parts[#parts + 1] = string.format(
+					"%d virtual %s now %s %s own entry in the LrGeniusAI index. Until now every copy shared one entry with its original, "
+						.. "so search, descriptions and keywords from LrGeniusAI could not tell them apart, and an original's results may come from one of its copies.\n\n"
+						.. 'Run Analyze & Index Photos with "New or unprocessed photos" to index the copies. Re-analyze an original if its results look like they belong to a copy.',
+					result.separated,
+					result.separated == 1 and "copy" or "copies",
+					result.separated == 1 and "has" or "have",
+					result.separated == 1 and "its" or "their"
+				)
+			end
+			if #result.failures > 0 then
+				-- Not done: the migration runs again at the next start, so
+				-- the copies that fail now are reported once they move too.
+				local shown = {}
+				for i = 1, math.min(5, #result.failures) do
+					shown[#shown + 1] = result.failures[i]
+				end
+				local more = #result.failures > #shown
+						and string.format("\n... and %d more.", #result.failures - #shown)
+					or ""
+				parts[#parts + 1] = string.format(
+					"%d virtual %s could not be given %s own identity:\n%s%s",
+					#result.failures,
+					#result.failures == 1 and "copy" or "copies",
+					#result.failures == 1 and "its" or "their",
+					table.concat(shown, "\n"),
+					more
+				)
+				return false, table.concat(parts, "\n\n"), nil
+			end
+			return true, nil, table.concat(parts, "\n\n")
 		end,
 	},
 	-- Add future migrations here, e.g. { id = "some_breaking_change_v1", run = function(progressScope) ... return ok, err [, userMessage] end },
@@ -692,9 +755,9 @@ local function ensureDbMigrationsDone()
 			local done = raw
 			for _, m in ipairs(pending) do
 				local progressScope
-				if m.id == "claim_photos_v1" then
+				if m.progressTitle then
 					progressScope = LrProgressScope({
-						title = LOC("$$$/LrGeniusAI/SearchIndexAPI/claimingPhotos=Claiming photos for this catalog..."),
+						title = m.progressTitle,
 						functionContext = nil,
 					})
 				end
@@ -716,22 +779,15 @@ local function ensureDbMigrationsDone()
 					end)
 					log:info("Catalog DB migration completed: " .. tostring(m.id))
 					if userMessage and userMessage ~= "" then
-						LrDialogs.message(
-							LOC("$$$/LrGeniusAI/PluginInfo/ClaimPhotosTitle=Claim photos"),
-							userMessage,
-							"info"
-						)
+						LrDialogs.message(m.messageTitle or "LrGeniusAI", userMessage, "info")
 					end
 				else
 					log:warn("Catalog DB migration failed: " .. tostring(m.id) .. " - " .. tostring(err))
-					if m.id == "claim_photos_v1" then
+					if m.failureTitle then
 						LrDialogs.message(
-							LOC("$$$/LrGeniusAI/PluginInfo/ClaimPhotosFailed=Claim photos failed"),
+							m.failureTitle,
 							tostring(err or LOC("$$$/LrGeniusAI/common/UnknownError=Unknown error"))
-								.. "\n\n"
-								.. LOC(
-									"$$$/LrGeniusAI/SearchIndexAPI/ClaimPhotosRetryHint=You can try again from Plug-in Manager → LrGeniusAI → Backend Server → Claim photos for this catalog."
-								),
+								.. (m.failureHint and ("\n\n" .. m.failureHint) or ""),
 							"critical"
 						)
 					end

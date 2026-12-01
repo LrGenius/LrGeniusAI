@@ -247,6 +247,7 @@ describe("AgentCommands.run", function()
 		local reply = AgentCommands.run({ action = "update_photos", args = {} }, env)
 		assert.equals("changes", reply.refused)
 		assert.is_true(AgentCommands.changesPhotos("apply_develop_settings"))
+		assert.is_true(AgentCommands.changesPhotos("create_virtual_copy"))
 		assert.is_false(AgentCommands.changesPhotos("show_photos"))
 	end)
 
@@ -290,5 +291,18 @@ describe("AgentCommands.resolvePhotos", function()
 		assert.equals(1, #photos)
 		assert.equals(photo, photos[1])
 		assert.same({ "u-2" }, missing)
+	end)
+
+	it("refuses an ID that more than one photo has, instead of picking one", function()
+		local savedPrefs = _G.prefs
+		_G.prefs = { useGlobalPhotoId = true }
+		local cache = AgentCommands.newCache()
+		cache.byId["meta1:same"] = { localIdentifier = 1 }
+		cache.duplicates["meta1:same"] = true
+		cache.builtAt = 0
+		local ok, err = pcall(AgentCommands.resolvePhotos, { cache = cache }, { "meta1:same" })
+		_G.prefs = savedPrefs
+		assert.is_false(ok)
+		assert.truthy(tostring(err):find("more than one photo", 1, true))
 	end)
 end)

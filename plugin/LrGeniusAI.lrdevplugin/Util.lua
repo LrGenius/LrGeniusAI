@@ -5,6 +5,11 @@ Util = {}
 local DEFAULT_PARTIAL_HASH_WINDOW_BYTES = 4 * 1024 * 1024
 local STABLE_ID_ALGO = "stable_meta_v1"
 local LEGACY_HASH_ALGO = "md5_partial"
+-- A virtual copy's ID: its master's ID, then VIRTUAL_COPY_ID_MARKER and the
+-- copy's own Lightroom UUID. Copies used to share their master's ID, so every
+-- copy and the master were one entry in the index (see getGlobalPhotoIdForPhoto).
+local VIRTUAL_COPY_ALGO = "virtual_copy_v1"
+local VIRTUAL_COPY_ID_MARKER = ":vc:"
 
 -- Utility function to check if table contains a value
 function Util.table_contains(tbl, x)
@@ -965,7 +970,11 @@ local function readPhotoIdentity(catalog, key)
 		type(record) ~= "table"
 		or type(record.id) ~= "string"
 		or Util.nilOrEmpty(record.id)
-		or (record.algorithm ~= STABLE_ID_ALGO and record.algorithm ~= LEGACY_HASH_ALGO)
+		or (
+			record.algorithm ~= STABLE_ID_ALGO
+			and record.algorithm ~= LEGACY_HASH_ALGO
+			and record.algorithm ~= VIRTUAL_COPY_ALGO
+		)
 	then
 		error("Invalid photo identity cache entry. Restore the catalog from a backup before retrying.")
 	end
@@ -984,17 +993,28 @@ end
 -- @param onProgress function|nil called with (done, total) every few hundred photos
 -- @return table id -> LrPhoto
 -- @return table photos with no cached identity yet
+-- @return table set of IDs cached for more than one photo (id -> true); the
+--         first table holds only one of those photos
 --
 function Util.indexCachedPhotoIds(catalog, photos, onProgress)
-	local byId, uncached = {}, {}
-	local uuids = catalog:batchGetRawMetadata(photos, { "uuid" })
+	local byId, uncached, duplicates = {}, {}, {}
+	local raw = catalog:batchGetRawMetadata(photos, { "uuid", "isVirtualCopy" })
 	for index, photo in ipairs(photos) do
-		local uuid = uuids[photo] and uuids[photo].uuid
+		local row = raw[photo] or {}
+		local uuid = row.uuid
 		local ok, record = false, nil
 		if not Util.nilOrEmpty(uuid) then
 			ok, record = LrTasks.pcall(readPhotoIdentity, catalog, PHOTO_ID_CACHE_PREFIX .. uuid)
 		end
+		-- A virtual copy cached under its master's ID (before copies had their
+		-- own) counts as uncached: resolving it gives it its own ID.
+		if ok and record and row.isVirtualCopy == true and record.algorithm ~= VIRTUAL_COPY_ALGO then
+			record = nil
+		end
 		if ok and record then
+			if byId[record.id] and byId[record.id] ~= photo then
+				duplicates[record.id] = true
+			end
 			byId[record.id] = photo
 		else
 			uncached[#uncached + 1] = photo
@@ -1006,14 +1026,14 @@ function Util.indexCachedPhotoIds(catalog, photos, onProgress)
 			LrTasks.yield()
 		end
 	end
-	return byId, uncached
+	return byId, uncached, duplicates
 end
 
 local function photoIdentityIsCurrent(record, attributes)
 	if not record then
 		return false
 	end
-	if record.algorithm == STABLE_ID_ALGO then
+	if record.algorithm == STABLE_ID_ALGO or record.algorithm == VIRTUAL_COPY_ALGO then
 		return true
 	end
 	-- Keep the last known identity for offline photos. A scan must not lose
@@ -1027,6 +1047,76 @@ local function photoIdentityIsCurrent(record, attributes)
 					== math.floor(attributes.fileModificationDate)
 			)
 		)
+end
+
+-- Saves `record` as the photo's identity and returns its ID. Never returns a
+-- newly computed ID until it is durable: otherwise a rename/restart after a
+-- failed cache write could orphan backend data. `adoptCurrent(current)` says
+-- whether a record another task saved meanwhile wins over `record`.
+local function persistPhotoIdentity(catalog, key, record, adoptCurrent)
+	local didSave = false
+	local saved, saveErr = LrTasks.pcall(function()
+		local function save()
+			local current = readPhotoIdentity(catalog, key)
+			if current and adoptCurrent(current) then
+				record = current
+			else
+				catalog:setPropertyForPlugin(_PLUGIN, key, JSON:encode(record))
+			end
+			didSave = true
+		end
+		if catalog.hasPrivateWriteAccess or catalog.hasWriteAccess then
+			save()
+		else
+			catalog:withPrivateWriteAccessDo(save)
+		end
+	end)
+	if not saved or not didSave then
+		return nil,
+			"Could not save photo identity. Check catalog write access and retry: " .. tostring(
+				saveErr or "write access was not granted"
+			)
+	end
+	return record.id, nil
+end
+
+-- A virtual copy is its own photo for LrGeniusAI: each copy has its own crop
+-- and develop settings, so its own description, keywords and search entry.
+-- Its ID is the master's ID plus the copy's Lightroom UUID, which leaves every
+-- master's ID as it was. Copies used to get their master's ID; `previousId`
+-- keeps that shared ID for a copy that had one, so the one-time catalog
+-- migration can tell the user which copies now need indexing of their own.
+local function getVirtualCopyPhotoId(photo, catalog, uuid, key, record, options)
+	if not options.forceRecompute and record and record.algorithm == VIRTUAL_COPY_ALGO then
+		return record.id, nil
+	end
+	local master = photo:getRawMetadata("masterPhoto")
+	if not master then
+		return nil, "Lightroom did not report the original photo of this virtual copy"
+	end
+	local masterId, masterErr = Util.getGlobalPhotoIdForPhoto(master, { windowBytes = options.windowBytes })
+	if not masterId then
+		return nil, "Could not identify the original photo of this virtual copy: " .. tostring(masterErr)
+	end
+	local previousId
+	if record and record.algorithm == VIRTUAL_COPY_ALGO then
+		previousId = record.previousId
+	elseif record then
+		previousId = record.id
+	else
+		local legacyId = photo:getPropertyForPlugin(_PLUGIN, "globalPhotoId")
+		if not Util.nilOrEmpty(legacyId) then
+			previousId = legacyId
+		end
+	end
+	local fresh = {
+		id = masterId .. VIRTUAL_COPY_ID_MARKER .. uuid,
+		algorithm = VIRTUAL_COPY_ALGO,
+		previousId = previousId,
+	}
+	return persistPhotoIdentity(catalog, key, fresh, function(current)
+		return not options.forceRecompute and current.algorithm == VIRTUAL_COPY_ALGO
+	end)
 end
 
 --- Resolves a backend ID without writing any photo metadata, including on a
@@ -1046,6 +1136,9 @@ function Util.getGlobalPhotoIdForPhoto(photo, options)
 	local ok, record = LrTasks.pcall(readPhotoIdentity, catalog, key)
 	if not ok then
 		return nil, "Could not read photo identity: " .. tostring(record)
+	end
+	if photo:getRawMetadata("isVirtualCopy") == true then
+		return getVirtualCopyPhotoId(photo, catalog, uuid, key, record, options)
 	end
 	local initialId = record and record.id
 	-- Stable IDs need no disk access, including when the original is offline.
@@ -1095,38 +1188,58 @@ function Util.getGlobalPhotoIdForPhoto(photo, options)
 		end
 	end
 
-	-- Do not return a newly computed ID until it is durable: otherwise a
-	-- rename/restart after a failed cache write could orphan backend data.
-	local didSave = false
-	local saved, saveErr = LrTasks.pcall(function()
-		local function save()
-			local current = readPhotoIdentity(catalog, key)
-			-- Another task may have resolved this photo while write access yielded.
-			if
-				not options.forceRecompute
-				and current
-				and current.id ~= initialId
-				and photoIdentityIsCurrent(current, attributes)
-			then
-				record = current
-			else
-				catalog:setPropertyForPlugin(_PLUGIN, key, JSON:encode(record))
-			end
-			didSave = true
-		end
-		if catalog.hasPrivateWriteAccess or catalog.hasWriteAccess then
-			save()
-		else
-			catalog:withPrivateWriteAccessDo(save)
-		end
+	return persistPhotoIdentity(catalog, key, record, function(current)
+		-- Another task may have resolved this photo while write access yielded.
+		return not options.forceRecompute
+			and current.id ~= initialId
+			and current.algorithm ~= VIRTUAL_COPY_ALGO
+			and photoIdentityIsCurrent(current, attributes)
 	end)
-	if not saved or not didSave then
-		return nil,
-			"Could not save photo identity. Check catalog write access and retry: " .. tostring(
-				saveErr or "write access was not granted"
-			)
+end
+
+---
+-- Gives every virtual copy in the catalog its own photo ID (see
+-- getVirtualCopyPhotoId) and counts the copies that until now shared their
+-- original's ID. Resolving an ID migrates a copy as well, so copies already
+-- resolved since the update still count: their record keeps `previousId`.
+-- @param catalog LrCatalog
+-- @param onProgress function|nil called with (done, total)
+-- @return table { copies = n, separated = n, failures = { "file: reason", ... } }
+--
+function Util.migrateVirtualCopyIdentities(catalog, onProgress)
+	local photos = catalog:getAllPhotos()
+	local raw = catalog:batchGetRawMetadata(photos, { "uuid", "isVirtualCopy" })
+	local copies = {}
+	for _, photo in ipairs(photos) do
+		local row = raw[photo]
+		if row and row.isVirtualCopy == true and not Util.nilOrEmpty(row.uuid) then
+			copies[#copies + 1] = { photo = photo, uuid = row.uuid }
+		end
 	end
-	return record.id, nil
+	local result = { copies = #copies, separated = 0, failures = {} }
+	for index, entry in ipairs(copies) do
+		local id, err = Util.getGlobalPhotoIdForPhoto(entry.photo)
+		if id then
+			local ok, record = LrTasks.pcall(readPhotoIdentity, catalog, PHOTO_ID_CACHE_PREFIX .. entry.uuid)
+			if ok and record and not Util.nilOrEmpty(record.previousId) then
+				result.separated = result.separated + 1
+			end
+		else
+			local name = entry.photo:getFormattedMetadata("fileName") or entry.uuid
+			local copyName = entry.photo:getFormattedMetadata("copyName")
+			if not Util.nilOrEmpty(copyName) then
+				name = name .. " (" .. copyName .. ")"
+			end
+			result.failures[#result.failures + 1] = name .. ": " .. tostring(err)
+		end
+		if onProgress and (index % 50 == 0 or index == #copies) then
+			onProgress(index, #copies)
+		end
+		if index % 50 == 0 then
+			LrTasks.yield()
+		end
+	end
+	return result
 end
 
 function Util.getStringsFromRelativePath(absolutePath)
@@ -3884,6 +3997,106 @@ function Util.isVirtualCopyOf(copyMaster, source, sourceIsVirtualCopy, sourceMas
 		return sourceMaster ~= nil and copyMaster == sourceMaster
 	end
 	return copyMaster == source
+end
+
+-- `catalog:createVirtualCopies` copies whatever is *selected* — it takes no
+-- photo argument — so the photo has to be selected first, and the selection has
+-- to be verified before anything is created. A photo that is not in the current
+-- source cannot be selected, and copying whatever was selected instead would be
+-- much worse than not copying at all.
+--
+-- Selecting works without a write gate (`focusPhotoInDevelop` in
+-- `DevelopEditManager` does the same); only creating the copy needs one. The
+-- switch to All Photographs is the same fallback that function uses, for the
+-- same reason: the scope may reach outside the folder or collection on screen.
+local function isOnlySelected(catalog, photo)
+	local selected = catalog:getTargetPhotos()
+	return type(selected) == "table" and #selected == 1 and selected[1] == photo
+end
+
+local function selectOnly(catalog, photo)
+	local ok = LrTasks.pcall(function()
+		catalog:setSelectedPhotos(photo, { photo })
+	end)
+	if not ok then
+		return false
+	end
+	return isOnlySelected(catalog, photo)
+end
+
+local function localIdOf(photo)
+	return photo and tostring(photo.localIdentifier) or "nil"
+end
+
+-- `strayCount` is how many copies Lightroom may already have created before
+-- the failure was detected: the SDK cannot delete a photo, so those copies stay
+-- in the catalog and the user has to be told to remove them.
+---
+-- Creates one virtual copy of `photo` and returns it, verified to be a copy of
+-- that photo. Selects the photo in Lightroom first (and may switch the source
+-- to All Photographs to do so); Lightroom leaves the new copy selected.
+-- @param photo LrPhoto a master or a virtual copy
+-- @param copyName string the copy's name in Lightroom
+-- @param undoName string the name of the undo step
+-- @return LrPhoto|nil the copy
+-- @return string|nil the error
+-- @return number how many copies Lightroom may have created despite the error
+--
+function Util.createVirtualCopy(photo, copyName, undoName)
+	local catalog = LrApplication.activeCatalog()
+
+	if not selectOnly(catalog, photo) then
+		local switched = LrTasks.pcall(function()
+			catalog:setActiveSources({ catalog.kAllPhotos })
+			LrTasks.sleep(0.2)
+		end)
+		if not switched or not selectOnly(catalog, photo) then
+			return nil, "the photo could not be selected in Lightroom", 0
+		end
+	end
+
+	local copies
+	local selectionChanged = false
+	local ok, err = LrTasks.pcall(function()
+		catalog:withWriteAccessDo(undoName, function()
+			-- Waiting for write access can take up to the gate's timeout,
+			-- and the user may click in the grid meanwhile. The copy is
+			-- made from whatever is selected *now*, so check again here.
+			if not isOnlySelected(catalog, photo) then
+				selectionChanged = true
+				return
+			end
+			copies = catalog:createVirtualCopies(copyName)
+		end, Defaults.catalogWriteAccessOptions)
+	end)
+	if not ok then
+		return nil, tostring(err), type(copies) == "table" and #copies or 0
+	end
+	if selectionChanged then
+		return nil, "the selection in Lightroom changed before the copy could be made", 0
+	end
+	if type(copies) ~= "table" or #copies ~= 1 then
+		return nil, "Lightroom did not return exactly one virtual copy", type(copies) == "table" and #copies or 0
+	end
+	-- A copy of a virtual copy belongs to that copy's master, not to the copy.
+	local isVirtualCopy = photo:getRawMetadata("isVirtualCopy")
+	local sourceMaster = isVirtualCopy and photo:getRawMetadata("masterPhoto") or nil
+	local copyMaster = copies[1]:getRawMetadata("masterPhoto")
+	if not Util.isVirtualCopyOf(copyMaster, photo, isVirtualCopy, sourceMaster) then
+		-- Catalog-local ids only, so a failure can be diagnosed from the log.
+		log:error(
+			"Virtual copy check failed: source="
+				.. localIdOf(photo)
+				.. " isVirtualCopy="
+				.. tostring(isVirtualCopy)
+				.. " sourceMaster="
+				.. localIdOf(sourceMaster)
+				.. " copyMaster="
+				.. localIdOf(copyMaster)
+		)
+		return nil, "Lightroom copied a different photo than the one selected", 1
+	end
+	return copies[1], nil, 0
 end
 
 return Util

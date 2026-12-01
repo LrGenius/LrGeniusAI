@@ -123,6 +123,7 @@ async fn every_tool_and_prompt_is_listed_and_described() {
         "cull_photos",
         "update_photos",
         "apply_develop_settings",
+        "create_virtual_copy",
         "view_photo",
         "run_plugin_tests",
         "eval_lua",
@@ -218,6 +219,43 @@ async fn a_change_reaches_the_plugin_and_its_warnings_come_back() {
 }
 
 #[tokio::test]
+async fn a_virtual_copy_comes_back_with_its_own_photo_id() {
+    let (state, server) = setup();
+    let registration = state.agent_bridge.register(
+        None,
+        None,
+        PluginInfo {
+            allow_changes: true,
+            catalog_id: "cat-1".into(),
+            ..Default::default()
+        },
+    );
+    let plugin = simulate_plugin(&state, registration.token, 1, |command| {
+        assert_eq!(command.action, "create_virtual_copy");
+        ok(json!({
+            "photo_id": "meta1:abc:vc:UUID-2",
+            "copy_name": "Feed 4:5",
+            "source_photo_id": "meta1:abc",
+            "original_photo_id": "meta1:abc",
+        }))
+    });
+    let client = connect(server).await;
+
+    let result = call(
+        &client,
+        "create_virtual_copy",
+        json!({"photo_id": "meta1:abc", "copy_name": "Feed 4:5"}),
+    )
+    .await;
+    let commands = plugin.await.unwrap();
+
+    assert_ne!(result.is_error, Some(true), "{}", text(&result));
+    assert_eq!(json_of(&result)["photo_id"], "meta1:abc:vc:UUID-2");
+    assert_eq!(commands[0].args["photo_id"], "meta1:abc");
+    assert_eq!(commands[0].args["copy_name"], "Feed 4:5");
+}
+
+#[tokio::test]
 async fn a_read_only_bridge_refuses_changes_but_still_shows_results() {
     let (state, server) = setup();
     let registration = state
@@ -237,6 +275,16 @@ async fn a_read_only_bridge_refuses_changes_but_still_shows_results() {
     .await;
     assert_eq!(refused.is_error, Some(true));
     assert!(text(&refused).contains("read-only"));
+
+    // A new virtual copy is a change too.
+    let copy = call(
+        &client,
+        "create_virtual_copy",
+        json!({"photo_id": "p1", "copy_name": "Feed 4:5"}),
+    )
+    .await;
+    assert_eq!(copy.is_error, Some(true));
+    assert!(text(&copy).contains("read-only"));
 
     // Filling the agent's own collection is allowed when read-only.
     let shown = call(&client, "show_in_lightroom", json!({"photo_ids": ["p1"]})).await;

@@ -62,8 +62,9 @@ local function chooseScope(context)
 end
 
 --- photoId -> photo for `photos`; photos whose id cannot be worked out are
---- counted. Several photos can share an id (virtual copies of one file): the
---- first one stands for the file, which is what the index stores.
+--- counted. Several photos can still share an id (the same file imported
+--- twice; virtual copies have IDs of their own): the first one stands for
+--- the file, which is what the index stores.
 local function photosById(photos, scope)
 	local byId, ids, unresolved = {}, {}, 0
 	for i, photo in ipairs(photos) do

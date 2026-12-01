@@ -235,14 +235,24 @@ Before each change, record what it will overwrite with `get_photo_details` or
    4. A snapshot named "Before LrGeniusAI agent edit …" must exist.
    5. Put the recorded values back with an absolute call. The history steps
       and snapshots remain.
-5. **Cull round trip.**
+5. **Virtual copy.** The plugin cannot delete photos, so this leaves a copy
+   behind; tell the developer to remove it (Photo → Remove Photo) afterwards.
+   1. Run `create_virtual_copy {"photo_id": <id>, "copy_name": "LrG Test 4:5"}`.
+      The answer's `photo_id` must differ from the source's and end in
+      `:vc:` plus a UUID; `original_photo_id` is the source's ID.
+   2. Run `apply_develop_settings` on the copy's ID with a crop
+      (`{"CropLeft": 0.1, "CropRight": 0.9}`), then `get_develop_settings` on
+      the copy and on the original: only the copy has the crop.
+   3. `get_photo_details` on the copy shows `virtual_copy: true`, its
+      `copy_name` and `original_photo_id`.
+6. **Cull round trip.**
    1. Run `cull_photos`.
    2. Run `update_photos` with `flag: "pick"` on the picks set and with
       `flag: "reject"` on the reject candidates.
    3. `find_photos_in_catalog {"flag": "pick"}` must count at least the
       picks.
    4. Restore the flags.
-6. **Indexing** (needs the *indexing* scope). Run `analyze_photos` on a few
+7. **Indexing** (needs the *indexing* scope). Run `analyze_photos` on a few
    dozen photos with `"tasks": ["embeddings", "faces"]`:
    - one progress line per photo must arrive on stderr;
    - afterwards, `get_status` must show higher coverage;

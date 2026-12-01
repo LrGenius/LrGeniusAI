@@ -102,7 +102,10 @@ describe("photo identity without photo metadata writes", function()
 		saved.ping = SearchIndexAPI.pingServer
 		photos, requests, writes = {}, {}, 0
 		attributes = { fileSize = 100, fileModificationDate = 7.5 }
-		catalog = newCatalog({ catalogIdentifier = "cat_test", catalogDbMigrations = "claim_photos_v1" })
+		catalog = newCatalog({
+			catalogIdentifier = "cat_test",
+			catalogDbMigrations = "claim_photos_v1,virtual_copy_identity_v1",
+		})
 		_G.LrApplication = {
 			activeCatalog = function()
 				return catalog
@@ -428,13 +431,68 @@ describe("photo identity without photo metadata writes", function()
 		assert.are.equal(0, catalog.writes)
 	end)
 
-	it("keeps virtual copies on the same backend identity with separate cache records", function()
-		local master = newPhoto("master")
-		local copy = newPhoto("copy")
+	local function newCopy(master, uuid)
+		local copy = newPhoto(uuid)
 		copy.raw.path, copy.formatted.fileName = master.raw.path, master.formatted.fileName
 		copy.raw.isVirtualCopy = true
-		assert.are.equal(Util.getGlobalPhotoIdForPhoto(master), Util.getGlobalPhotoIdForPhoto(copy))
+		copy.raw.masterPhoto = master
+		return copy
+	end
+
+	it("gives a virtual copy its own ID and leaves the original's as it was", function()
+		local master = newPhoto("master")
+		local copy = newCopy(master, "copy")
+		local masterId = Util.getGlobalPhotoIdForPhoto(master)
+		assert.are.equal(Util.computeStableMetadataPhotoId(master), masterId)
+		local copyId = Util.getGlobalPhotoIdForPhoto(copy)
+		assert.are.equal(masterId .. ":vc:copy", copyId)
+		local record = json:decode(catalog.properties.photoIdentityV1_copy)
+		assert.are.equal("virtual_copy_v1", record.algorithm)
+		assert.is_nil(record.previousId)
+		-- Cached: asking again neither recomputes nor writes.
+		assert.are.equal(copyId, Util.getGlobalPhotoIdForPhoto(copy))
 		assert.are.equal(2, catalog.writes)
+	end)
+
+	it("moves a copy off the ID it shared with its original and remembers the shared one", function()
+		local master = newPhoto("master")
+		local copy = newCopy(master, "copy")
+		local masterId = Util.computeStableMetadataPhotoId(master)
+		catalog.properties.photoIdentityV1_master = json:encode({ id = masterId, algorithm = "stable_meta_v1" })
+		catalog.properties.photoIdentityV1_copy = json:encode({ id = masterId, algorithm = "stable_meta_v1" })
+		assert.are.equal(masterId .. ":vc:copy", Util.getGlobalPhotoIdForPhoto(copy))
+		local record = json:decode(catalog.properties.photoIdentityV1_copy)
+		assert.are.equal(masterId, record.previousId)
+		assert.are.equal(masterId, Util.getGlobalPhotoIdForPhoto(master))
+		assert.are.equal(1, catalog.writes)
+	end)
+
+	it("does not read a copy's shared cached ID as its own, and reports IDs two photos share", function()
+		local master = newPhoto("master")
+		local copy = newCopy(master, "copy")
+		local twin = newPhoto("twin")
+		catalog.properties.photoIdentityV1_master = json:encode({ id = "meta1:same", algorithm = "stable_meta_v1" })
+		catalog.properties.photoIdentityV1_copy = json:encode({ id = "meta1:same", algorithm = "stable_meta_v1" })
+		catalog.properties.photoIdentityV1_twin = json:encode({ id = "meta1:same", algorithm = "stable_meta_v1" })
+		local byId, uncached, duplicates = Util.indexCachedPhotoIds(catalog, { master, copy, twin })
+		assert.same({ copy }, uncached)
+		assert.is_true(duplicates["meta1:same"])
+		assert.is_not_nil(byId["meta1:same"])
+	end)
+
+	it("migrates every copy once and counts those that shared their original's ID", function()
+		local master = newPhoto("master")
+		local shared = newCopy(master, "shared")
+		newCopy(master, "fresh")
+		local masterId = Util.computeStableMetadataPhotoId(master)
+		catalog.properties.photoIdentityV1_shared = json:encode({ id = masterId, algorithm = "stable_meta_v1" })
+		local result = Util.migrateVirtualCopyIdentities(catalog)
+		assert.are.equal(2, result.copies)
+		assert.are.equal(1, result.separated)
+		assert.same({}, result.failures)
+		assert.are.equal(masterId .. ":vc:shared", Util.getGlobalPhotoIdForPhoto(shared))
+		-- Run again (or after copies were resolved elsewhere): still counted.
+		assert.are.equal(1, Util.migrateVirtualCopyIdentities(catalog).separated)
 	end)
 
 	it("rejects an invalid cache record without overwriting it", function()

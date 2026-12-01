@@ -227,6 +227,24 @@ This fix prevents future bookkeeping writes. It cannot restore Date Edited
 values already changed by an older version. Applying actual metadata, keywords,
 culling results or develop edits remains an intentional photo modification.
 
+### Virtual copies have their own photo ID
+
+A virtual copy is its own photo to LrGeniusAI: it has its own crop and develop
+settings, so it gets its own description, keywords, embedding and agent
+address. Its ID is its original's ID followed by `:vc:` and the copy's
+Lightroom UUID (record algorithm `virtual_copy_v1`). Originals keep the IDs
+they had.
+
+Copies used to get their original's ID, so an original and all its copies were
+one entry in the index and the agent bridge could change the wrong one. A copy
+still cached under the shared ID is given its own on its next lookup, and the
+record keeps the shared ID as `previousId`. The one-time catalog migration
+`virtual_copy_identity_v1` does this for every copy at once and tells the user
+how many copies now need **Analyze & Index Photos → New or unprocessed
+photos**. The data under the shared ID stays with the original; it may be a
+copy's analysis, which is why the message suggests re-analyzing an original
+whose results look wrong.
+
 #### Lightroom smoke check (requires a disposable catalog)
 
 1. Include uncached photos, photos with an older plugin ID, a virtual copy and

@@ -19,6 +19,7 @@ local UNDO_NAMES = {
 	show = "LrGeniusAI agent: show photos",
 	collection = "LrGeniusAI agent: collection",
 	develop = "LrGeniusAI agent: develop settings",
+	virtual_copy = "LrGeniusAI agent: create virtual copy",
 }
 
 -- Commands that change photos. The user can make the bridge read-only, and
@@ -29,6 +30,7 @@ local CHANGES = {
 	update_photos = true,
 	collection = true,
 	apply_develop_settings = true,
+	create_virtual_copy = true,
 }
 
 -- Commands that run code from the agent. Only offered when the plugin runs
@@ -355,6 +357,7 @@ function AgentCommands.describe(command)
 		list_collections = "Agent: reading collections",
 		get_develop_settings = "Agent: reading develop settings",
 		apply_develop_settings = "Agent: applying develop settings" .. photos,
+		create_virtual_copy = "Agent: creating a virtual copy",
 		render_preview = "Agent: rendering a preview",
 		analyze_photos = "Agent: indexing photos" .. photos,
 		run_tests = "Agent: running the plugin's tests",
@@ -375,7 +378,7 @@ end
 
 --- A fresh per-session lookup cache for AgentCommands.resolvePhotos.
 function AgentCommands.newCache()
-	return { byId = {}, builtAt = nil }
+	return { byId = {}, duplicates = {}, builtAt = nil }
 end
 
 --- The backend photo ID of a catalog photo, remembering the pair so the
@@ -383,6 +386,10 @@ end
 local function photoIdOf(env, photo)
 	local id, err = SearchIndexAPI.getPhotoIdForPhoto(photo)
 	if id and env and env.cache then
+		local known = env.cache.byId[id]
+		if known and known.localIdentifier ~= photo.localIdentifier then
+			env.cache.duplicates[id] = true
+		end
 		env.cache.byId[id] = photo
 	end
 	return id, err
@@ -419,7 +426,10 @@ function AgentCommands.resolvePhotos(env, photoIds)
 			break
 		end
 	end
-	if unknown and (cache.builtAt == nil or LrDate.currentTime() - cache.builtAt > 30) then
+	-- The first lookup of a session always scans the whole catalog, even when
+	-- every ID is already cached from a forward lookup: only a scan finds a
+	-- second photo with the same ID, which must be refused, not guessed.
+	if cache.builtAt == nil or (unknown and LrDate.currentTime() - cache.builtAt > 30) then
 		local cat = catalog()
 		local all = cat:getAllPhotos()
 		local progress = env.progress
@@ -428,9 +438,12 @@ function AgentCommands.resolvePhotos(env, photoIds)
 			end
 		-- The cached identities first, without touching files; only photos
 		-- that have none yet pay for the full computation.
-		local byId, uncached = Util.indexCachedPhotoIds(cat, all, progress)
+		local byId, uncached, duplicates = Util.indexCachedPhotoIds(cat, all, progress)
 		for id, photo in pairs(byId) do
 			cache.byId[id] = photo
+		end
+		for id in pairs(duplicates or {}) do
+			cache.duplicates[id] = true
 		end
 		for index, photo in ipairs(uncached) do
 			photoIdOf(env, photo)
@@ -439,6 +452,19 @@ function AgentCommands.resolvePhotos(env, photoIds)
 			end
 		end
 		cache.builtAt = LrDate.currentTime()
+	end
+	-- An ID several photos share (the same file imported twice, say) cannot
+	-- say which one is meant; guessing could change the wrong photo.
+	for _, id in ipairs(photoIds) do
+		if cache.duplicates[id] then
+			error(
+				"Photo ID "
+					.. tostring(id)
+					.. " belongs to more than one photo in this catalog (the same file imported twice?), "
+					.. "so LrGeniusAI cannot tell which one is meant and did nothing. "
+					.. "Remove the duplicate from the catalog, then try again."
+			)
+		end
 	end
 	for _, id in ipairs(photoIds) do
 		local photo = cache.byId[id]
@@ -708,7 +734,8 @@ function handlers.find_photos(args, env)
 	return { photo_ids = ids, count = #ids, truncated = (#photos > #ids + unidentified) or nil }, warnings
 end
 
-local RAW_INFO_KEYS = { "path", "rating", "pickStatus", "colorNameForLabel", "dateTimeOriginal", "isVirtualCopy" }
+local RAW_INFO_KEYS =
+	{ "path", "rating", "pickStatus", "colorNameForLabel", "dateTimeOriginal", "isVirtualCopy", "masterPhoto" }
 local FORMATTED_INFO_KEYS = {
 	"fileName",
 	"folderName",
@@ -729,6 +756,7 @@ local FORMATTED_INFO_KEYS = {
 	"city",
 	"country",
 	"fileType",
+	"copyName",
 }
 
 function handlers.photo_info(args, env)
@@ -737,7 +765,7 @@ function handlers.photo_info(args, env)
 	local raw = cat:batchGetRawMetadata(photos, RAW_INFO_KEYS)
 	local formatted = cat:batchGetFormattedMetadata(photos, FORMATTED_INFO_KEYS)
 	local flags = { [1] = "pick", [-1] = "reject", [0] = "none" }
-	local out = {}
+	local out, warnings = {}, {}
 	for _, photo in ipairs(photos) do
 		local r = raw[photo] or {}
 		local f = formatted[photo] or {}
@@ -774,7 +802,19 @@ function handlers.photo_info(args, env)
 			country = text("country"),
 			file_type = text("fileType"),
 			virtual_copy = r.isVirtualCopy or nil,
+			copy_name = text("copyName"),
 		}
+		if r.isVirtualCopy and r.masterPhoto then
+			local originalId, originalErr = photoIdOf(env, r.masterPhoto)
+			out[#out].original_photo_id = originalId
+			if not originalId then
+				warnings[#warnings + 1] = string.format(
+					"%s is a virtual copy, but its original's photo ID could not be worked out: %s",
+					tostring(out[#out].photo_id or out[#out].file_name),
+					tostring(originalErr)
+				)
+			end
+		end
 		if args.all_metadata == true then
 			-- No key: every field Lightroom has. One photo at a time; the
 			-- backend asks for a handful only.
@@ -787,7 +827,7 @@ function handlers.photo_info(args, env)
 			out[#out].all_metadata = all
 		end
 	end
-	return { photos = out, missing = missing }
+	return { photos = out, missing = missing }, warnings
 end
 
 ---------------------------------------------------------------------------
@@ -1301,6 +1341,44 @@ end
 ---------------------------------------------------------------------------
 -- Previews, indexing, logs
 ---------------------------------------------------------------------------
+
+--- One new virtual copy of a photo, e.g. one per crop or ad format. Lightroom
+--- makes copies of the selected photo only, so this selects the photo (and may
+--- switch to All Photographs to reach it); the new copy stays selected.
+function handlers.create_virtual_copy(args, env)
+	local photos, missing = AgentCommands.resolvePhotos(env, { args.photo_id })
+	if #photos == 0 then
+		error(missingWarning(missing) or "This photo is not in the open catalog.")
+	end
+	local source = photos[1]
+	local name = type(args.copy_name) == "string" and args.copy_name ~= "" and args.copy_name or nil
+	local copy, err, strayCount = Util.createVirtualCopy(source, name, UNDO_NAMES.virtual_copy)
+	if not copy then
+		local stray = (strayCount or 0) > 0
+				and string.format(
+					" Lightroom may have created %d virtual cop%s anyway; check the original's copies and remove any that are not wanted.",
+					strayCount,
+					strayCount == 1 and "y" or "ies"
+				)
+			or ""
+		error("Could not create a virtual copy: " .. tostring(err) .. "." .. stray)
+	end
+	local copyId, idErr = photoIdOf(env, copy)
+	if not copyId then
+		error(
+			"The virtual copy was created, but LrGeniusAI could not give it a photo ID: "
+				.. tostring(idErr)
+				.. ". It is selected in Lightroom."
+		)
+	end
+	local master = copy:getRawMetadata("masterPhoto")
+	return {
+		photo_id = copyId,
+		copy_name = copy:getFormattedMetadata("copyName"),
+		source_photo_id = args.photo_id,
+		original_photo_id = master and photoIdOf(env, master) or nil,
+	}
+end
 
 function handlers.render_preview(args, env)
 	local photos, missing = AgentCommands.resolvePhotos(env, { args.photo_id })

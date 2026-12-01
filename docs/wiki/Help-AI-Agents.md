@@ -34,6 +34,8 @@ Ask in plain words, for example:
 - "Make these three photos a bit warmer and lift the shadows, then show me."
 - "Add the keywords *Hamburg* and *Harbour* to every photo of the harbour from
   yesterday."
+- "Make a 4:5 and a 16:9 virtual copy of this photo for the ad set, each
+  cropped around the product."
 
 Behind those requests the agent uses these tools:
 
@@ -50,6 +52,7 @@ Behind those requests the agent uses these tools:
 | `update_photos` | Rating, flag, colour label, title, caption, keywords, IPTC fields |
 | `manage_collection`, `list_collections` | Collections |
 | `get_develop_settings`, `apply_develop_settings` | Develop settings, absolute or relative |
+| `create_virtual_copy` | A new, named virtual copy of a photo, to crop or edit separately. Each copy is a photo of its own to the agent and in LrGeniusAI's index |
 | `analyze_photos` | Indexes photos for search, people, species and culling |
 | `run_plugin_tests`, `get_logs` | For plugin development (see below) |
 

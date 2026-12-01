@@ -434,12 +434,15 @@ their judgement; prefer them where they exist. cull_photos compares frames withi
 unrelated photos.
 - Show your results with show_in_lightroom, which fills a collection and selects it, so the user \
 sees exactly what you found.
-- Changes (update_photos, apply_develop_settings, collections) go through Lightroom. Each call is \
+- Changes (update_photos, apply_develop_settings, create_virtual_copy, collections) go through Lightroom. Each call is \
 one entry in Lightroom's undo history (Edit > Undo); develop changes also leave a snapshot named \
 after the change. Prefer one call over a set to many calls over single photos. Never claim a \
 change worked without reading the tool's answer, including its warnings.
 - Only photos that LrGeniusAI has indexed are found by search, people and culling tools. \
 analyze_photos indexes more; get_status says how many are missing.
+- A virtual copy is a photo of its own with its own photo_id: for several crops or edits of one \
+image (one per ad format, say), create_virtual_copy once per version and edit each copy. \
+get_photo_details shows a copy's copy_name and its original_photo_id.
 - If a tool says the user stopped agent control, stop and ask the user.";
 
 #[tool_handler(router = self.tool_router)]

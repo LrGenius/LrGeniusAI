@@ -131,6 +131,7 @@ know comes back as "update the plugin".
 | `list_collections` | `list_collections` | – | |
 | `get_develop_settings` | `get_develop_settings` | – | |
 | `apply_develop_settings` | `apply_develop_settings` | yes | snapshot per photo; chunks of 50 photos (one write gate each) |
+| `create_virtual_copy` | `create_virtual_copy` | yes | one undo step; `Util.createVirtualCopy` selects the photo first (switching to All Photographs if needed), since `catalog:createVirtualCopies` copies the selection, and verifies the copy's master; returns the copy's own `photo_id`, `copy_name`, `source_photo_id`, `original_photo_id` |
 | `analyze_photos` | `analyze_photos` | – (backend only) | embeddings, faces, species, cull; no AI metadata (see below); progress per indexed photo via the pipeline's `onPhotoAnalyzed` |
 | `run_plugin_tests` | `run_tests` | only with catalog writes | `PluginTests.run` |
 | `get_logs` (plugin) | `read_log` | – | tail of `LrGeniusAI.log` |
@@ -139,8 +140,17 @@ know comes back as "update the plugin".
 
 Photos travel as backend photo IDs. `AgentCommands.resolvePhotos` maps them
 to catalog photos through a per-session cache. Forward lookups
-(photo → ID) fill it as a side effect; a miss rebuilds it from the whole
-catalog at most every 30 s.
+(photo → ID) fill it as a side effect. The first lookup of a session builds
+it from the whole catalog (cached identities first, so no files are read),
+which is also what finds IDs that several photos share; after that, a miss
+rebuilds it at most every 30 s.
+
+A virtual copy has a photo ID of its own (its original's ID, `:vc:` and the
+copy's Lightroom UUID; see `Util.getGlobalPhotoIdForPhoto`), so a tool reaches
+exactly the copy it names. `photo_info` reports a copy's `copy_name` and its
+`original_photo_id`. An ID that more than one catalog photo still has (the
+same file imported twice) is refused rather than resolved to one of them,
+since a change could otherwise land on the wrong photo.
 
 **Why `analyze_photos` writes no AI metadata.** That path in
 `TaskAnalyzeAndIndex.lua` carries review dialogs, a photo-context dialog and

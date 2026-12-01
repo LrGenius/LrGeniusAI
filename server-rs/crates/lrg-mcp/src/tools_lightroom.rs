@@ -186,6 +186,17 @@ pub struct DevelopGetArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct VirtualCopyArgs {
+    /// The photo to copy: an original or a virtual copy. A copy of a virtual
+    /// copy starts from that copy's develop settings, crop included.
+    pub photo_id: String,
+    /// The copy's name in Lightroom, e.g. "1080x1350 feed" or "Banner 16:9".
+    /// Default: Lightroom's own ("Copy 1", "Copy 2", ...).
+    #[serde(default)]
+    pub copy_name: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct DevelopApplyArgs {
     #[serde(flatten)]
     pub photos: Photos,
@@ -919,6 +930,44 @@ impl LrGeniusMcp {
                     "snapshot": true,
                 }),
                 CallOptions::write(write_timeout(count * 3)),
+                Some(&context),
+            )
+            .await
+        {
+            Ok(reply) => Ok(json_result(with_warnings(reply.result, &reply.warnings))),
+            Err(e) => Ok(bridge_error(e)),
+        }
+    }
+
+    /// Creates one virtual copy of a photo, for a second crop or edit of the
+    /// same image (one per ad format, say). Returns the copy's own photo_id;
+    /// pass that to apply_develop_settings (crop: CropLeft, CropTop,
+    /// CropRight, CropBottom, CropAngle) or update_photos. The original is not
+    /// changed. Lightroom selects the photo to copy it, so the user's
+    /// selection moves to the new copy. A new copy is not indexed yet: run
+    /// analyze_photos on it before searching for it.
+    #[tool(
+        name = "create_virtual_copy",
+        annotations(
+            title = "Create virtual copy",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false
+        )
+    )]
+    async fn create_virtual_copy(
+        &self,
+        Parameters(args): Parameters<VirtualCopyArgs>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, McpError> {
+        if args.photo_id.trim().is_empty() {
+            return Ok(tool_error("photo_id names the photo to copy."));
+        }
+        match self
+            .lightroom(
+                "create_virtual_copy",
+                json!({"photo_id": args.photo_id, "copy_name": args.copy_name}),
+                CallOptions::write(write_timeout(1)),
                 Some(&context),
             )
             .await
