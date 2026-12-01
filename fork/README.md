@@ -17,7 +17,7 @@ the change.
 
 Every push to `main` that touches `server-rs/`, `plugin/` or `fork-image.yml`
 builds `ghcr.io/zookanalytics/lrgeniusai:sha-<commit>-aarch64` (and moves
-`main-aarch64`). The Lightroom Mac runs the plugin from a worktree of `main`
+`main-aarch64`). The Lightroom Mac runs the plugin from a checkout kept on `main`
 and the image built from the newest commit there that touched those paths, so
 the two always match.
 
@@ -60,26 +60,29 @@ When the build is done (about 20–30 minutes cold), on the Lightroom Mac, with
 Lightroom closed:
 
 ```bash
-lrgenius update         # moves the worktree to origin/main, pulls its image
+lrgenius update         # fast-forwards the checkout to origin/main, pulls its image
 ```
 
-`update` pulls the image before it touches the worktree, so if the build isn't
+`update` pulls the image before it touches the checkout, so if the build isn't
 finished, nothing changes. Watch the build with
 `gh run list -R zookanalytics/LrGeniusAI -w fork-image.yml`.
 
 ## One-time setup on the Lightroom Mac
 
-1. A worktree of `main`, detached so it never locks the branch:
-
-   ```bash
-   git -C ~/Code/ZookAnalytics/LrGeniusAI worktree add --detach \
-     ~/Code/ZookAnalytics/LrGeniusAI-run origin/main
-   ```
+1. The checkout Lightroom runs from is `~/Code/ZookAnalytics/LrGeniusAI`,
+   kept on `main`. Development happens elsewhere (isolated agent
+   environments, which push branches and open PRs), so this checkout only
+   follows `main`. `lrgenius`, `up` and `update` refuse to run on another
+   branch (only `main`'s commits get an image), unless `LRGENIUS_IMAGE` is
+   pinned; `update` also refuses with uncommitted changes or with local
+   commits that aren't on `origin/main`. Checking out another branch here
+   changes the plugin Lightroom loads, and a branch without `fork/` takes the
+   helper away.
 
 2. `~/.config/lrgenius/env`, plain `NAME="value"` lines (no `export`):
 
    ```zsh
-   LRGENIUS_CHECKOUT="$HOME/Code/ZookAnalytics/LrGeniusAI-run"
+   LRGENIUS_CHECKOUT="$HOME/Code/ZookAnalytics/LrGeniusAI"
    LRGENIUS_INDEX_DIR="$HOME/Library/Application Support/LrGeniusAI-index"
    LRGENIUS_ORIGINALS="/Volumes/T7 Shield"
    LRGENIUS_MODELS="/Volumes/T7 Shield/Photography/LrGeniusAI/models"
@@ -87,15 +90,15 @@ finished, nothing changes. Watch the build with
    LRGENIUS_REQUIRE="/Volumes/T7 Shield/Photography"
    ```
 
-3. Load the helper from the worktree, e.g. `~/.zsh/lrgenius.zsh`:
+3. Load the helper from the checkout, e.g. `~/.zsh/lrgenius.zsh`:
 
    ```zsh
-   [[ -r ~/Code/ZookAnalytics/LrGeniusAI-run/fork/lrgenius.zsh ]] &&
-     source ~/Code/ZookAnalytics/LrGeniusAI-run/fork/lrgenius.zsh
+   [[ -r ~/Code/ZookAnalytics/LrGeniusAI/fork/lrgenius.zsh ]] &&
+     source ~/Code/ZookAnalytics/LrGeniusAI/fork/lrgenius.zsh
    ```
 
-4. Lightroom loads the plugin from the worktree: Plug-in Manager → Add →
-   `LrGeniusAI-run/plugin/LrGeniusAI.lrdevplugin`. Remove any other copy
+4. Lightroom loads the plugin from the checkout: Plug-in Manager → Add →
+   `LrGeniusAI/plugin/LrGeniusAI.lrdevplugin`. Remove any other copy
    first (e.g. one in `~/Library/Application Support/Adobe/Lightroom/Modules`):
    two plugins with the same ID conflict. Settings carry over, since they are
    keyed by the plugin's ID.
@@ -124,6 +127,7 @@ container, not the image.
 
 - Run `docker-compose-dev.yml` while this backend is up: both use the
   container name `geniusai-server` and port 19819.
-- Edit in the `LrGeniusAI-run` worktree: `lrgenius update` moves it.
+- Leave this checkout on another branch while Lightroom runs: the plugin
+  is whatever is checked out.
 - Put this folder's files outside `fork/`, or change upstream files for fork
   reasons other than CI: every such line is a future merge conflict.

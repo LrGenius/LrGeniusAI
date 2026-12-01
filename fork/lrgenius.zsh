@@ -1,17 +1,17 @@
 # Fork only: `lrgenius`, which runs the backend container only while Lightroom
-# Classic needs it, from a worktree of the fork's main (see fork/README.md).
+# Classic needs it, from a checkout of the fork kept on main (see fork/README.md).
 #
 #   lrgenius          start the backend, open Lightroom Classic; stop and back up when it quits
 #   lrgenius up       start the backend only
 #   lrgenius down     stop the backend
 #   lrgenius status   checkout commit, image, container state and /ping
-#   lrgenius update   move the worktree (plugin) to origin/main and pull its image
+#   lrgenius update   fast-forward the checkout (plugin) to origin/main and pull its image
 #   lrgenius token    print the access token (Plug-in Manager > Backend Server)
 #   lrgenius logs     follow the backend log
 #   lrgenius backup   stop the backend and copy the index volume to LRGENIUS_BACKUPS (keeps 5)
 #
 # Machine settings: ~/.config/lrgenius/env (zsh syntax, quoted values):
-#   LRGENIUS_CHECKOUT    the worktree of main; Lightroom loads its plugin folder
+#   LRGENIUS_CHECKOUT    the checkout, kept on main; Lightroom loads its plugin folder
 #   LRGENIUS_INDEX_DIR   the plugin's custom DB location (an empty folder on the Mac)
 #   LRGENIUS_ORIGINALS   folder holding the originals, mounted read-only
 #   LRGENIUS_MODELS      model files (plain files, any filesystem)
@@ -34,7 +34,7 @@ lrgenius() {
   source "$envfile" || return 1
   local pinned=$LRGENIUS_IMAGE   # set in the env file: `update` must not replace or delete it
   local checkout=$LRGENIUS_CHECKOUT
-  [[ -d $checkout/fork ]] || { print -u2 "lrgenius: no worktree of main at $checkout; see fork/README.md"; return 1; }
+  [[ -d $checkout/fork ]] || { print -u2 "lrgenius: no fork checkout at $checkout (or it is on a branch without fork/); see fork/README.md"; return 1; }
   local compose=$checkout/fork/compose.yml
   local url="http://127.0.0.1:19819"
   local app="Adobe Lightroom Classic"
@@ -66,7 +66,20 @@ lrgenius() {
     print -u2 "lrgenius: $LRGENIUS_REQUIRE is not there (drive not mounted?)"; return 1
   }
 
+  # The image is derived from the checked-out commit, and only main's commits
+  # get one; elsewhere the plugin and the backend would not match.
+  _lrgenius_on_main() {
+    git -C "$checkout" rev-parse -q --git-dir >/dev/null 2>&1 ||
+      { print -u2 "lrgenius: $checkout is not a git checkout"; return 1; }
+    local branch; branch=$(git -C "$checkout" symbolic-ref --short -q HEAD)
+    [[ $branch == main ]] && return 0
+    print -u2 "lrgenius: $checkout is on ${branch:-a detached HEAD}, not main; git switch main first"
+    print -u2 "          (or pin LRGENIUS_IMAGE in $envfile to run this branch's plugin on purpose)"
+    return 1
+  }
+
   _lrgenius_up() {
+    [[ -n $pinned ]] || _lrgenius_on_main || return 1
     _lrgenius_mounted || return 1
     mkdir -p "$LRGENIUS_MODELS" || return 1
     "${dc[@]}" up -d || return 1
@@ -95,15 +108,26 @@ lrgenius() {
     print "lrgenius: index backed up to $LRGENIUS_BACKUPS/$file"
   }
 
-  # Pull the image first, so a build that isn't published yet leaves the
+  # Everything that can refuse runs first, then the image is pulled, and only
+  # then does the checkout move: a build that isn't published yet leaves the
   # checkout (plugin) and the running image as they were.
   _lrgenius_update() {
     if pgrep -xq "$app"; then
       print -u2 "lrgenius: quit Lightroom Classic first (its plugin folder is about to change)"; return 1
     fi
+    _lrgenius_on_main || return 1
+    if [[ -n $(git -C "$checkout" status --porcelain --untracked-files=no) ]]; then
+      print -u2 "lrgenius: $checkout has uncommitted changes; commit or stash them first"; return 1
+    fi
     git -C "$checkout" fetch -q origin main || return 1
     local target; target=$(git -C "$checkout" rev-parse FETCH_HEAD)
     local current; current=$(git -C "$checkout" rev-parse HEAD)
+    # Local main ahead of (or beside) origin/main: the plugin would be code no
+    # image was built from.
+    git -C "$checkout" merge-base --is-ancestor "$current" "$target" || {
+      print -u2 "lrgenius: local main has commits origin/main doesn't; push them (by PR) or drop them first"
+      return 1
+    }
     local image; image=$(_lrgenius_image_for "$target") || return 1
     # A pinned image is used whatever the commit, so its absence only warns.
     docker pull -q "$image" >/dev/null || {
@@ -113,7 +137,8 @@ lrgenius() {
     if [[ $target == "$current" ]]; then
       print "lrgenius: already at ${target[1,7]}"
     else
-      git -C "$checkout" checkout -q --detach "$target" || return 1
+      # Only an untracked file in the way can stop it now; git names it.
+      git -C "$checkout" merge -q --ff-only "$target" || return 1
       print "lrgenius: main ${current[1,7]} -> ${target[1,7]}"
       git -C "$checkout" log --oneline --first-parent "$current..$target" | sed 's/^/  /'
     fi
@@ -154,7 +179,9 @@ lrgenius() {
     update) _lrgenius_update ;;
     backup) _lrgenius_backup ;;
     status)
-      print "main:   $(git -C "$checkout" log -1 --format='%h %s (%cr)')"
+      local branch; branch=$(git -C "$checkout" symbolic-ref --short -q HEAD)
+      print "${branch:-HEAD}: $(git -C "$checkout" log -1 --format='%h %s (%cr)')"
+      [[ $branch == main ]] || print "        not main: the plugin Lightroom loads is this branch's"
       local running; running=$(docker inspect -f '{{.Config.Image}}' geniusai-server 2>/dev/null)
       print "image:  $LRGENIUS_IMAGE${running:+ (container: $running)}"
       git -C "$checkout" fetch -q origin main 2>/dev/null &&
