@@ -59,6 +59,17 @@ reports how many persons and faces it produced, and the grid updates itself.
 Anything you decided by hand — a face you moved, two people you merged — is
 kept. Those faces are pinned: clustering rebuilds the guesses around them
 instead of overwriting them, so re-clustering is never a step that loses work.
+Two people you confirmed separately are never merged into one, however alike
+they look. Before it saves anything, a run checks that every face you placed
+is still where you put it; if one would move, it stops, changes nothing and
+says so.
+
+On a large catalog — more than about 6,000 faces — clustering first splits the
+faces into coarse groups of look-alikes and clusters each one on its own, and a
+group that is still too large gets a quicker, approximate pass. The page warns
+when either happened. Your decisions are kept on both routes, but the
+approximate one is more likely to split a person across two cards: merge them
+by dragging one onto the other, and the merge sticks.
 
 The **threshold** next to the button is the cosine distance clustering works
 at. Leave it at 0.5 unless the result is wrong in a specific way: lower it
@@ -227,8 +238,8 @@ The two recognizers describe faces in different ways that cannot be compared,
 so after a switch:
 
 - Faces found with the other recognizer are left **unassigned** by **Cluster
-  faces** and are not offered by **Find Similar Faces**, which says how many it
-  left out.
+  faces** — except the ones you placed by hand, which keep their person — and
+  are not offered by **Find Similar Faces**, which says how many it left out.
 - Their photos count as unprocessed again, so **Analyze & Index Photos** with
   *New or unprocessed photos* and *Enable face detection* recognises them anew.
 - **Names you gave are kept.** The face *detector* is the same for both, so a
@@ -248,7 +259,8 @@ The two produce face embeddings that cannot be compared with each other, so
 faces detected by the old models are not silently reused:
 
 - They are left **unassigned** by **Cluster faces** rather than folded into
-  clusters, which would produce confident nonsense.
+  clusters, which would produce confident nonsense. Faces you placed by hand
+  keep their person.
 - Photos holding them are reported as needing processing again, so a normal
   **Analyze & Index Photos** run with *Enable face detection* on re-detects them.
 - Nothing is deleted, and names you have given people are kept. As each photo is

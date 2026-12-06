@@ -30,6 +30,8 @@
 
 use std::collections::HashMap;
 
+use rayon::prelude::*;
+
 use crate::clustering::{
     agglomerative_seeded, canopy_partition, cosine_to_l2, Linkage, Seed, AGGLOMERATIVE_MAX_POINTS,
     MAX_SEED_REPS,
@@ -240,7 +242,81 @@ fn quality(face: &FaceInput) -> f64 {
         + 0.1 * (face.area_ratio.unwrap_or(0.02) / 0.12).clamp(0.0, 1.0)
 }
 
+/// Seed indices biggest and best first: the greedy canopy pass anchors its
+/// canopies on the seeds it can place most confidently, which puts every
+/// pinned person (a seed of many faces) ahead of the loose faces.
+fn best_first(seeds: &[Seed], faces: &[FaceInput]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..seeds.len()).collect();
+    order.sort_by(|&a, &b| {
+        seeds[b]
+            .reps
+            .len()
+            .cmp(&seeds[a].reps.len())
+            .then_with(|| {
+                quality(&faces[seeds[b].reps[0]])
+                    .partial_cmp(&quality(&faces[seeds[a].reps[0]]))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .then_with(|| faces[seeds[a].reps[0]].id.cmp(&faces[seeds[b].reps[0]].id))
+    });
+    order
+}
+
+/// Turns one label per seed into the faces of each cluster and the person each
+/// pinned cluster belongs to.
+///
+/// No clustering pass may give two different pinned people one label, and
+/// none does. This is still the place where it would turn into lost work —
+/// the second person's faces would be filed under the first one's id, and the
+/// second person would vanish — so a label that arrives holding two people is
+/// split here instead: the first keeps it, together with whatever unpinned
+/// faces joined it, and every other pinned person gets a cluster of their own.
+/// Returns the clusters, their people, and how many pinned people had to be
+/// split off that way.
+fn clusters_from_seed_labels(
+    seed_labels: &[i64],
+    seed_members: &[Vec<usize>],
+    seed_person: &[Option<String>],
+) -> (Vec<Vec<usize>>, Vec<Option<String>>, usize) {
+    let cluster_count = seed_labels
+        .iter()
+        .copied()
+        .max()
+        .map_or(0, |m| m as usize + 1);
+    let mut members: Vec<Vec<usize>> = vec![Vec::new(); cluster_count];
+    let mut pinned_of: Vec<Option<String>> = vec![None; cluster_count];
+    let mut split = 0usize;
+    for (seed_idx, &lb) in seed_labels.iter().enumerate() {
+        let mut c = lb as usize;
+        if let Some(person) = &seed_person[seed_idx] {
+            match &pinned_of[c] {
+                Some(owner) if owner != person => {
+                    split += 1;
+                    c = members.len();
+                    members.push(Vec::new());
+                    pinned_of.push(Some(person.clone()));
+                }
+                _ => pinned_of[c] = Some(person.clone()),
+            }
+        }
+        members[c].extend_from_slice(&seed_members[seed_idx]);
+    }
+    (members, pinned_of, split)
+}
+
 pub fn cluster_faces(faces: &[FaceInput], params: &ClusterParams) -> ClusterOutcome {
+    cluster_faces_capped(faces, params, AGGLOMERATIVE_MAX_POINTS)
+}
+
+/// [`cluster_faces`] with the number of seeds above which the exact pass is not
+/// attempted as a parameter (never more than [`AGGLOMERATIVE_MAX_POINTS`]), so
+/// tests reach the large-catalog paths without building thousands of faces.
+fn cluster_faces_capped(
+    faces: &[FaceInput],
+    params: &ClusterParams,
+    exact_limit: usize,
+) -> ClusterOutcome {
+    let exact_limit = exact_limit.min(AGGLOMERATIVE_MAX_POINTS);
     let mut stats = ClusterStats {
         total: faces.len(),
         canopies: 1,
@@ -321,9 +397,9 @@ pub fn cluster_faces(faces: &[FaceInput], params: &ClusterParams) -> ClusterOutc
     //         for an n x n distance matrix.
     let seed_labels = if seeds.is_empty() {
         Vec::new()
-    } else if seeds.len() <= AGGLOMERATIVE_MAX_POINTS {
+    } else if seeds.len() <= exact_limit {
         agglomerative_seeded(&embeddings, &seeds, l2_threshold, params.linkage)
-            .expect("checked against AGGLOMERATIVE_MAX_POINTS above")
+            .expect("exact_limit is at most AGGLOMERATIVE_MAX_POINTS")
     } else {
         let centroids: Vec<Vec<f32>> = seeds
             .iter()
@@ -332,30 +408,18 @@ pub fn cluster_faces(faces: &[FaceInput], params: &ClusterParams) -> ClusterOutc
                 unit_centroid(&rows)
             })
             .collect();
-        // Biggest and best first: the greedy pass anchors canopies on the
-        // seeds it can place most confidently.
-        let mut order: Vec<usize> = (0..seeds.len()).collect();
-        order.sort_by(|&a, &b| {
-            seeds[b]
-                .reps
-                .len()
-                .cmp(&seeds[a].reps.len())
-                .then_with(|| {
-                    quality(&faces[seeds[b].reps[0]])
-                        .partial_cmp(&quality(&faces[seeds[a].reps[0]]))
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                })
-                .then_with(|| faces[seeds[a].reps[0]].id.cmp(&faces[seeds[b].reps[0]].id))
-        });
+        let order = best_first(&seeds, faces);
         // Loose on purpose: this pass only has to keep people who look
         // nothing alike out of each other's way, so that the real,
-        // chaining-resistant pass runs on a bounded number of seeds.
+        // chaining-resistant pass runs on a bounded number of seeds. It needs
+        // no cannot-link: two pinned people sharing a canopy are still kept
+        // apart by whichever pass runs inside it.
         let loose_cosine = (params.cosine_threshold * 1.75).min(0.75);
-        let canopy_of = canopy_partition(&centroids, cosine_to_l2(loose_cosine), &order);
+        let canopy_of = canopy_partition(&centroids, cosine_to_l2(loose_cosine), &order, None);
         let canopy_count = canopy_of.iter().copied().max().map_or(0, |m| m + 1);
         stats.canopies = canopy_count;
         stats.warnings.push(format!(
-            "{} faces is more than the {AGGLOMERATIVE_MAX_POINTS}-group limit for exact \
+            "{} faces is more than the {exact_limit}-group limit for exact \
              clustering, so they were pre-split into {canopy_count} coarse groups first. \
              People whose faces landed in different groups can come out as two entries; \
              merge them on this page and the merge will stick.",
@@ -380,28 +444,27 @@ pub fn cluster_faces(faces: &[FaceInput], params: &ClusterParams) -> ClusterOutc
                     group: seeds[s].group,
                 })
                 .collect();
-            let sub_labels =
-                match agglomerative_seeded(&embeddings, &sub, l2_threshold, params.linkage) {
-                    Some(l) => l,
-                    None => {
-                        // One coarse group is still too big for the exact pass.
-                        // The greedy centroid walk at the real threshold is a
-                        // worse answer than complete linkage, but it is an
-                        // answer, and it does not allocate an n x n matrix.
-                        oversized += 1;
-                        let sub_centroids: Vec<Vec<f32>> =
-                            members.iter().map(|&s| centroids[s].clone()).collect();
-                        let sub_order: Vec<usize> = {
-                            let mut o: Vec<usize> = (0..members.len()).collect();
-                            o.sort_by(|&a, &b| sub[b].reps.len().cmp(&sub[a].reps.len()));
-                            o
-                        };
-                        canopy_partition(&sub_centroids, l2_threshold, &sub_order)
-                            .into_iter()
-                            .map(|v| v as i64)
-                            .collect()
-                    }
-                };
+            let sub_labels = if sub.len() <= exact_limit {
+                agglomerative_seeded(&embeddings, &sub, l2_threshold, params.linkage)
+                    .expect("exact_limit is at most AGGLOMERATIVE_MAX_POINTS")
+            } else {
+                // One coarse group is still too big for the exact pass. The
+                // greedy centroid walk at the real threshold is a worse answer
+                // than complete linkage, but it is an answer, and it does not
+                // allocate an n x n matrix. It must honour the same
+                // cannot-link as the exact pass: without it, two pinned people
+                // landed in one cluster and one of them took the other's
+                // faces (#498).
+                oversized += 1;
+                let sub_centroids: Vec<Vec<f32>> =
+                    members.iter().map(|&s| centroids[s].clone()).collect();
+                let sub_groups: Vec<Option<usize>> = sub.iter().map(|s| s.group).collect();
+                let sub_order = best_first(&sub, faces);
+                canopy_partition(&sub_centroids, l2_threshold, &sub_order, Some(&sub_groups))
+                    .into_iter()
+                    .map(|v| v as i64)
+                    .collect()
+            };
             let mut remap: HashMap<i64, i64> = HashMap::new();
             for (&seed_idx, &lb) in members.iter().zip(sub_labels.iter()) {
                 let global = *remap.entry(lb).or_insert_with(|| {
@@ -423,19 +486,15 @@ pub fn cluster_faces(faces: &[FaceInput], params: &ClusterParams) -> ClusterOutc
     };
 
     // ---- 4. Turn seed labels into clusters of faces.
-    let cluster_count = seed_labels
-        .iter()
-        .copied()
-        .max()
-        .map_or(0, |m| m as usize + 1);
-    let mut members: Vec<Vec<usize>> = vec![Vec::new(); cluster_count];
-    let mut pinned_of: Vec<Option<String>> = vec![None; cluster_count];
-    for (seed_idx, &lb) in seed_labels.iter().enumerate() {
-        let c = lb as usize;
-        members[c].extend_from_slice(&seed_members[seed_idx]);
-        if let Some(person) = &seed_person[seed_idx] {
-            pinned_of[c] = Some(person.clone());
-        }
+    let (members, pinned_of, split) =
+        clusters_from_seed_labels(&seed_labels, &seed_members, &seed_person);
+    if split > 0 {
+        stats.warnings.push(format!(
+            "Clustering put {split} of the people you confirmed into a group with another \
+             confirmed person. They were kept apart and keep their own faces, but faces \
+             clustering added to that group may sit with the wrong one of them. This is a \
+             bug — please report it."
+        ));
     }
 
     // ---- 5. Dissolve clusters too small to be a person. A pinned cluster is
@@ -462,19 +521,30 @@ pub fn cluster_faces(faces: &[FaceInput], params: &ClusterParams) -> ClusterOutc
         })
         .collect();
     let attach_limit = params.cosine_threshold * params.attach_factor;
-    for &i in weak.iter().chain(leftovers.iter()) {
-        let mut best = (f64::INFINITY, usize::MAX);
-        for (c, centroid) in centroids.iter().enumerate() {
-            if centroid.is_empty() {
-                continue;
+    // Faces x clusters: on a large catalog tens of thousands of each, which
+    // made this the longest step of the run. Every face's nearest cluster is
+    // independent of the others', so they are measured in parallel and then
+    // applied in input order.
+    let candidates: Vec<usize> = weak.iter().chain(leftovers.iter()).copied().collect();
+    let nearest: Vec<(f64, usize)> = candidates
+        .par_iter()
+        .map(|&i| {
+            let mut best = (f64::INFINITY, usize::MAX);
+            for (c, centroid) in centroids.iter().enumerate() {
+                if centroid.is_empty() {
+                    continue;
+                }
+                let d = cosine_distance(&embeddings[i], centroid);
+                if d < best.0 {
+                    best = (d, c);
+                }
             }
-            let d = cosine_distance(&embeddings[i], centroid);
-            if d < best.0 {
-                best = (d, c);
-            }
-        }
-        if best.1 != usize::MAX && best.0 <= attach_limit {
-            kept[best.1].0.push(i);
+            best
+        })
+        .collect();
+    for (&i, (d, c)) in candidates.iter().zip(nearest) {
+        if c != usize::MAX && d <= attach_limit {
+            kept[c].0.push(i);
             stats.attached += 1;
         }
     }
@@ -501,19 +571,25 @@ pub fn cluster_faces(faces: &[FaceInput], params: &ClusterParams) -> ClusterOutc
             nearest_other: f64::INFINITY,
         });
     }
-    for a in 0..clusters.len() {
-        for b in (a + 1)..clusters.len() {
-            if centroids[a].is_empty() || centroids[b].is_empty() {
-                continue;
+    // Every pair of clusters, so quadratic in their number: row-parallel, each
+    // row computing its own minimum (twice the arithmetic of the upper
+    // triangle, nothing shared between threads).
+    let nearest_other: Vec<f64> = (0..centroids.len())
+        .into_par_iter()
+        .map(|a| {
+            if centroids[a].is_empty() {
+                return f64::INFINITY;
             }
-            let d = cosine_distance(&centroids[a], &centroids[b]);
-            if d < clusters[a].nearest_other {
-                clusters[a].nearest_other = d;
-            }
-            if d < clusters[b].nearest_other {
-                clusters[b].nearest_other = d;
-            }
-        }
+            centroids
+                .iter()
+                .enumerate()
+                .filter(|(b, centroid)| *b != a && !centroid.is_empty())
+                .map(|(_, centroid)| cosine_distance(&centroids[a], centroid))
+                .fold(f64::INFINITY, f64::min)
+        })
+        .collect();
+    for (cluster, nearest) in clusters.iter_mut().zip(nearest_other) {
+        cluster.nearest_other = nearest;
     }
 
     stats.cluster_count = clusters.len();
@@ -527,6 +603,8 @@ pub fn cluster_faces(faces: &[FaceInput], params: &ClusterParams) -> ClusterOutc
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use super::*;
 
     /// A unit vector at `angle` radians in the first two dimensions. Cosine
@@ -758,6 +836,132 @@ mod tests {
         assert_eq!(outcome.stats.low_quality, 0);
         assert_eq!(outcome.stats.unmeasured, 2);
         assert_eq!(groups(&outcome, &faces), vec![vec!["old1", "old2"]]);
+    }
+
+    /// Every face the user pinned is in a cluster of that person, and every
+    /// face pinned to nobody is in none.
+    fn assert_pins_held(outcome: &ClusterOutcome, faces: &[FaceInput]) {
+        for (i, face) in faces.iter().enumerate() {
+            match face.pinned.as_deref() {
+                None => {}
+                Some("") => assert_eq!(outcome.labels[i], None, "{} was pinned to nobody", face.id),
+                Some(person) => {
+                    let c = outcome.labels[i]
+                        .unwrap_or_else(|| panic!("{} lost its person {person}", face.id));
+                    assert_eq!(
+                        outcome.clusters[c].pinned_person.as_deref(),
+                        Some(person),
+                        "{} was moved off {person}",
+                        face.id
+                    );
+                }
+            }
+        }
+    }
+
+    /// The case from #498, small: confirmed people who look alike, plus
+    /// loose faces around them, in a catalog too big for the exact pass and
+    /// in a coarse group too big for it as well. The approximate pass used to
+    /// give two confirmed people one cluster, and the second one's faces then
+    /// went to the first one's id.
+    #[test]
+    fn confirmed_people_survive_the_approximate_pass() {
+        let mut faces = Vec::new();
+        let pinned = [
+            ("person_0", 0.0, 3),
+            ("person_6", 0.01, 3),
+            ("person_4", 0.5, 2),
+            ("person_496", 0.52, 2),
+            ("person_579", 0.25, 1),
+        ];
+        for (person, angle, count) in pinned {
+            for k in 0..count {
+                let mut face = good(&format!("{person}_{k}"), at(angle + k as f64 * 0.002));
+                face.pinned = Some(person.into());
+                faces.push(face);
+            }
+        }
+        let mut out = good("detached", at(0.005));
+        out.pinned = Some(String::new());
+        faces.push(out);
+        for k in 0..12 {
+            faces.push(good(&format!("loose{k}"), at(k as f64 * 0.05)));
+        }
+        let params = ClusterParams {
+            cosine_threshold: 0.6,
+            min_faces_per_person: 1,
+            ..ClusterParams::defaults()
+        };
+
+        let outcome = cluster_faces_capped(&faces, &params, 4);
+        assert!(
+            outcome
+                .stats
+                .warnings
+                .iter()
+                .any(|w| w.contains("approximate pass")),
+            "the test must reach the approximate pass: {:?}",
+            outcome.stats.warnings
+        );
+        assert_pins_held(&outcome, &faces);
+        let people: HashSet<&str> = outcome
+            .clusters
+            .iter()
+            .filter_map(|c| c.pinned_person.as_deref())
+            .collect();
+        assert_eq!(
+            people.len(),
+            pinned.len(),
+            "every confirmed person is still there"
+        );
+        assert!(
+            !outcome.stats.warnings.iter().any(|w| w.contains("bug")),
+            "the pass itself kept them apart, not the repair: {:?}",
+            outcome.stats.warnings
+        );
+    }
+
+    /// The same at full size, through the public entry point and the real
+    /// limit: more seeds than [`AGGLOMERATIVE_MAX_POINTS`], all in one coarse
+    /// group, so the approximate pass decides.
+    #[test]
+    fn confirmed_people_survive_a_catalog_over_the_exact_limit() {
+        let mut faces = Vec::new();
+        for (person, angle) in [("anna", 0.0), ("ben", 0.004), ("cleo", 0.3)] {
+            for k in 0..40 {
+                let mut face = good(&format!("{person}_{k}"), at(angle + k as f64 * 1e-4));
+                face.pinned = Some(person.into());
+                faces.push(face);
+            }
+        }
+        for k in 0..AGGLOMERATIVE_MAX_POINTS + 100 {
+            faces.push(good(&format!("loose{k}"), at(-0.1 + k as f64 * 5e-5)));
+        }
+        let params = ClusterParams {
+            cosine_threshold: 0.6,
+            ..ClusterParams::defaults()
+        };
+        let outcome = cluster_faces(&faces, &params);
+        assert!(outcome
+            .stats
+            .warnings
+            .iter()
+            .any(|w| w.contains("approximate pass")));
+        assert_pins_held(&outcome, &faces);
+    }
+
+    #[test]
+    fn a_label_holding_two_confirmed_people_is_split_not_overwritten() {
+        // What step 4 does with a label no pass should ever produce: two
+        // pinned people under one label. Both must come out whole.
+        let seed_labels = [0, 0, 0];
+        let seed_members = [vec![0, 1], vec![2, 3], vec![4]];
+        let seed_person = [Some("a".to_string()), Some("b".to_string()), None];
+        let (members, pinned_of, split) =
+            clusters_from_seed_labels(&seed_labels, &seed_members, &seed_person);
+        assert_eq!(split, 1);
+        assert_eq!(members, vec![vec![0, 1, 4], vec![2, 3]]);
+        assert_eq!(pinned_of, vec![Some("a".into()), Some("b".into())]);
     }
 
     #[test]

@@ -4141,6 +4141,93 @@ async fn a_detached_face_is_not_re_attached_by_clustering() {
     assert_eq!(rows[0].metadata["person_id"], "person_unassigned");
 }
 
+/// A face from a superseded face model cannot be clustered, but a person the
+/// user put on it is still who it shows. Writing `person_unassigned` over it
+/// lost the decision for good: re-detection carries a face's person over from
+/// its old row, so it carried over "nobody" (#498).
+#[tokio::test]
+async fn a_hand_placed_face_from_an_older_model_keeps_its_person() {
+    let (app, state, _dir, db_path) = people_fixture().await;
+    let mut old = people_face("old_0", "old", "person_1", 1.5);
+    old.metadata.insert(
+        "face_model".into(),
+        serde_json::json!("buffalo_l/arcface-w600k-r50"),
+    );
+    old.metadata
+        .insert("person_manual".into(), serde_json::json!(true));
+    state
+        .store()
+        .unwrap()
+        .upsert(lrg_store::FACE_TABLE, &[old])
+        .await
+        .unwrap();
+
+    let (status, json) = post_json(
+        &app,
+        "/v1/faces/cluster",
+        serde_json::json!({"distance_threshold": 0.5, "db_path": db_path}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "got {json}");
+    assert!(
+        json["warnings"].as_array().unwrap().iter().any(|w| w
+            .as_str()
+            .unwrap()
+            .contains("placed by hand keep their person")),
+        "got {json}"
+    );
+    let rows = state
+        .store()
+        .unwrap()
+        .get(lrg_store::FACE_TABLE, &["old_0".to_string()])
+        .await
+        .unwrap();
+    assert_eq!(rows[0].metadata["person_id"], "person_1");
+}
+
+/// DBSCAN cannot honour faces the user placed. Asked to anyway (the default),
+/// it used to overwrite them; now the run writes nothing and says what to do.
+/// `ignore_manual` is the explicit way to let it.
+#[tokio::test]
+async fn dbscan_does_not_quietly_move_faces_assigned_by_hand() {
+    let (app, state, _dir, db_path) = people_fixture().await;
+    // a3_0 sits among person_0's faces; the user says it is person_1.
+    let (status, _) = post_json(
+        &app,
+        "/v1/faces/assign",
+        serde_json::json!({"face_ids": ["a3_0"], "person_id": "person_1", "db_path": db_path}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let request = |ignore_manual: bool| {
+        serde_json::json!({
+            "algorithm": "dbscan",
+            "distance_threshold": 0.3,
+            "ignore_manual": ignore_manual,
+            "db_path": db_path,
+        })
+    };
+    let (status, json) = post_json(&app, "/v1/faces/cluster", request(false)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "got {json}");
+    let error = json["error"].as_str().unwrap();
+    assert!(error.starts_with("Nothing was changed"), "got {error}");
+    assert!(error.contains("from person_1 to person_0"), "got {error}");
+    let a3 = state
+        .store()
+        .unwrap()
+        .get(lrg_store::FACE_TABLE, &["a3_0".to_string()])
+        .await
+        .unwrap();
+    assert_eq!(
+        a3[0].metadata["person_id"], "person_1",
+        "nothing was written"
+    );
+
+    let (status, json) = post_json(&app, "/v1/faces/cluster", request(true)).await;
+    assert_eq!(status, StatusCode::OK, "got {json}");
+}
+
 /// The clustering complaint this all started from: a chain of borderline faces
 /// used to walk from one person to another. Complete linkage caps the distance
 /// across the *whole* group, so it cannot.
