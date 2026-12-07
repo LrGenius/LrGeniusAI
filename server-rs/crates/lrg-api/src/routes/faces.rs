@@ -310,6 +310,64 @@ fn is_manual(meta: &Map<String, Value>) -> bool {
         .unwrap_or(false)
 }
 
+/// Two `person_id`s naming the same person, counting every spelling of
+/// "nobody" as one.
+fn same_person(a: &str, b: &str) -> bool {
+    a == b || (is_unassigned(a) && is_unassigned(b))
+}
+
+/// What a clustering run that would have moved faces the user placed tells
+/// them: that nothing changed, which people it was about, and what to do. The
+/// moves are grouped by (from, to) and the largest few named, the rest counted.
+fn moved_manual_message(moved: &[(String, String)], dbscan: bool) -> String {
+    fn key(p: &str) -> &str {
+        if is_unassigned(p) {
+            ""
+        } else {
+            p
+        }
+    }
+    let mut pairs: HashMap<(&str, &str), usize> = HashMap::new();
+    for (from, to) in moved {
+        *pairs.entry((key(from), key(to))).or_default() += 1;
+    }
+    let mut pairs: Vec<((&str, &str), usize)> = pairs.into_iter().collect();
+    pairs.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let name = |p: &str| {
+        if p.is_empty() {
+            "nobody".to_string()
+        } else {
+            p.to_string()
+        }
+    };
+    let mut shown: Vec<String> = pairs
+        .iter()
+        .take(3)
+        .map(|((from, to), n)| format!("{n} from {} to {}", name(from), name(to)))
+        .collect();
+    if pairs.len() > 3 {
+        shown.push(format!("{} more moves", pairs.len() - 3));
+    }
+    let what = format!(
+        "{} faces you assigned by hand to a different person ({})",
+        moved.len(),
+        shown.join(", ")
+    );
+    if dbscan {
+        format!(
+            "Nothing was changed: DBSCAN does not keep the faces you assigned by hand, and this \
+             run would have moved {what}. Cluster with the default algorithm, or pass \
+             \"ignore_manual\": true to let DBSCAN regroup them."
+        )
+    } else {
+        format!(
+            "Nothing was changed: clustering stopped because it would have moved {what}. Your \
+             people are as they were. This is a bug — please report it on GitHub with the \
+             backend log."
+        )
+    }
+}
+
 fn photo_of(meta: &Map<String, Value>) -> &str {
     meta.get("photo_id")
         .or_else(|| meta.get("photo_uuid"))
@@ -433,11 +491,11 @@ async fn cluster(State(state): State<Arc<AppState>>, body: Option<Json<Value>>) 
         return Json(empty_summary).into_response();
     };
 
-    let result: Result<Value, String> = async {
+    let result: Result<Value, (StatusCode, String)> = async {
         let records = store
             .scan_all(FACE_TABLE)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
         if records.is_empty() {
             return Ok(empty_summary.clone());
         }
@@ -476,10 +534,22 @@ async fn cluster(State(state): State<Arc<AppState>>, body: Option<Json<Value>>) 
                     r.metadata.get("face_model").and_then(Value::as_str) != Some(current_model)
                 })
                 .count();
+            let by_hand = unclusterable
+                .iter()
+                .filter(|r| honour_manual && is_manual(&r.metadata))
+                .count();
+            let placement = if by_hand == 0 {
+                "are listed under Unassigned".to_string()
+            } else {
+                format!(
+                    "the {by_hand} of them you placed by hand keep their person, the rest are \
+                     listed under Unassigned"
+                )
+            };
             let message = format!(
                 "{} of {total} faces could not be clustered ({stale} were detected by an older \
-                 face model, {} have no usable embedding) and are listed under Unassigned. \
-                 Re-index those photos to bring them back.",
+                 face model, {} have no usable embedding); {placement}. Re-index those photos \
+                 to bring them back.",
                 unclusterable.len(),
                 unclusterable.len() - stale,
             );
@@ -558,15 +628,24 @@ async fn cluster(State(state): State<Arc<AppState>>, body: Option<Json<Value>>) 
         let mut unassigned_count = 0usize;
         let mut updated: Vec<StoreRecord> = Vec::with_capacity(total);
         for record in unclusterable {
-            unassigned_count += 1;
             let mut metadata = record.metadata;
-            metadata.insert("person_id".into(), json!("person_unassigned"));
+            // A face the user placed keeps its person while its embedding
+            // cannot be compared: who it shows did not change with the model,
+            // and re-detection carries the assignment over to the new row from
+            // here — so wiping it now would lose it for good.
+            if !(honour_manual && is_manual(&metadata)) {
+                unassigned_count += 1;
+                metadata.insert("person_id".into(), json!("person_unassigned"));
+            }
             updated.push(StoreRecord {
                 id: record.id,
                 vector: record.vector,
                 metadata,
             });
         }
+        // (from, to) for every face the user placed that this run would put
+        // somewhere else.
+        let mut moved_by_hand: Vec<(String, String)> = Vec::new();
         for (i, record) in records.into_iter().enumerate() {
             let person_id = match outcome.labels[i].and_then(|c| cluster_person[c].clone()) {
                 Some(pid) => pid,
@@ -576,6 +655,12 @@ async fn cluster(State(state): State<Arc<AppState>>, body: Option<Json<Value>>) 
                 }
             };
             let mut metadata = record.metadata;
+            if honour_manual
+                && is_manual(&metadata)
+                && !same_person(person_of(&metadata), &person_id)
+            {
+                moved_by_hand.push((person_of(&metadata).to_string(), person_id.clone()));
+            }
             metadata.insert("person_id".into(), Value::String(person_id));
             updated.push(StoreRecord {
                 id: record.id,
@@ -583,10 +668,24 @@ async fn cluster(State(state): State<Arc<AppState>>, body: Option<Json<Value>>) 
                 metadata,
             });
         }
+        // The user's decisions are the one thing a re-cluster must not
+        // change, so this is checked on the result itself, after every pass
+        // that could get it wrong, and before anything is written: a run that
+        // would break it writes nothing at all (#498).
+        if !moved_by_hand.is_empty() {
+            // Asking DBSCAN to keep pins is a request it cannot meet (409); the
+            // default path breaking them is a bug (500).
+            let status = if use_dbscan {
+                StatusCode::CONFLICT
+            } else {
+                StatusCode::INTERNAL_SERVER_ERROR
+            };
+            return Err((status, moved_manual_message(&moved_by_hand, use_dbscan)));
+        }
         store
             .upsert(FACE_TABLE, &updated)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
         let stats = &outcome.stats;
         // A person built only out of faces that could not pass the quality gate
@@ -647,9 +746,9 @@ async fn cluster(State(state): State<Arc<AppState>>, body: Option<Json<Value>>) 
 
     match result {
         Ok(v) => Json(v).into_response(),
-        Err(e) => {
+        Err((status, e)) => {
             log::error!("Face clustering failed: {e}");
-            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e}))).into_response()
+            (status, Json(json!({"error": e}))).into_response()
         }
     }
 }

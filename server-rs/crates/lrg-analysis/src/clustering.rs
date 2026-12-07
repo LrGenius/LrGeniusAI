@@ -319,43 +319,101 @@ fn seed_distance(embeddings: &[Vec<f32>], a: &Seed, b: &Seed, linkage: Linkage) 
     }
 }
 
-/// A cheap linear pre-partition ("canopy"): walks the points once, joining each
-/// to the first running centroid within `threshold` and starting a new one
-/// otherwise. Returns one canopy id per point.
+/// A cheap linear partition ("canopy") of unit vectors: walks the points once,
+/// joining each to the nearest canopy whose centroid is within `threshold`
+/// (L2 between unit vectors) and starting a new canopy otherwise. Returns one
+/// canopy id per point.
 ///
-/// Used only to keep [`agglomerative_seeded`] under its size cap on large
-/// catalogs. The threshold is deliberately loose — its job is to separate
-/// people who are obviously nothing alike, so that the real, chaining-resistant
-/// pass runs inside each canopy. Order matters (it is greedy), so callers pass
-/// points best-first.
-pub fn canopy_partition(points: &[Vec<f32>], threshold: f64, order: &[usize]) -> Vec<usize> {
+/// Used to keep [`agglomerative_seeded`] under its size cap on large catalogs:
+/// at a loose threshold as a pre-partition, and at the real threshold as the
+/// approximate pass for a canopy that is still too big. Order matters (it is
+/// greedy), so callers pass points best-first.
+///
+/// **The centroid a point is compared with is the canopy's mean *direction*,
+/// scaled back to unit length.** The plain mean of unit vectors shrinks
+/// towards the origin as a canopy takes in faces that point different ways,
+/// and every unit vector is about 1.0 from a point near the origin — inside
+/// any cosine threshold of 0.5 or more. A raw-mean canopy therefore turns into
+/// a sink that swallows every face that follows, unrelated or not; that is how
+/// one 96k-face catalog came out as one canopy and a single 39k-face "person".
+///
+/// `groups` carries the cannot-link constraint of [`Seed::group`]: a point with
+/// `Some(g)` never joins a canopy that already holds a different group, so two
+/// people the user confirmed separately cannot come out as one canopy. `None`
+/// (for the slice or an entry) constrains nothing.
+pub fn canopy_partition(
+    points: &[Vec<f32>],
+    threshold: f64,
+    order: &[usize],
+    groups: Option<&[Option<usize>]>,
+) -> Vec<usize> {
     let mut canopy_of = vec![usize::MAX; points.len()];
-    let mut centroids: Vec<Vec<f32>> = Vec::new();
-    let mut counts: Vec<f64> = Vec::new();
+    // Per canopy: the running sum of its members, the same scaled to unit
+    // length (what points are compared with), and the pinned group it holds.
+    let mut sums: Vec<Vec<f64>> = Vec::new();
+    let mut directions: Vec<Vec<f32>> = Vec::new();
+    let mut canopy_group: Vec<Option<usize>> = Vec::new();
+    // Between unit vectors `|a - b|^2 = 2 - 2 a.b`, so "within the L2
+    // threshold" is "dot product at least this", which is cheaper to compute.
+    let min_dot = 1.0 - threshold * threshold / 2.0;
 
     for &i in order {
-        let mut best = (f64::INFINITY, usize::MAX);
-        for (c, centroid) in centroids.iter().enumerate() {
-            let d = euclidean(&points[i], centroid);
-            if d < best.0 {
-                best = (d, c);
-            }
-        }
-        if best.1 != usize::MAX && best.0 <= threshold {
+        let point = &points[i];
+        let group = groups.and_then(|g| g[i]);
+        let allowed = |c: usize| match (group, canopy_group[c]) {
+            (Some(a), Some(b)) => a == b,
+            _ => true,
+        };
+        // Nearest allowed canopy; ties go to the older one, so the answer does
+        // not depend on how the scan was split across threads.
+        let best = (0..directions.len())
+            .into_par_iter()
+            .with_min_len(256)
+            .filter(|&c| allowed(c))
+            .map(|c| (dot(point, &directions[c]), c))
+            .reduce(
+                || (f64::NEG_INFINITY, usize::MAX),
+                |a, b| {
+                    if b.0 > a.0 || (b.0 == a.0 && b.1 < a.1) {
+                        b
+                    } else {
+                        a
+                    }
+                },
+            );
+        if best.1 != usize::MAX && best.0 >= min_dot {
             let c = best.1;
-            let n = counts[c];
-            for (slot, v) in centroids[c].iter_mut().zip(&points[i]) {
-                *slot = ((*slot as f64 * n + *v as f64) / (n + 1.0)) as f32;
+            for (slot, v) in sums[c].iter_mut().zip(point) {
+                *slot += *v as f64;
             }
-            counts[c] = n + 1.0;
+            directions[c] = unit(&sums[c]);
+            if canopy_group[c].is_none() {
+                canopy_group[c] = group;
+            }
             canopy_of[i] = c;
         } else {
-            canopy_of[i] = centroids.len();
-            centroids.push(points[i].clone());
-            counts.push(1.0);
+            canopy_of[i] = directions.len();
+            let sum: Vec<f64> = point.iter().map(|&v| v as f64).collect();
+            directions.push(unit(&sum));
+            sums.push(sum);
+            canopy_group.push(group);
         }
     }
     canopy_of
+}
+
+fn dot(a: &[f32], b: &[f32]) -> f64 {
+    a.iter().zip(b).map(|(x, y)| *x as f64 * *y as f64).sum()
+}
+
+/// `v` scaled to unit length; a zero vector stays zero (and so sits at
+/// distance 1.0 from everything, joining nothing at a threshold under 0.5).
+fn unit(v: &[f64]) -> Vec<f32> {
+    let norm = v.iter().map(|x| x * x).sum::<f64>().sqrt();
+    if norm <= 0.0 {
+        return vec![0.0; v.len()];
+    }
+    v.iter().map(|x| (x / norm) as f32).collect()
 }
 
 /// Classic DBSCAN (brute-force region query), matching sklearn's
@@ -594,19 +652,75 @@ mod tests {
         assert_eq!(loose[0], loose[1]);
     }
 
+    fn at(angle: f64) -> Vec<f32> {
+        vec![angle.cos() as f32, angle.sin() as f32]
+    }
+
     #[test]
     fn canopy_partition_separates_two_distant_blobs() {
-        let points = vec![
-            vec![0.0, 0.0],
-            vec![0.05, 0.0],
-            vec![10.0, 0.0],
-            vec![10.05, 0.0],
-        ];
+        let points = vec![at(0.0), at(0.05), at(2.0), at(2.05)];
         let order: Vec<usize> = (0..points.len()).collect();
-        let canopies = canopy_partition(&points, 1.0, &order);
+        let canopies = canopy_partition(&points, 1.0, &order, None);
         assert_eq!(canopies[0], canopies[1]);
         assert_eq!(canopies[2], canopies[3]);
         assert_ne!(canopies[0], canopies[2]);
+    }
+
+    /// #498. Sixty faces that each share a little with the first one but
+    /// nothing with each other: every one is inside a cosine threshold of 0.6
+    /// of a canopy's plain mean, which shrinks towards the origin as they join.
+    /// After that, a face with *nothing* in common with any of them is about
+    /// 1.0 from the mean — inside the threshold too. The plain mean took it in;
+    /// the mean direction cannot.
+    #[test]
+    fn a_canopy_does_not_become_a_sink_for_unrelated_faces() {
+        let dim = 64;
+        let basis = |k: usize| {
+            let mut v = vec![0.0f32; dim];
+            v[k] = 1.0;
+            v
+        };
+        let shared = 0.42f32;
+        let own = (1.0 - shared * shared).sqrt();
+        let mut points = vec![basis(0)];
+        for k in 1..=60 {
+            let mut v = basis(k);
+            v[k] = own;
+            v[0] = shared;
+            points.push(v);
+        }
+        let stranger = points.len();
+        points.push(basis(dim - 1));
+        let order: Vec<usize> = (0..points.len()).collect();
+
+        let canopies = canopy_partition(&points, cosine_to_l2(0.6), &order, None);
+        let with_stranger = canopies
+            .iter()
+            .filter(|&&c| c == canopies[stranger])
+            .count();
+        assert_eq!(
+            with_stranger, 1,
+            "a face with nothing in common with any other must start its own canopy"
+        );
+    }
+
+    #[test]
+    fn canopy_partition_never_puts_two_groups_together() {
+        // Near-identical points and a threshold that takes in everything:
+        // only the cannot-link can keep the two groups apart.
+        let points = vec![at(0.0), at(0.001), at(0.002), at(0.003)];
+        let order: Vec<usize> = (0..points.len()).collect();
+        let free = canopy_partition(&points, 1.0, &order, None);
+        assert!(free.iter().all(|&c| c == free[0]));
+
+        let groups = [Some(0), Some(1), None, None];
+        let constrained = canopy_partition(&points, 1.0, &order, Some(&groups));
+        assert_ne!(constrained[0], constrained[1]);
+        assert_eq!(
+            constrained.iter().collect::<HashSet<_>>().len(),
+            2,
+            "unconstrained points still join one of the two"
+        );
     }
 
     #[test]

@@ -1224,20 +1224,35 @@ What the default path does, and why:
   transitive, so a single borderline face chains two people into one cluster.
   Complete linkage requires *every* pair across two clusters to be within the
   threshold. Passing `"algorithm": "dbscan"` restores the old behaviour and
-  always returns a warning saying it chains.
+  always returns a warning saying it chains. DBSCAN cannot keep pinned faces,
+  so a DBSCAN run that would move one answers 409 and writes nothing, unless
+  the request also says `"ignore_manual": true`.
 - **Manual assignments are pinned.** Faces with `person_manual` enter as
   pre-formed seeds that keep their `person_id`, cannot be split, and cannot
-  merge with a different pinned person. `"ignore_manual": true` opts out.
+  merge with a different pinned person — in every pass, the approximate one
+  below included. The endpoint then checks the result before it writes: a run
+  that would change the person of any `person_manual` face writes nothing and
+  answers 500 with an `error` naming the moves (#498).
+  `"ignore_manual": true` opts out of both.
 - **Canopy pre-partition above `AGGLOMERATIVE_MAX_POINTS`.** The agglomerative
-  n×n distance matrix would be gigabytes, so a greedy centroid pass splits the
-  faces into canopies at a loose threshold and each is clustered separately.
-  This is reported in `diagnostics.canopies` and warned about, because a canopy
+  n×n distance matrix would be gigabytes, so a greedy centroid pass
+  (`clustering::canopy_partition`) splits the seeds into canopies at a loose
+  threshold and each is clustered separately. A canopy still over the limit
+  gets the same greedy pass at the real threshold as an approximate
+  clustering, with the cannot-link between pinned people. Both compare a face
+  with a canopy's mean *direction* (the mean scaled back to unit length): the
+  plain mean shrinks towards the origin as unlike faces join, every unit vector
+  is about 1.0 from it — inside any cosine threshold of 0.5 or more — and one
+  canopy then swallows the catalog. Canopies are reported in
+  `diagnostics.canopies`; both steps are warned about, because a canopy
   boundary can split one person.
 
 Faces whose row carries no usable embedding, or whose embedding came from a
 superseded face model, are reported as unassigned rather than clustered — an
 empty vector compares as distance 0 to everything and would merge unrelated
-clusters.
+clusters. A `person_manual` face among them keeps its `person_id`:
+re-detection carries a face's person over from its old row, so writing
+unassigned there would lose the decision.
 
 The response carries `person_count`, `warnings`, and a `diagnostics` object —
 `threshold`, `algorithm`, `clusters`, `pinned_faces`, `low_quality`,
