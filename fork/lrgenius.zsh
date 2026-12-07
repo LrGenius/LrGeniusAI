@@ -16,7 +16,8 @@
 #   LRGENIUS_ORIGINALS   folder holding the originals, mounted read-only
 #   LRGENIUS_MODELS      model files (plain files, any filesystem)
 #   LRGENIUS_BACKUPS     where `backup` writes .tgz files
-#   LRGENIUS_REQUIRE     optional: a path that must exist before starting (an external drive)
+#   LRGENIUS_REQUIRE     optional: a path that must exist before starting (an external drive);
+#                        also checked from a container, flushing a stale view after a remount
 #   LRGENIUS_IMAGE       optional: pin the image (normally derived from the checkout)
 #
 # The image is ghcr.io/<owner>/lrgeniusai:sha-<commit>-<arch>, where <commit> is
@@ -62,8 +63,30 @@ lrgenius() {
   local dc=(docker compose -f "$compose")
 
   _lrgenius_mounted() {
-    [[ -z $LRGENIUS_REQUIRE || -d $LRGENIUS_REQUIRE ]] && return 0
-    print -u2 "lrgenius: $LRGENIUS_REQUIRE is not there (drive not mounted?)"; return 1
+    [[ -z $LRGENIUS_REQUIRE ]] && return 0
+    [[ -d $LRGENIUS_REQUIRE ]] ||
+      { print -u2 "lrgenius: $LRGENIUS_REQUIRE is not there (drive not mounted?)"; return 1; }
+    # The probes run the backend image; pull it first so a failed pull isn't
+    # taken for a stale mount.
+    docker image inspect "$LRGENIUS_IMAGE" >/dev/null 2>&1 || docker pull -q "$LRGENIUS_IMAGE" >/dev/null ||
+      { print -u2 "lrgenius: could not pull $LRGENIUS_IMAGE"; return 1; }
+    _lrgenius_vm_sees "$LRGENIUS_REQUIRE" && return 0
+    # After the drive is ejected and mounted again, OrbStack's VM keeps a stale
+    # cache entry for the old mount: the Mac sees the drive, every container gets
+    # "Bad file descriptor" (and compose fails creating the mount). Dropping the
+    # VM's dentry/inode cache clears it without restarting OrbStack, which would
+    # stop every other container too.
+    print "lrgenius: the Docker VM has a stale view of $LRGENIUS_REQUIRE (drive remounted?); flushing its file cache"
+    docker run --rm --privileged --network none --entrypoint sh "$LRGENIUS_IMAGE" \
+      -c 'sync; echo 2 > /proc/sys/vm/drop_caches' >/dev/null || true
+    _lrgenius_vm_sees "$LRGENIUS_REQUIRE" && return 0
+    print -u2 "lrgenius: containers still can't read $LRGENIUS_REQUIRE; restart OrbStack (orb restart) and try again"
+    return 1
+  }
+
+  # Whether a container can list $1, i.e. the Docker VM's view of it is current.
+  _lrgenius_vm_sees() {
+    docker run --rm --network none -v "$1:/probe:ro" --entrypoint ls "$LRGENIUS_IMAGE" /probe >/dev/null 2>&1
   }
 
   # The image is derived from the checked-out commit, and only main's commits

@@ -106,6 +106,13 @@ finished, nothing changes. Watch the build with
 5. The ghcr package is private when it's first created. Make it public in its
    package settings on GitHub, or `docker login ghcr.io` once.
 
+`LRGENIUS_REQUIRE` is also checked from inside a container. Ejecting and
+remounting the drive leaves OrbStack's VM with a stale view of it: the Mac
+sees the drive, containers get "Bad file descriptor". When that happens the
+helper flushes the VM's file cache (no OrbStack restart, so other containers
+keep running) and checks again; only if that fails does it ask for
+`orb restart`.
+
 Plugin settings, as before: Backend Server URL `http://localhost:19819`,
 custom DB location = `LRGENIUS_INDEX_DIR` written out in full (no `~`).
 
