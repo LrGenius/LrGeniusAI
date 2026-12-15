@@ -220,6 +220,32 @@ resolved or persisted; cleanup sends the complete inventory in one request,
 including an empty inventory. Backend claim errors keep the migration pending.
 Scans report identity failures instead of silently losing photos. No backend endpoint or photo-ID algorithm changes are required.
 
+#### Catalog write gates (#506)
+
+Every catalog write the resolver and the claim migration make goes through
+`Util.privateCatalogWrite`, which opens `withPrivateWriteAccessDo` with
+`Defaults.catalogWriteAccessOptions` (a 60 s timeout) and treats the
+`"aborted"` it then returns as a failure. Without a timeout, Lightroom throws
+"blocked by another write access call" the moment any other task holds a gate.
+
+- `catalog.hasPrivateWriteAccess` / `hasWriteAccess` are **catalog-wide**: true
+  while *any* task holds a gate. They cannot tell a caller it is inside one
+  itself, so nothing writes on their strength. A caller that does hold a gate
+  passes `insideWriteAccess = true`.
+- Whole-catalog and large-selection paths (claim, cleanup inventory,
+  unprocessed-photo scan, scoped search) resolve through
+  `Util.getGlobalPhotoIdsForPhotos` / `SearchIndexAPI.getPhotoIdsForPhotos`,
+  which save new records `Util.PHOTO_IDENTITY_WRITE_CHUNK` (500) per gate
+  instead of one gate per photo. The result is all or nothing: no ID is
+  returned unless every record it depends on is stored.
+- Reading the legacy photo fields is protected: when Lightroom reports them
+  "not declared" (the plug-in was disabled and enabled again without a
+  restart), the photo reads as having no legacy ID. Any other read failure is
+  an error.
+- The claim migration's heartbeat logs a failed write and keeps going, and
+  the `in_progress` marker is stripped on every exit path, a crashed run
+  included. A marker that could not be stripped goes stale after 120 s.
+
 Catalog backups include the new cache. Exporting/importing photos into another
 catalog may not transfer catalog plugin properties; there, existing photo-level
 IDs or the unchanged metadata algorithm are used. Renamed photos without a
@@ -247,6 +273,12 @@ culling results or develop edits remains an intentional photo modification.
 5. With simulated unavailable catalog write access, verify an identity-save
    failure is reported and no incomplete claiming/cleanup inventory is sent.
    Do not run this on a production catalog.
+6. On a large test catalog that has not been claimed yet, run the claim while
+   Lightroom writes (an import or a develop sync running). Verify there is no
+   "blocked by another write access call" or "must be called from within a
+   withWriteAccessDo" error, the claim finishes, `catalogDbMigrations` holds no
+   `in_progress` marker afterwards, and the automatic index cleanup logs that
+   it skipped while the claim was pending instead of waiting for it (#506).
 
 ---
 
@@ -302,6 +334,9 @@ Safeguards:
   back to stop the purge. The automatic run asks at most once a week.
 - An automatic run that fails shows no dialog; it is retried within the hour and its error is
   in the section's status line. A run that changed something shows a short notice.
+- An automatic run is skipped while the catalog's one-time claim has not finished: it neither
+  starts the claim nor waits for it, and is tried again within the hour. **Clean up index now**
+  still starts and waits for it.
 
 ---
 

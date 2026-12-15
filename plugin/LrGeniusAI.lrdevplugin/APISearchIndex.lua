@@ -545,7 +545,7 @@ end
 -- doesn't evict a long-running live migration. No-op if the marker is no longer present
 -- (e.g., the migration task just finished and stripped it).
 local function updateInProgressHeartbeat(catalog)
-	catalog:withPrivateWriteAccessDo(function()
+	local ok, err = Util.privateCatalogWrite(catalog, function()
 		local cur = catalog:getPropertyForPlugin(_PLUGIN, "catalogDbMigrations") or ""
 		local fresh = formatInProgressMarker()
 		local updated, n = cur:gsub(MIGRATION_IN_PROGRESS_PREFIX .. ":%d+", fresh, 1)
@@ -553,6 +553,23 @@ local function updateInProgressHeartbeat(catalog)
 			catalog:setPropertyForPlugin(_PLUGIN, "catalogDbMigrations", updated)
 		end
 	end)
+	if not ok then
+		error(err)
+	end
+end
+
+-- Rewrites the catalogDbMigrations property. Logged, not raised: every caller
+-- is on a path that must go on (or end cleanly) when the catalog is busy.
+-- @return boolean written
+local function writeMigrationState(catalog, change, what)
+	local ok, err = Util.privateCatalogWrite(catalog, function()
+		local current = catalog:getPropertyForPlugin(_PLUGIN, "catalogDbMigrations") or ""
+		catalog:setPropertyForPlugin(_PLUGIN, "catalogDbMigrations", change(current))
+	end)
+	if not ok then
+		log:error("Could not " .. what .. ": " .. tostring(err))
+	end
+	return ok
 end
 
 local function shouldUseGlobalPhotoId()
@@ -640,10 +657,9 @@ local function ensureDbMigrationsDone()
 				.. tostring(inProgressSince and inProgressSince < SESSION_START_TIME)
 				.. ")"
 		)
-		catalog:withPrivateWriteAccessDo(function()
-			local cur = catalog:getPropertyForPlugin(_PLUGIN, "catalogDbMigrations") or ""
-			catalog:setPropertyForPlugin(_PLUGIN, "catalogDbMigrations", stripInProgressMarkers(cur))
-		end)
+		if not writeMigrationState(catalog, stripInProgressMarkers, "clear the stale migration marker") then
+			return
+		end
 		raw = catalog:getPropertyForPlugin(_PLUGIN, "catalogDbMigrations") or ""
 		completed, inProgress = parseCompletedMigrations(raw)
 	end
@@ -660,18 +676,23 @@ local function ensureDbMigrationsDone()
 	if #pending == 0 then
 		return
 	end
-	catalog:withPrivateWriteAccessDo(function()
+	-- Not started when the marker cannot be written: a migration nobody can
+	-- see running would be started a second time by the next caller.
+	local marked = writeMigrationState(catalog, function(current)
 		local marker = formatInProgressMarker()
-		local newRaw = (raw == "" or raw:match("%S") == nil) and marker or (raw .. "," .. marker)
-		catalog:setPropertyForPlugin(_PLUGIN, "catalogDbMigrations", newRaw)
-	end)
+		return (current == "" or current:match("%S") == nil) and marker or (current .. "," .. marker)
+	end, "mark the catalog migrations as running")
+	if not marked then
+		return
+	end
 	_migrationTaskRunning = true
 	local heartbeatStop = false
 
 	-- Heartbeat task: periodically refreshes the in_progress:<ts> timestamp so a long-running
 	-- migration isn't mistaken for a crashed one. Sleeps in 1-second chunks so it can exit
 	-- quickly once the main task finishes (avoids a race where it re-writes the marker after
-	-- cleanup has already stripped it).
+	-- cleanup has already stripped it). A failed write is logged and the loop goes on: a
+	-- heartbeat that died on its first busy catalog let a live migration look stale (#506).
 	LrTasks.startAsyncTask(function()
 		while not heartbeatStop do
 			for _ = 1, MIGRATION_HEARTBEAT_INTERVAL_SECONDS do
@@ -683,13 +704,15 @@ local function ensureDbMigrationsDone()
 			if heartbeatStop then
 				return
 			end
-			updateInProgressHeartbeat(catalog)
+			local beatOk, beatErr = LrTasks.pcall(updateInProgressHeartbeat, catalog)
+			if not beatOk then
+				log:warn("Catalog DB migration heartbeat could not be written: " .. tostring(beatErr))
+			end
 		end
 	end)
 
 	LrTasks.startAsyncTask(function()
 		local runOk, runErr = LrTasks.pcall(function()
-			local done = raw
 			for _, m in ipairs(pending) do
 				local progressScope
 				if m.id == "claim_photos_v1" then
@@ -710,10 +733,11 @@ local function ensureDbMigrationsDone()
 					end
 				end
 				if ok then
-					done = (done == "" or done:match("%S") == nil) and m.id or (done .. "," .. m.id)
-					catalog:withPrivateWriteAccessDo(function()
-						catalog:setPropertyForPlugin(_PLUGIN, "catalogDbMigrations", done)
-					end)
+					-- Appended to what is there, marker included: the marker stays
+					-- until every pending migration has run (stripped below).
+					writeMigrationState(catalog, function(current)
+						return (current == "" or current:match("%S") == nil) and m.id or (current .. "," .. m.id)
+					end, "record the completed migration " .. tostring(m.id))
 					log:info("Catalog DB migration completed: " .. tostring(m.id))
 					if userMessage and userMessage ~= "" then
 						LrDialogs.message(
@@ -740,12 +764,14 @@ local function ensureDbMigrationsDone()
 					progressScope:done()
 				end
 			end
-			catalog:withPrivateWriteAccessDo(function()
-				local current = catalog:getPropertyForPlugin(_PLUGIN, "catalogDbMigrations") or ""
-				catalog:setPropertyForPlugin(_PLUGIN, "catalogDbMigrations", stripInProgressMarkers(current))
-			end)
 		end)
+		-- Every exit path ends here, a crashed migration included: a marker left
+		-- behind blocks every waiter until it goes stale (#506). The heartbeat is
+		-- stopped first so it cannot write the marker back. Should this write
+		-- fail too, the marker goes stale after STALE_IN_PROGRESS_SECONDS and the
+		-- next caller clears it.
 		heartbeatStop = true
+		writeMigrationState(catalog, stripInProgressMarkers, "clear the migration marker")
 		_migrationTaskRunning = false
 		if not runOk then
 			log:error("Catalog DB migration task crashed: " .. tostring(runErr))
@@ -760,6 +786,18 @@ local function allCatalogDbMigrationsCompleted(completed)
 		end
 	end
 	return true
+end
+
+--- Whether the active catalog still has a one-time migration (the photo claim)
+--- to run or running. Reads the marker only: starts nothing and waits for nothing.
+--- @return boolean
+function SearchIndexAPI.catalogMigrationsPending()
+	local catalog = LrApplication.activeCatalog()
+	if not catalog then
+		return false
+	end
+	local completed = parseCompletedMigrations(catalog:getPropertyForPlugin(_PLUGIN, "catalogDbMigrations") or "")
+	return not allCatalogDbMigrationsCompleted(completed)
 end
 
 --- Waits for catalog-scoped DB migrations (tracked by `catalogDbMigrations`) to complete.
@@ -804,11 +842,19 @@ local function waitForCatalogDbMigrationsDone(timeoutSeconds)
 end
 
 --- Returns the stable catalog identifier for the active catalog (for backend catalog-scoped operations).
+--- Raises when there is none: most callers send `catalog_id` only when they
+--- have one, and a request without it would index photos that belong to no
+--- catalog. The task that needed the ID reports the error instead (the first
+--- request of a new catalog, while Lightroom kept the catalog busy).
 local function getCatalogIdValue()
 	local id, err = Util.getCatalogIdentifier()
 	if not id then
-		log:warn("getCatalogId: " .. tostring(err))
-		return nil
+		log:error("getCatalogId: " .. tostring(err))
+		error(
+			"LrGeniusAI could not identify this catalog ("
+				.. tostring(err)
+				.. "). Try again when Lightroom has finished writing to the catalog."
+		)
 	end
 	return id
 end
@@ -847,6 +893,40 @@ end
 function SearchIndexAPI.getPhotoIdForPhoto(photo)
 	return getPhotoIdForPhoto(photo)
 end
+
+--- The backend IDs of many photos at once. Use this, not getPhotoIdForPhoto
+--- in a loop, wherever a whole catalog or a large selection is resolved:
+--- newly computed identities are then saved a chunk per catalog write gate,
+--- not one gate per photo (#506).
+--- @param photos table LrPhoto list
+--- @param options table|nil { isCanceled = function, onProgress = function(done, total) }
+--- @return table|nil IDs in the order of `photos`
+--- @return string|nil error ("canceled" when canceled)
+local function getPhotoIdsForPhotos(photos, options)
+	options = options or {}
+	if shouldUseGlobalPhotoId() then
+		return Util.getGlobalPhotoIdsForPhotos(photos, {
+			windowBytes = Util.getDefaultPartialHashWindowBytes(),
+			isCanceled = options.isCanceled,
+			onProgress = options.onProgress,
+		})
+	end
+	local ids = {}
+	if #photos == 0 then
+		return ids, nil
+	end
+	local uuids = LrApplication.activeCatalog():batchGetRawMetadata(photos, { "uuid" })
+	for index, photo in ipairs(photos) do
+		local uuid = uuids[photo] and uuids[photo].uuid
+		if Util.nilOrEmpty(uuid) then
+			return nil, "Photo UUID is missing"
+		end
+		ids[index] = uuid
+	end
+	return ids, nil
+end
+
+SearchIndexAPI.getPhotoIdsForPhotos = getPhotoIdsForPhotos
 
 function SearchIndexAPI.findPhotoByPhotoId(photoId)
 	if not photoId or photoId == "" then
@@ -1824,14 +1904,9 @@ function SearchIndexAPI.searchIndex(searchTerm, photosToSearch, searchOptions)
 
 	if photosToSearch and #photosToSearch > 0 then
 		-- Perform a scoped search via POST
-		local photoIds = {}
-		for _, photo in ipairs(photosToSearch) do
-			local photoId, idErr = getPhotoIdForPhoto(photo)
-			if photoId then
-				table.insert(photoIds, photoId)
-			else
-				return nil, "Could not resolve photo identity for search: " .. tostring(idErr)
-			end
+		local photoIds, idErr = getPhotoIdsForPhotos(photosToSearch)
+		if not photoIds then
+			return nil, "Could not resolve photo identity for search: " .. tostring(idErr)
 		end
 
 		local body = addTuning({
@@ -2322,19 +2397,23 @@ local function catalogInventory(progressScope)
 		ids[#ids + 1] = id
 	end
 	local cachedCount = total - #uncached
-	for index, photo in ipairs(uncached) do
-		if progressScope:isCanceled() then
+	local newIds, idErr = getPhotoIdsForPhotos(uncached, {
+		isCanceled = function()
+			return progressScope:isCanceled()
+		end,
+		onProgress = function(done, count)
+			progress(cachedCount + done, string.format("Identifying new photos: %d of %d", done, count))
+		end,
+	})
+	if not newIds then
+		if idErr == "canceled" then
 			return nil, "canceled"
 		end
-		local photoId, idErr = getPhotoIdForPhoto(photo)
-		if not photoId then
-			-- An incomplete inventory would release the photos it misses.
-			return nil, "Could not resolve photo identity for cleanup: " .. tostring(idErr)
-		end
+		-- An incomplete inventory would release the photos it misses.
+		return nil, "Could not resolve photo identity for cleanup: " .. tostring(idErr)
+	end
+	for _, photoId in ipairs(newIds) do
 		ids[#ids + 1] = photoId
-		if index % 100 == 0 or index == #uncached then
-			progress(cachedCount + index, string.format("Identifying new photos: %d of %d", index, #uncached))
-		end
 	end
 	return ids
 end
@@ -2349,14 +2428,23 @@ end
 -- indexed, the backend changes nothing and asks for confirmation instead; pass
 -- `confirmLargeRemoval` to go ahead.
 --
--- @param options table|nil { progressScope = LrProgressScope|nil, confirmLargeRemoval = boolean|nil }
+-- @param options table|nil { progressScope = LrProgressScope|nil, confirmLargeRemoval = boolean|nil,
+--   skipWhileMigrating = boolean|nil }
 -- @return true, table backend result ({ disassociated, orphaned, readopted, purged, waiting,
 --   next_purge_at, grace_days, warnings, ... })
 -- @return false, string error message ("canceled" when canceled),
---   table|nil { needsConfirmation = true, wouldRemove = n, indexed = n } when held back
+--   table|nil { needsConfirmation = true, wouldRemove = n, indexed = n } when held back,
+--   or { migrationPending = true } when skipped (see skipWhileMigrating)
 --
 function SearchIndexAPI.syncCleanup(options)
 	options = options or {}
+	-- The automatic run must neither start the one-time photo claim nor sit
+	-- waiting up to dbMigrationWaitTimeoutSeconds for it (#506): on a large
+	-- catalog that claim is long, and the run was never asked for.
+	if options.skipWhileMigrating and SearchIndexAPI.catalogMigrationsPending() then
+		log:info("syncCleanup: skipped, the catalog's one-time photo claim has not finished yet")
+		return false, "The catalog's one-time photo claim has not finished yet", { migrationPending = true }
+	end
 	local catalogId = getCatalogId()
 	if not catalogId then
 		log:warn("syncCleanup: no catalog identifier")
@@ -2442,7 +2530,6 @@ function SearchIndexAPI.claimPhotosForCatalog(progressScope)
 	local catalog = LrApplication.activeCatalog()
 	local allPhotos = catalog:getAllPhotos()
 	local totalPhotos = #allPhotos
-	local photoIds = {}
 
 	-- Hash phase dominates wall time (~6ms per photo); report progress against
 	-- photo count so the UI doesn't sit at 0% for minutes on large catalogs.
@@ -2455,30 +2542,34 @@ function SearchIndexAPI.claimPhotosForCatalog(progressScope)
 			)
 		)
 	end
-	local progressStride = math.max(50, math.floor(totalPhotos / 200))
-	for i, photo in ipairs(allPhotos) do
-		if progressScope and progressScope:isCanceled() then
+	-- Resolved in one pass whose new identities are saved a chunk per catalog
+	-- write gate: one gate per photo was ~100k write transactions on a large
+	-- catalog, each one a chance to collide with Lightroom's own writes (#506).
+	local photoIds, idErr = getPhotoIdsForPhotos(allPhotos, {
+		isCanceled = function()
+			return progressScope ~= nil and progressScope:isCanceled()
+		end,
+		onProgress = function(done, total)
+			if progressScope then
+				progressScope:setPortionComplete(done, total)
+				progressScope:setCaption(
+					LOC(
+						"$$$/LrGeniusAI/SearchIndexAPI/claimingPhotosPreparingCount=Preparing ^1 of ^2 photos...",
+						tostring(done),
+						tostring(total)
+					)
+				)
+			end
+		end,
+	})
+	if not photoIds then
+		if progressScope then
 			progressScope:done()
+		end
+		if idErr == "canceled" then
 			return false, "canceled", nil
 		end
-		local photoId, idErr = getPhotoIdForPhoto(photo)
-		if not photoId then
-			if progressScope then
-				progressScope:done()
-			end
-			return false, "Could not resolve photo identity for claiming: " .. tostring(idErr), nil
-		end
-		photoIds[#photoIds + 1] = photoId
-		if progressScope and (i % progressStride == 0 or i == totalPhotos) then
-			progressScope:setPortionComplete(i, totalPhotos)
-			progressScope:setCaption(
-				LOC(
-					"$$$/LrGeniusAI/SearchIndexAPI/claimingPhotosPreparingCount=Preparing ^1 of ^2 photos...",
-					tostring(i),
-					tostring(totalPhotos)
-				)
-			)
-		end
+		return false, "Could not resolve photo identity for claiming: " .. tostring(idErr), nil
 	end
 	if #photoIds == 0 then
 		if progressScope then
@@ -4159,22 +4250,17 @@ function SearchIndexAPI.getMissingPhotosFromIndex(taskOptions, lookupProgressSco
 			lookupProgressScope:setPortionComplete(0, totalCatalog)
 		end
 
-		local photoIds = {}
-		local updateInterval = math.max(1, math.floor(totalCatalog / 50))
-		for i, photo in ipairs(allPhotos) do
-			if lookupProgressScope and lookupProgressScope:isCanceled() then
-				return false, {}
-			end
-			local photoId, idErr = getPhotoIdForPhoto(photo)
-			if photoId then
-				table.insert(photoIds, photoId)
-			else
+		local photoIds, idErr = getPhotoIdsForPhotos(allPhotos, {
+			isCanceled = function()
+				return lookupProgressScope ~= nil and lookupProgressScope:isCanceled()
+			end,
+			onProgress = updateLookupProgress,
+		})
+		if not photoIds then
+			if idErr ~= "canceled" then
 				ErrorHandler.handleError("Could not check unprocessed photos", tostring(idErr))
-				return false, {}
 			end
-			if i % updateInterval == 0 or i == totalCatalog then
-				updateLookupProgress(i, totalCatalog)
-			end
+			return false, {}
 		end
 		if #photoIds == 0 then
 			return true, {}
@@ -4225,23 +4311,18 @@ function SearchIndexAPI.getMissingPhotosFromIndex(taskOptions, lookupProgressSco
 			lookupProgressScope:setPortionComplete(0, totalCatalog)
 		end
 
+		-- The IDs from the first pass, in the same order: resolving the catalog
+		-- a second time would only repeat the work.
 		local photosToProcess = {}
 		for i, photo in ipairs(allPhotos) do
 			if lookupProgressScope and lookupProgressScope:isCanceled() then
 				return false, {}
 			end
-			local photoId, idErr = getPhotoIdForPhoto(photo)
-			if not photoId then
-				ErrorHandler.handleError("Could not match unprocessed photos", tostring(idErr))
-				return false, {}
-			end
-			if photoIdSet[photoId] then
+			if photoIdSet[photoIds[i]] then
 				table.insert(photosToProcess, photo)
 			end
-			if i % updateInterval == 0 or i == totalCatalog then
-				updateLookupProgress(i, totalCatalog)
-			end
 		end
+		updateLookupProgress(totalCatalog, totalCatalog)
 		return true, photosToProcess
 	end
 
@@ -4253,14 +4334,14 @@ function SearchIndexAPI.getMissingPhotosFromIndex(taskOptions, lookupProgressSco
 		return false, {}
 	end
 
+	local photoIds, idErr = getPhotoIdsForPhotos(allPhotos)
+	if not photoIds then
+		ErrorHandler.handleError("Could not check unprocessed photos", tostring(idErr))
+		return false, {}
+	end
 	local photosToProcess = {}
-	for _, photo in ipairs(allPhotos) do
-		local photoId, idErr = getPhotoIdForPhoto(photo)
-		if not photoId then
-			ErrorHandler.handleError("Could not check unprocessed photos", tostring(idErr))
-			return false, {}
-		end
-		if not Util.table_contains(indexedPhotoIds, photoId) then
+	for i, photo in ipairs(allPhotos) do
+		if not Util.table_contains(indexedPhotoIds, photoIds[i]) then
 			table.insert(photosToProcess, photo)
 		end
 	end

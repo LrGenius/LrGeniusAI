@@ -212,6 +212,21 @@ describe("IndexCleanup unattended run", function()
 		assert.are.equal(2, #confirms)
 	end)
 
+	it("skips quietly while the catalog's one-time photo claim is pending (#506)", function()
+		backend({ { false, "The catalog's one-time photo claim has not finished yet", { migrationPending = true } } })
+		assert.is_true(IndexCleanup.requestSoon())
+		assert.are.equal(1, #calls)
+		assert.is_true(calls[1].skipWhileMigrating)
+		assert.same({}, confirms)
+		assert.same({}, bezels)
+		local state = prefs.indexCleanupState.cat_test
+		assert.is_nil(state.error)
+		assert.is_nil(state.lastRunAt)
+		-- Tried again later, not on every search.
+		assert.are.equal(now, state.lastAttemptAt)
+		assert.is_false(IndexCleanup.requestSoon())
+	end)
+
 	it("keeps a failure for the status line rather than a dialog", function()
 		backend({ { false, "Backend not reachable" } })
 		IndexCleanup.requestSoon()

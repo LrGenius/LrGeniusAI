@@ -161,6 +161,52 @@ function Util.userFacingError(value)
 end
 
 ---
+-- Runs `fn` inside a private catalog write gate of its own, and says whether it ran.
+--
+-- The gate always gets Defaults.catalogWriteAccessOptions: without a timeout,
+-- Lightroom throws "blocked by another write access call" as soon as any other
+-- task (its own or a plug-in's) holds write access. With one, it waits that
+-- long and then returns "aborted" without running `fn` — which is why the
+-- status is checked rather than assumed.
+--
+-- `catalog.hasPrivateWriteAccess`/`hasWriteAccess` are not consulted: they are
+-- catalog-wide, true while *any* task holds a gate, so they cannot tell a
+-- caller that it is itself inside one (#506). A caller that is passes
+-- `insideWriteAccess`, and `fn` then runs in its gate.
+-- @param catalog LrCatalog
+-- @param fn function the writes
+-- @param insideWriteAccess boolean|nil the caller already holds a write gate
+-- @return boolean true when `fn` ran to the end
+-- @return string|nil why not
+--
+function Util.privateCatalogWrite(catalog, fn, insideWriteAccess)
+	local ran = false
+	local ok, statusOrErr = LrTasks.pcall(function()
+		if insideWriteAccess then
+			fn()
+			ran = true
+			return "executed"
+		end
+		return catalog:withPrivateWriteAccessDo(function()
+			fn()
+			ran = true
+		end, Defaults.catalogWriteAccessOptions)
+	end)
+	if not ok then
+		return false, tostring(statusOrErr)
+	end
+	if not ran then
+		return false,
+			string.format(
+				"write access was not granted within %s s (%s); another task may be writing to the catalog",
+				tostring(Defaults.catalogWriteAccessOptions.timeout),
+				tostring(statusOrErr or "not run")
+			)
+	end
+	return true, nil
+end
+
+---
 -- Returns a stable unique identifier for the given catalog, for cross-catalog backend tracking.
 -- Stored in catalog plugin properties; generated once (MD5 of path + timestamp) and reused.
 -- @param catalog LrCatalog|nil Optional; defaults to LrApplication.activeCatalog().
@@ -182,9 +228,20 @@ function Util.getCatalogIdentifier(catalog)
 		return nil, "Could not generate catalog identifier"
 	end
 	local catalogId = "cat_" .. digest
-	catalog:withPrivateWriteAccessDo(function()
-		catalog:setPropertyForPlugin(_PLUGIN, "catalogIdentifier", catalogId)
+	local saved, saveErr = Util.privateCatalogWrite(catalog, function()
+		-- Another task may have generated one while this one waited for the gate.
+		local current = catalog:getPropertyForPlugin(_PLUGIN, "catalogIdentifier")
+		if Util.nilOrEmpty(current) then
+			catalog:setPropertyForPlugin(_PLUGIN, "catalogIdentifier", catalogId)
+		else
+			catalogId = current
+		end
 	end)
+	-- An ID that is not stored would be a different one next time, and the
+	-- backend data recorded under it would belong to no catalog.
+	if not saved then
+		return nil, "Could not save the catalog identifier: " .. tostring(saveErr)
+	end
 	return catalogId, nil
 end
 
@@ -1029,11 +1086,51 @@ local function photoIdentityIsCurrent(record, attributes)
 		)
 end
 
---- Resolves a backend ID without writing any photo metadata, including on a
---- cache miss or forceRecompute. Existing photo properties are read-only legacy
---- input; new and migrated identities are stored in catalog plugin properties.
-function Util.getGlobalPhotoIdForPhoto(photo, options)
-	options = options or {}
+-- How many identity records one catalog write gate saves. Resolving a whole
+-- catalog used to open one gate per photo (#506): ~100k write transactions on
+-- a large catalog, each one a chance to collide with Lightroom's own writes.
+Util.PHOTO_IDENTITY_WRITE_CHUNK = 500
+
+-- The pre-#398 identity a photo carries in its own plug-in fields, or nil.
+-- Read-only legacy input. Lightroom throws "Attempt to access property ... not
+-- declared" when the plug-in's metadata fields are not registered — after the
+-- plug-in was disabled and enabled again without a restart — and a photo then
+-- reads as one without a legacy ID (#506): a new install has none, and an
+-- older one was moved into the catalog record the first time it was resolved.
+-- Any other failure is an error.
+-- @return table|nil legacy record
+-- @return string|nil error
+local function readLegacyPhotoIdentity(photo)
+	local ok, legacyOrErr = LrTasks.pcall(function()
+		local legacyId = photo:getPropertyForPlugin(_PLUGIN, "globalPhotoId")
+		if Util.nilOrEmpty(legacyId) then
+			return nil
+		end
+		return {
+			id = legacyId,
+			algorithm = photo:getPropertyForPlugin(_PLUGIN, "globalPhotoIdAlgorithm"),
+			fileSize = photo:getPropertyForPlugin(_PLUGIN, "globalPhotoIdFileSize"),
+			fileModificationDate = photo:getPropertyForPlugin(_PLUGIN, "globalPhotoIdFileModificationDate"),
+		}
+	end)
+	if ok then
+		return legacyOrErr, nil
+	end
+	if tostring(legacyOrErr):find("not declared", 1, true) then
+		log:warn(
+			"Legacy photo ID fields are not registered; treating the photo as having none: " .. tostring(legacyOrErr)
+		)
+		return nil, nil
+	end
+	return nil, "Could not read the photo's legacy ID: " .. tostring(legacyOrErr)
+end
+
+-- Works out a photo's backend ID without writing anything.
+-- @return table|nil { catalog, key, record, initialId, attributes, save }; `save`
+--   is true when the record is new or changed and must be stored before its
+--   ID may be used
+-- @return string|nil error
+local function resolvePhotoIdentity(photo, options)
 	if not photo then
 		return nil, "Photo is nil"
 	end
@@ -1042,37 +1139,34 @@ function Util.getGlobalPhotoIdForPhoto(photo, options)
 	if not catalog or Util.nilOrEmpty(uuid) then
 		return nil, "A catalog and photo UUID are required to preserve the photo identity"
 	end
-	local key = PHOTO_ID_CACHE_PREFIX .. uuid
-	local ok, record = LrTasks.pcall(readPhotoIdentity, catalog, key)
+	local entry = { catalog = catalog, key = PHOTO_ID_CACHE_PREFIX .. uuid, save = false }
+	local ok, record = LrTasks.pcall(readPhotoIdentity, catalog, entry.key)
 	if not ok then
 		return nil, "Could not read photo identity: " .. tostring(record)
 	end
-	local initialId = record and record.id
+	entry.initialId = record and record.id
+	entry.record = record
 	-- Stable IDs need no disk access, including when the original is offline.
 	if not options.forceRecompute and record and record.algorithm == STABLE_ID_ALGO then
-		return record.id, nil
+		return entry, nil
 	end
 
 	local originalFilePath = photo:getRawMetadata("path")
 	local attributes = getFileAttributes(originalFilePath)
+	entry.attributes = attributes
 	if not options.forceRecompute then
 		if photoIdentityIsCurrent(record, attributes) then
-			return record.id, nil
+			return entry, nil
 		end
 		-- Only consult the old photo cache when no catalog record exists. A
 		-- recomputed catalog ID must never be replaced by stale photo metadata.
 		if not record then
-			local legacyId = photo:getPropertyForPlugin(_PLUGIN, "globalPhotoId")
-			if not Util.nilOrEmpty(legacyId) then
-				local legacy = {
-					id = legacyId,
-					algorithm = photo:getPropertyForPlugin(_PLUGIN, "globalPhotoIdAlgorithm"),
-					fileSize = photo:getPropertyForPlugin(_PLUGIN, "globalPhotoIdFileSize"),
-					fileModificationDate = photo:getPropertyForPlugin(_PLUGIN, "globalPhotoIdFileModificationDate"),
-				}
-				if photoIdentityIsCurrent(legacy, attributes) then
-					record = legacy
-				end
+			local legacy, legacyErr = readLegacyPhotoIdentity(photo)
+			if legacyErr then
+				return nil, legacyErr
+			end
+			if photoIdentityIsCurrent(legacy, attributes) then
+				record = legacy
 			end
 		end
 	end
@@ -1094,39 +1188,120 @@ function Util.getGlobalPhotoIdForPhoto(photo, options)
 			record.algorithm = LEGACY_HASH_ALGO
 		end
 	end
+	entry.record = record
+	entry.save = true
+	return entry, nil
+end
 
-	-- Do not return a newly computed ID until it is durable: otherwise a
-	-- rename/restart after a failed cache write could orphan backend data.
-	local didSave = false
-	local saved, saveErr = LrTasks.pcall(function()
-		local function save()
-			local current = readPhotoIdentity(catalog, key)
+-- Stores resolved identities of one catalog, all in one write gate.
+-- @return boolean saved
+-- @return string|nil error
+local function savePhotoIdentities(catalog, entries, options)
+	local saved, saveErr = Util.privateCatalogWrite(catalog, function()
+		for _, entry in ipairs(entries) do
+			local current = readPhotoIdentity(catalog, entry.key)
 			-- Another task may have resolved this photo while write access yielded.
 			if
 				not options.forceRecompute
 				and current
-				and current.id ~= initialId
-				and photoIdentityIsCurrent(current, attributes)
+				and current.id ~= entry.initialId
+				and photoIdentityIsCurrent(current, entry.attributes)
 			then
-				record = current
+				entry.record = current
 			else
-				catalog:setPropertyForPlugin(_PLUGIN, key, JSON:encode(record))
+				catalog:setPropertyForPlugin(_PLUGIN, entry.key, JSON:encode(entry.record))
 			end
-			didSave = true
 		end
-		if catalog.hasPrivateWriteAccess or catalog.hasWriteAccess then
-			save()
-		else
-			catalog:withPrivateWriteAccessDo(save)
-		end
-	end)
-	if not saved or not didSave then
-		return nil,
-			"Could not save photo identity. Check catalog write access and retry: " .. tostring(
-				saveErr or "write access was not granted"
-			)
+	end, options.insideWriteAccess)
+	if not saved then
+		return false, "Could not save photo identity. Check catalog write access and retry: " .. tostring(saveErr)
 	end
-	return record.id, nil
+	return true, nil
+end
+
+--- Resolves the backend IDs of many photos without writing any photo metadata,
+--- including on a cache miss or forceRecompute. Existing photo properties are
+--- read-only legacy input; new and migrated identities are stored in catalog
+--- plugin properties, `Util.PHOTO_IDENTITY_WRITE_CHUNK` per write gate.
+---
+--- No ID is returned until it is durable: otherwise a rename or restart after
+--- a failed write could orphan backend data. So the result is all or nothing.
+--- @param photos table LrPhoto list
+--- @param options table|nil { forceRecompute, windowBytes, insideWriteAccess
+---   (the caller holds a write gate; see Util.privateCatalogWrite),
+---   isCanceled = function, onProgress = function(done, total) }
+--- @return table|nil IDs in the order of `photos`
+--- @return string|nil error ("canceled" when canceled)
+function Util.getGlobalPhotoIdsForPhotos(photos, options)
+	options = options or {}
+	local ids, pending = {}, {}
+	local chunkSize = options.chunkSize or Util.PHOTO_IDENTITY_WRITE_CHUNK
+	local function flush()
+		if #pending == 0 then
+			return true, nil
+		end
+		local saved, saveErr = savePhotoIdentities(pending[1].catalog, pending, options)
+		if not saved then
+			return false, saveErr
+		end
+		for _, entry in ipairs(pending) do
+			ids[entry.index] = entry.record.id
+		end
+		pending = {}
+		return true, nil
+	end
+	local total = #photos
+	for index, photo in ipairs(photos) do
+		if options.isCanceled and options.isCanceled() then
+			return nil, "canceled"
+		end
+		local entry, err = resolvePhotoIdentity(photo, options)
+		if not entry then
+			return nil, err
+		end
+		if entry.save then
+			-- One gate writes to one catalog.
+			if #pending > 0 and pending[1].catalog ~= entry.catalog then
+				local flushed, flushErr = flush()
+				if not flushed then
+					return nil, flushErr
+				end
+			end
+			entry.index = index
+			pending[#pending + 1] = entry
+			if #pending >= chunkSize then
+				local flushed, flushErr = flush()
+				if not flushed then
+					return nil, flushErr
+				end
+			end
+		else
+			ids[index] = entry.record.id
+		end
+		if index % 100 == 0 or index == total then
+			if options.onProgress then
+				options.onProgress(index, total)
+			end
+			LrTasks.yield()
+		end
+	end
+	local flushed, flushErr = flush()
+	if not flushed then
+		return nil, flushErr
+	end
+	return ids, nil
+end
+
+--- One photo's backend ID; see Util.getGlobalPhotoIdsForPhotos.
+function Util.getGlobalPhotoIdForPhoto(photo, options)
+	if not photo then
+		return nil, "Photo is nil"
+	end
+	local ids, err = Util.getGlobalPhotoIdsForPhotos({ photo }, options)
+	if not ids then
+		return nil, err
+	end
+	return ids[1], nil
 end
 
 function Util.getStringsFromRelativePath(absolutePath)

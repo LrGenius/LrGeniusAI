@@ -1,27 +1,51 @@
 -- Regressions for #397: real identity and scan code, with SDK/HTTP boundaries
 -- replaced by doubles. Any photo write advances lastEditTime and fails.
 local Util = require("Util")
+require("Defaults")
 require("APISearchIndex")
 local json = require("JSON")
 
 describe("photo identity without photo metadata writes", function()
 	local saved, catalog, photos, requests, attributes, writes, scope
 
+	-- Write access the way Lightroom has it (#506): `hasPrivateWriteAccess` is
+	-- catalog-wide, true while *any* task holds a gate, while a write needs the
+	-- calling task itself to be inside one (`gateDepth`). `otherTask` is a gate
+	-- another task holds: "briefly" ends while this one waits, "past the
+	-- timeout" outlasts it. Without timeout parameters Lightroom does not wait.
 	local function newCatalog(properties)
-		local cat = { properties = properties or {}, writes = 0 }
+		local cat = { properties = properties or {}, writes = 0, gates = 0, gateDepth = 0 }
 		function cat:getPropertyForPlugin(_, key)
 			return self.properties[key]
 		end
+		function cat:getPath()
+			return "/catalogs/test.lrcat"
+		end
 		function cat:setPropertyForPlugin(_, key, value)
-			assert.is_true(self.hasPrivateWriteAccess or self.hasWriteAccess)
+			assert(self.gateDepth > 0, "setCatalogPropertyForPlugin must be called from within a withWriteAccessDo")
 			self.writes = self.writes + 1
 			self.properties[key] = value
 		end
-		function cat:withPrivateWriteAccessDo(fn)
-			assert.is_falsy(self.hasPrivateWriteAccess or self.hasWriteAccess, "nested write access")
-			self.hasPrivateWriteAccess = true
-			fn()
-			self.hasPrivateWriteAccess = false
+		function cat:withPrivateWriteAccessDo(fn, timeoutParams)
+			assert.are.equal(0, self.gateDepth, "nested write access")
+			if self.otherTask then
+				if type(timeoutParams) ~= "table" or not timeoutParams.timeout then
+					error("It was blocked by another write access call, and no timeout parameters were provided.")
+				end
+				if self.otherTask == "past the timeout" then
+					return "aborted"
+				end
+				self.otherTask, self.hasPrivateWriteAccess = nil, false
+			end
+			assert.is_truthy(type(timeoutParams) == "table" and timeoutParams.timeout, "write gate without a timeout")
+			self.gates = self.gates + 1
+			self.gateDepth, self.hasPrivateWriteAccess = 1, true
+			local ok, err = pcall(fn)
+			self.gateDepth, self.hasPrivateWriteAccess = 0, false
+			if not ok then
+				error(err, 0)
+			end
+			return "executed"
 		end
 		function cat:getAllPhotos()
 			return photos
@@ -96,6 +120,7 @@ describe("photo identity without photo metadata writes", function()
 			"prefs",
 			"PhotoSelector",
 			"ErrorHandler",
+			"LrDialogs",
 		}) do
 			saved[name] = { value = _G[name] }
 		end
@@ -305,17 +330,132 @@ describe("photo identity without photo metadata writes", function()
 		assert.matches("Check catalog write access", err, 1, true)
 	end)
 
-	it("reuses existing catalog write access", function()
-		catalog.hasPrivateWriteAccess = true
-		assert.is_truthy(Util.getGlobalPhotoIdForPhoto(newPhoto("one")))
+	it("does not take another task's write access for its own (#506)", function()
+		-- The flag says *some* task holds a gate. Writing on the strength of it
+		-- failed with "must be called from within a withWriteAccessDo".
+		catalog.hasPrivateWriteAccess, catalog.otherTask = true, "briefly"
+		local photo = newPhoto("one")
+		assert.are.equal(Util.computeStableMetadataPhotoId(photo), Util.getGlobalPhotoIdForPhoto(photo))
+		assert.are.equal(1, catalog.gates)
+		assert.are.equal(1, catalog.writes)
+	end)
+
+	it("returns no ID when another task holds write access past the timeout", function()
+		catalog.hasPrivateWriteAccess, catalog.otherTask = true, "past the timeout"
+		local id, err = Util.getGlobalPhotoIdForPhoto(newPhoto("one"))
+		assert.is_nil(id)
+		assert.matches("write access was not granted within 60 s", err, 1, true)
+		assert.are.equal(0, catalog.writes)
+	end)
+
+	it("saves inside the caller's own write gate when the caller says it holds one", function()
+		local photo = newPhoto("one")
+		local id, err
+		catalog:withPrivateWriteAccessDo(function()
+			id, err = Util.getGlobalPhotoIdForPhoto(photo, { insideWriteAccess = true })
+		end, Defaults.catalogWriteAccessOptions)
+		assert.is_nil(err)
+		assert.are.equal(Util.computeStableMetadataPhotoId(photo), id)
+		assert.are.equal(1, catalog.gates)
+		assert.are.equal(1, catalog.writes)
+	end)
+
+	it("saves a whole catalog's new identities 500 per write gate", function()
+		for i = 1, 1201 do
+			newPhoto(tostring(i))
+		end
+		local ok = SearchIndexAPI.claimPhotosForCatalog(scope)
+		assert.is_true(ok)
+		assert.are.equal(1201, catalog.writes)
+		assert.are.equal(3, catalog.gates)
+		-- Resolved and cached: a second pass opens no gate at all.
+		assert.is_true(SearchIndexAPI.claimPhotosForCatalog(scope))
+		assert.are.equal(3, catalog.gates)
+	end)
+
+	it("sends no claim when a later chunk cannot be saved, keeping the chunks already saved", function()
+		for i = 1, 700 do
+			newPhoto(tostring(i))
+		end
+		local normalWrite = catalog.withPrivateWriteAccessDo
+		catalog.withPrivateWriteAccessDo = function(self, fn, params)
+			if self.gates == 1 then
+				return "aborted"
+			end
+			return normalWrite(self, fn, params)
+		end
+		local ok, err = SearchIndexAPI.claimPhotosForCatalog(scope)
+		assert.is_false(ok)
+		assert.matches("Could not resolve photo identity for claiming", err, 1, true)
+		assert.matches("write access was not granted", err, 1, true)
+		assert.are.equal(500, catalog.writes)
+		assert.are.equal(0, #requests)
+	end)
+
+	it("identifies new photos for the cleanup inventory a chunk per write gate", function()
+		for i = 1, 501 do
+			newPhoto(tostring(i))
+		end
+		assert.is_true(SearchIndexAPI.syncCleanup())
+		assert.are.equal(501, #requests[1].body.photo_ids)
+		assert.are.equal(2, catalog.gates)
+	end)
+
+	it("reads an undeclared legacy ID field as no legacy ID (#506)", function()
+		local photo = newPhoto("one", legacy())
+		photo.getPropertyForPlugin = function()
+			error([[Attempt to access property "globalPhotoId" not declared in LrGeniusAI's Info.lua.]])
+		end
+		local id, err = Util.getGlobalPhotoIdForPhoto(photo)
+		assert.is_nil(err)
+		assert.are.equal(Util.computeStableMetadataPhotoId(photo), id)
+	end)
+
+	it("reports other failures reading a legacy ID instead of replacing it", function()
+		local photo = newPhoto("one", legacy())
+		photo.getPropertyForPlugin = function()
+			error("catalog is locked")
+		end
+		local id, err = Util.getGlobalPhotoIdForPhoto(photo)
+		assert.is_nil(id)
+		assert.matches("Could not read the photo's legacy ID: .*catalog is locked", err)
+		assert.are.equal(0, catalog.writes)
+	end)
+
+	it("returns the stored catalog identifier, and none it could not store", function()
+		catalog = newCatalog({})
+		catalog.otherTask = "past the timeout"
+		local id, err = Util.getCatalogIdentifier(catalog)
+		assert.is_nil(id)
+		assert.matches("Could not save the catalog identifier", err, 1, true)
+
+		-- Another task stored one while this one waited for the gate.
+		catalog.otherTask = nil
+		local normalWrite = catalog.withPrivateWriteAccessDo
+		catalog.withPrivateWriteAccessDo = function(self, fn, params)
+			self.properties.catalogIdentifier = "cat_other"
+			return normalWrite(self, fn, params)
+		end
+		assert.are.equal("cat_other", Util.getCatalogIdentifier(catalog))
+		assert.are.equal(0, catalog.writes)
+	end)
+
+	it("sends no request without a catalog identifier it could not store", function()
+		catalog = newCatalog({ catalogDbMigrations = "claim_photos_v1" })
+		catalog.otherTask = "past the timeout"
+		local ok, err = pcall(SearchIndexAPI.syncCleanup)
+		assert.is_false(ok)
+		assert.matches("could not identify this catalog", err, 1, true)
+		assert.matches("Try again when Lightroom has finished writing", err, 1, true)
+		assert.are.equal(0, #requests)
 	end)
 
 	it("uses an identity persisted by a concurrent resolver while awaiting write access", function()
 		local photo = newPhoto("one")
 		local normalWrite = catalog.withPrivateWriteAccessDo
-		catalog.withPrivateWriteAccessDo = function(self, fn)
+		catalog.withPrivateWriteAccessDo = function(self, fn, params)
 			self.properties.photoIdentityV1_one = json:encode({ id = "meta1:concurrent", algorithm = "stable_meta_v1" })
-			normalWrite(self, fn)
+			return normalWrite(self, fn, params)
 		end
 		assert.are.equal("meta1:concurrent", Util.getGlobalPhotoIdForPhoto(photo))
 		assert.are.equal(0, catalog.writes)
@@ -585,5 +725,95 @@ describe("photo identity without photo metadata writes", function()
 		assert.is_false(ok)
 		assert.matches("could not claim 1 photos", err, 1, true)
 		assert.are.equal(1, result.errors)
+	end)
+
+	describe("the one-time claim migration", function()
+		local tasks
+
+		before_each(function()
+			tasks = {}
+			LrTasks.startAsyncTask = function(fn)
+				tasks[#tasks + 1] = fn
+			end
+			LrTasks.sleep = function()
+				error("waited for the claim")
+			end
+			-- getCatalogId() starts the claim and returns at once instead of
+			-- waiting for it, so a test can run the claim's tasks itself.
+			prefs.dbMigrationWaitTimeoutSeconds = 0
+			_G.LrDialogs = { message = function() end }
+		end)
+
+		it("is neither started nor waited for by the automatic cleanup (#506)", function()
+			newPhoto("one")
+			for _, marker in ipairs({ "", "in_progress:900" }) do
+				catalog.properties.catalogDbMigrations = marker
+				local ok, _, skipped = SearchIndexAPI.syncCleanup({ skipWhileMigrating = true })
+				assert.is_false(ok)
+				assert.same({ migrationPending = true }, skipped)
+				assert.are.equal(marker, catalog.properties.catalogDbMigrations)
+			end
+			assert.are.equal(0, #tasks)
+			assert.are.equal(0, #requests)
+
+			catalog.properties.catalogDbMigrations = "claim_photos_v1"
+			assert.is_true(SearchIndexAPI.syncCleanup({ skipWhileMigrating = true }))
+			assert.are.equal(0, #tasks)
+		end)
+
+		it("clears its in_progress marker when it crashes, so it can run again", function()
+			catalog.properties.catalogDbMigrations = ""
+			assert.is_true(SearchIndexAPI.syncCleanup())
+			assert.are.equal(2, #tasks) -- heartbeat, migration
+			assert.are.equal("in_progress:1000", catalog.properties.catalogDbMigrations)
+
+			local progressScope = _G.LrProgressScope
+			_G.LrProgressScope = function()
+				error("progress scope crashed")
+			end
+			tasks[2]()
+			assert.are.equal("", catalog.properties.catalogDbMigrations)
+			assert.is_true(SearchIndexAPI.catalogMigrationsPending())
+
+			_G.LrProgressScope = progressScope
+			assert.is_true(SearchIndexAPI.syncCleanup())
+			assert.are.equal(4, #tasks, "the crashed run still counted as running")
+			tasks[4]()
+			assert.are.equal("claim_photos_v1", catalog.properties.catalogDbMigrations)
+			assert.is_false(SearchIndexAPI.catalogMigrationsPending())
+		end)
+
+		it("keeps its heartbeat going when the catalog is too busy for one beat", function()
+			catalog.properties.catalogDbMigrations = ""
+			assert.is_true(SearchIndexAPI.syncCleanup())
+			local now, sleeps, gates = 1000, 0, 0
+			_G.LrDate.currentTime = function()
+				return now
+			end
+			LrTasks.sleep = function()
+				sleeps = sleeps + 1
+				now = now + 1
+				if sleeps > 61 then
+					error("end of test")
+				end
+			end
+			local normalWrite = catalog.withPrivateWriteAccessDo
+			catalog.withPrivateWriteAccessDo = function(self, fn, params)
+				gates = gates + 1
+				if gates == 1 then
+					return "aborted"
+				end
+				return normalWrite(self, fn, params)
+			end
+			local ok, err = pcall(tasks[1])
+			assert.is_false(ok)
+			assert.matches("end of test", err, 1, true)
+			assert.are.equal(2, gates)
+			assert.are.equal("in_progress:1060", catalog.properties.catalogDbMigrations)
+
+			catalog.withPrivateWriteAccessDo = normalWrite
+			tasks[2]()
+			assert.are.equal("claim_photos_v1", catalog.properties.catalogDbMigrations)
+		end)
 	end)
 end)
