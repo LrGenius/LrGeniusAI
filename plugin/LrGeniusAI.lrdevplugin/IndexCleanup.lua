@@ -233,8 +233,11 @@ function IndexCleanup.statusText()
 end
 
 -- One attempt, recorded in the catalog's state.
--- @return table { kind = "done"|"held"|"failed"|"canceled"|"busy", result, held, message }
-local function attempt(confirmLargeRemoval)
+-- @param confirmLargeRemoval boolean
+-- @param automatic boolean|nil an unattended run, which skips while the
+--   catalog's one-time photo claim is pending (see SearchIndexAPI.syncCleanup)
+-- @return table { kind = "done"|"held"|"failed"|"canceled"|"busy"|"skipped", result, held, message }
+local function attempt(confirmLargeRemoval, automatic)
 	if running then
 		return { kind = "busy" }
 	end
@@ -244,12 +247,20 @@ local function attempt(confirmLargeRemoval)
 		state.lastAttemptAt = now
 	end)
 	running = true
-	local ok, a, b, c = LrTasks.pcall(SearchIndexAPI.syncCleanup, { confirmLargeRemoval = confirmLargeRemoval })
+	local ok, a, b, c = LrTasks.pcall(SearchIndexAPI.syncCleanup, {
+		confirmLargeRemoval = confirmLargeRemoval,
+		skipWhileMigrating = automatic == true,
+	})
 	running = false
 	if not ok then
 		a, b, c = false, a, nil
 	end
 	local success, resultOrErr, held = a, b, c
+	-- Silent on purpose: the user did not ask for this run, there is nothing
+	-- for them to do, and lastAttemptAt (set above) has it tried again later.
+	if not success and type(held) == "table" and held.migrationPending then
+		return { kind = "skipped" }
+	end
 
 	if success then
 		local result = resultOrErr
@@ -342,7 +353,7 @@ local function runAutomatic(soon)
 		return
 	end
 	log:info("Index cleanup: automatic run" .. (soon and " (a search found photos the catalog no longer has)" or ""))
-	local outcome = attempt(false)
+	local outcome = attempt(false, true)
 	if outcome.kind == "held" then
 		if confirmLargeRemoval(outcome.held, true) ~= "ok" then
 			updateState(catalogId, function(state)
@@ -353,7 +364,7 @@ local function runAutomatic(soon)
 		updateState(catalogId, function(state)
 			state.declinedAt = nil
 		end)
-		outcome = attempt(true)
+		outcome = attempt(true, true)
 	end
 	if outcome.kind == "done" then
 		local text = bezelText(outcome.result)

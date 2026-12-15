@@ -285,10 +285,11 @@ describe("the local model's settings on every request that can load it", functio
 		require("Defaults")
 		_G.JSON = require("JSON")
 		saved.getCatalogIdentifier = Util.getCatalogIdentifier
-		-- No catalog: the request then goes out without waiting for the
-		-- catalog's migrations, which is all this test needs.
+		-- A catalog ID but no active catalog: the request then goes out without
+		-- starting or waiting for the catalog's migrations, which is all this
+		-- test needs. (Without an ID, a request is not sent at all.)
 		Util.getCatalogIdentifier = function()
-			return nil, "no catalog in a unit test"
+			return "cat_test"
 		end
 		_G.LrPathUtils = {
 			leafName = function(path)

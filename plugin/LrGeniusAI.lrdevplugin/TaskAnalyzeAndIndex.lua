@@ -1073,6 +1073,7 @@ LrTasks.startAsyncTask(function()
 		progressScope:setPortionComplete(0, #photosToProcess)
 
 		-- If photo context dialog is enabled, show it for each photo
+		local contextNotSaved = 0
 		if props.showPhotoContextDialog and props.enableMetadata then
 			-- Show photo context dialog to gather additional context
 			local skipFromHere = false
@@ -1095,13 +1096,26 @@ LrTasks.startAsyncTask(function()
 						return
 					end
 				end
-				LrApplication.activeCatalog():withPrivateWriteAccessDo(function()
+				local saved, saveErr = Util.privateCatalogWrite(LrApplication.activeCatalog(), function()
 					photo:setPropertyForPlugin(_PLUGIN, "photoContext", contextData)
 				end)
+				if not saved then
+					contextNotSaved = contextNotSaved + 1
+					log:error("Could not save the photo context: " .. tostring(saveErr))
+				end
 			end
 		end
 
 		local runWarnings = {}
+		if contextNotSaved > 0 then
+			table.insert(
+				runWarnings,
+				"The photo context you entered could not be saved for "
+					.. tostring(contextNotSaved)
+					.. " photo(s) because Lightroom was busy writing to the catalog, so their captions and keywords "
+					.. "were generated without it. Run them again to use the context."
+			)
+		end
 
 		if props.enableImportBeforeIndex then
 			log:trace("Importing existing metadata from catalog before indexing...")
