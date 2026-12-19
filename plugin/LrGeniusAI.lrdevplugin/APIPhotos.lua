@@ -35,6 +35,7 @@ end
 --     status = "success",
 --     photo_id = "...",
 --     metadata = { title = "...", caption = "...", keywords = {...}, alt_text = "..." },
+--     generated_fields = { "title", ... },  -- what the last metadata run generated
 --   }
 --
 function SearchIndexAPI.getPhotoData(photoId)
@@ -100,12 +101,45 @@ function SearchIndexAPI.checkUnprocessedPhotoIds(photoIds, tasks)
 end
 
 ---
+-- Which photos the index has some text for but not all of `fields`.
+-- @param photoIds table Array of photo_ids.
+-- @param fields table Array of "title", "caption", "alt_text", "keywords".
+-- @return table|nil { gaps = photo_id -> missing fields, noText = photo_id -> true }
+-- @return string|nil error
+--
+function SearchIndexAPI.checkTextGaps(photoIds, fields)
+	local body = {
+		photo_ids = photoIds,
+		tasks = { "metadata" },
+		text_fields = fields,
+		regenerate_metadata = false,
+		catalog_id = SearchIndexAPI.catalogIdForRequests(),
+	}
+	local result, err = SearchIndexAPI._request("POST", SearchIndexAPI.url("CHECK_UNPROCESSED"), body)
+	if err or type(result) ~= "table" then
+		err = err or "the backend gave no answer"
+		log:error("checkTextGaps failed: " .. tostring(err))
+		return nil, err
+	end
+	-- A backend that cannot fill gaps reports none, so nothing is offered.
+	local noText = {}
+	for _, id in ipairs(result.no_text or {}) do
+		noText[id] = true
+	end
+	return { gaps = result.text_gaps or {}, noText = noText }
+end
+
+---
 -- Gets photos that need processing for "New or unprocessed photos" scope.
 -- When taskOptions is provided, uses backend to check which photos lack the selected tasks' data.
 -- When taskOptions is nil, falls back to legacy behavior: photos not in index (with embeddings).
--- @param taskOptions table|nil { enableEmbeddings, enableMetadata, enableFaces, enableSpecies, regenerateMetadata }
+-- @param taskOptions table|nil { enableEmbeddings, enableMetadata, enableFaces, enableSpecies, regenerateMetadata,
+--        textFields, importFirst }. With textFields, photos that have some text but not all of these fields are
+--        looked up as well (see TextGaps.find).
 -- @param lookupProgressScope LrProgressScope|nil Optional progress for "looking up which photos need processing".
--- @return boolean success, table photosToProcess
+-- @return boolean success, table photosToProcess, table|nil { gaps, photos, noText }: the photos that have only some
+--         text, photosToProcess together with them, and the IDs without any text (TextGaps.find). The first are not in photosToProcess unless another
+--         task needs them, because filling them is for the user to decide.
 --
 function SearchIndexAPI.getMissingPhotosFromIndex(taskOptions, lookupProgressScope)
 	local allPhotos = PhotoSelector.getPhotosInScope("all")
@@ -216,7 +250,31 @@ function SearchIndexAPI.getMissingPhotosFromIndex(taskOptions, lookupProgressSco
 			end
 		end
 		updateLookupProgress(totalCatalog, totalCatalog)
-		return true, photosToProcess
+
+		local partial
+		if taskOptions.textFields and #taskOptions.textFields > 0 then
+			if lookupProgressScope then
+				lookupProgressScope:setCaption("Looking for photos with only some text...")
+			end
+			local gaps, gapErr, noText = TextGaps.find(allPhotos, photoIds, taskOptions.textFields, {
+				importFirst = taskOptions.importFirst,
+				isCanceled = function()
+					return lookupProgressScope ~= nil and lookupProgressScope:isCanceled()
+				end,
+			})
+			if not gaps then
+				if gapErr ~= "canceled" then
+					ErrorHandler.handleError("Could not check which photos lack some text", tostring(gapErr))
+				end
+				return false, {}
+			end
+			partial = {
+				gaps = gaps,
+				photos = TextGaps.merge(allPhotos, photosToProcess, gaps),
+				noText = noText,
+			}
+		end
+		return true, photosToProcess, partial
 	end
 
 	-- Legacy: photos not in index (optionally requiring real embeddings)
@@ -261,9 +319,17 @@ end
 
 --- Remove only AI-generated metadata for a photo (keeps embeddings so the photo stays in the index).
 --- Use when the user discards a suggestion in the review dialog so they can regenerate later.
-function SearchIndexAPI.removePhotoMetadata(photoId)
+--- Removes AI-generated data from the index; the photo stays indexed.
+--- @param photoId string
+--- @param fields table|nil Only these: "title", "caption", "alt_text",
+---   "keywords", "species". Nil removes all of it.
+--- @return boolean success
+function SearchIndexAPI.removePhotoMetadata(photoId, fields)
+	if fields and #fields == 0 then
+		return true
+	end
 	local url = SearchIndexAPI.url("REMOVE_METADATA")
-	local body = { photo_id = photoId }
+	local body = { photo_id = photoId, fields = fields }
 	log:trace("Removing metadata for photo_id: " .. photoId)
 
 	local _, err = SearchIndexAPI._request("POST", url, body)

@@ -984,10 +984,17 @@ function MetadataManager.showValidationDialog(ctx, photo, response, options)
 	propertyTable.caption = caption or ""
 	propertyTable.altText = altText or ""
 
-	propertyTable.saveKeywords = keywords ~= nil and type(keywords) == "table"
-	propertyTable.saveTitle = title ~= nil and title ~= ""
-	propertyTable.saveCaption = caption ~= nil and caption ~= ""
-	propertyTable.saveAltText = altText ~= nil and altText ~= ""
+	-- applyMetadata writes none of the fields the run leaves alone, whatever is
+	-- ticked here, so those cannot be ticked.
+	options = options or {}
+	local mayKeywords = options.applyKeywords ~= false
+	local mayTitle = options.applyTitle ~= false
+	local mayCaption = options.applyCaption ~= false
+	local mayAltText = options.applyAltText ~= false
+	propertyTable.saveKeywords = mayKeywords and keywords ~= nil and type(keywords) == "table"
+	propertyTable.saveTitle = mayTitle and title ~= nil and title ~= ""
+	propertyTable.saveCaption = mayCaption and caption ~= nil and caption ~= ""
+	propertyTable.saveAltText = mayAltText and altText ~= nil and altText ~= ""
 	propertyTable.saveSpecies = speciesSummary ~= nil
 
 	-- ── Keyword rows ──────────────────────────────────────────────────────
@@ -1036,6 +1043,7 @@ function MetadataManager.showValidationDialog(ctx, photo, response, options)
 				}),
 				f:checkbox({
 					value = bind("saveKeywords"),
+					enabled = mayKeywords,
 					title = LOC("$$$/lrc-ai-assistant/AnalyzeImageTask/SaveKeywords=Save keywords"),
 				}),
 			}),
@@ -1052,6 +1060,7 @@ function MetadataManager.showValidationDialog(ctx, photo, response, options)
 			f:row({
 				f:checkbox({
 					value = bind("saveTitle"),
+					enabled = mayTitle,
 					title = LOC("$$$/lrc-ai-assistant/AnalyzeImageTask/SaveTitle=Save title"),
 				}),
 				f:edit_field({
@@ -1064,6 +1073,7 @@ function MetadataManager.showValidationDialog(ctx, photo, response, options)
 			f:row({
 				f:checkbox({
 					value = bind("saveCaption"),
+					enabled = mayCaption,
 					title = LOC("$$$/lrc-ai-assistant/AnalyzeImageTask/SaveCaption=Save caption"),
 				}),
 				f:edit_field({
@@ -1076,6 +1086,7 @@ function MetadataManager.showValidationDialog(ctx, photo, response, options)
 			f:row({
 				f:checkbox({
 					value = bind("saveAltText"),
+					enabled = mayAltText,
 					title = LOC("$$$/lrc-ai-assistant/AnalyzeImageTask/SaveAltText=Save alt text"),
 				}),
 				f:edit_field({
