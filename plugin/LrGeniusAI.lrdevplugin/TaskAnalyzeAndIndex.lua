@@ -1034,6 +1034,7 @@ LrTasks.startAsyncTask(function()
 					enableEmbeddings = props.enableEmbeddings,
 					enableMetadata = props.enableMetadata,
 					enableFaces = props.enableFaces,
+					enableSpecies = props.enableSpecies,
 					regenerateMetadata = props.regenerateMetadata,
 				}
 			or nil

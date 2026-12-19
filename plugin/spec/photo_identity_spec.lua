@@ -550,6 +550,19 @@ describe("photo identity without photo metadata writes", function()
 		assert.same({ id }, requests[3].body.photo_ids)
 		assert.are.equal(1, catalog.writes)
 	end)
+	it("names every selected task in the missing-photo scan, species included", function()
+		newPhoto("one")
+		assert.is_true(SearchIndexAPI.getMissingPhotosFromIndex({ enableSpecies = true }, scope))
+		assert.same({ "species" }, requests[1].body.tasks)
+		assert.is_true(SearchIndexAPI.getMissingPhotosFromIndex({
+			enableEmbeddings = true,
+			enableMetadata = true,
+			enableFaces = true,
+			enableSpecies = true,
+		}, scope))
+		assert.same({ "embeddings", "metadata", "faces", "species" }, requests[2].body.tasks)
+	end)
+
 	it("does not return an ID if the SDK never grants write access", function()
 		catalog.withPrivateWriteAccessDo = function()
 			return "aborted"
