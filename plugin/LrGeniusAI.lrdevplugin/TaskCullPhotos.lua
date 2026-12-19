@@ -598,7 +598,23 @@ LrTasks.startAsyncTask(function()
 		local judgesMoment = Util.cullPresetJudgesMoment(options.cullingPreset)
 		local missing, missingErr = SearchIndexAPI.checkUnprocessedPhotoIds(photoIds, prepTasks)
 		if missingErr then
-			log:warn("Cull pre-flight check failed, continuing anyway: " .. tostring(missingErr))
+			-- Without this answer the cull runs blind: photos with no culling
+			-- data are skipped and the rest ranked without what they lack, and
+			-- the result would not say why. Whether that is good enough is the
+			-- user's call, so ask instead of going on quietly.
+			log:warn("Cull pre-flight check failed: " .. tostring(missingErr))
+			local answer = LrDialogs.confirm(
+				"Could not check the selected photos",
+				"LrGeniusAI could not find out whether the selected photos are prepared for culling:\n\n"
+					.. tostring(missingErr)
+					.. "\n\nYou can cull anyway: photos with no culling data are then skipped, and the rest are "
+					.. "ranked without the signals they are missing. Or cancel, check that the backend server "
+					.. "is running (Plug-in Manager > LrGeniusAI), and try again.",
+				"Cull anyway"
+			)
+			if answer ~= "ok" then
+				return
+			end
 		elseif missing and #missing > 0 then
 			local prepMessage, skipVerb
 			if judgesMoment then
