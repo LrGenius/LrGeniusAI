@@ -23,19 +23,31 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash|mcp__lrgeniusai__.*",
+        "matcher": "Bash|mcp__lrgeniusai__.*|mcp__.*__ctx_(execute|batch)",
         "hooks": [
           {
             "type": "command",
             "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/live-test-guard.py\"",
-            "timeout": 30
+            "timeout": 30,
+            "onFailure": "block"
           }
         ]
       }
     ],
     "PostToolUse": [
       {
-        "matcher": "Edit|Write|MultiEdit",
+        "matcher": "^(Edit|Write|MultiEdit|Bash|mcp__.*__ctx_(execute|batch))$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/lint-edited-file.py\""
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "^(Bash|mcp__.*__ctx_(execute|batch))$",
         "hooks": [
           {
             "type": "command",
