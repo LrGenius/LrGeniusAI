@@ -312,6 +312,15 @@ local function cullPrepare(missingIds, photoById, progressScope, tasks)
 	local total = #missingIds
 	local processed = 0
 	local failures = 0
+	-- "file: why" for each photo that could not be prepared. Partial failure
+	-- used to reach the log only: culling ran, and the user was never told
+	-- that some photos went in without what they were being prepared for.
+	local failureReasons = {}
+	local function noteFailure(photo, why)
+		failures = failures + 1
+		local name = photo and photo:getFormattedMetadata("fileName") or "a photo"
+		table.insert(failureReasons, tostring(name) .. ": " .. tostring(why or "unknown error"))
+	end
 	local byReference = SearchIndexAPI.isLocalBackend()
 	-- A photo that indexes successfully can still have lost a signal culling
 	-- reads — a face model that is not downloaded yet is the common one, and
@@ -402,7 +411,7 @@ local function cullPrepare(missingIds, photoById, progressScope, tasks)
 			return true
 		end
 		log:warn("Cull prepare failed for " .. tostring(photoId) .. ": " .. tostring(result))
-		return false
+		return false, result
 	end
 
 	-- The prep tasks never reach an LLM, so the group is sized for the
@@ -476,16 +485,17 @@ local function cullPrepare(missingIds, photoById, progressScope, tasks)
 		for _, item in ipairs(chunk) do
 			local outcome = outcomes[item.photoId]
 			if outcome == nil then
-				if prepareOne(item.photoId, item.photo) then
+				local prepared, why = prepareOne(item.photoId, item.photo)
+				if prepared then
 					processed = processed + 1
 				else
-					failures = failures + 1
+					noteFailure(item.photo, why)
 				end
 			elseif outcome.success then
 				processed = processed + 1
 				noteWarnings(outcome.warnings, true)
 			else
-				failures = failures + 1
+				noteFailure(item.photo, outcome.error)
 				log:warn("Cull prepare failed for " .. tostring(item.photoId) .. ": " .. tostring(outcome.error))
 			end
 		end
@@ -508,17 +518,34 @@ local function cullPrepare(missingIds, photoById, progressScope, tasks)
 	-- and counts the rest: a wall of identical lines is as unreadable as no
 	-- message at all.
 	local combinedWarnings
+	if failures > 0 then
+		local shown = {}
+		for i = 1, math.min(3, #failureReasons) do
+			table.insert(shown, failureReasons[i])
+		end
+		combinedWarnings = string.format(
+			"%d of %d photos could not be prepared. Culling skips those with no culling data and ranks the rest "
+				.. "without the signals they are missing:\n%s",
+			failures,
+			processed + failures,
+			table.concat(shown, "\n")
+		)
+		if #failureReasons > #shown then
+			combinedWarnings = combinedWarnings .. "\n" .. string.format("... and %d more", #failureReasons - #shown)
+		end
+	end
 	if #warningsList > 0 then
 		local shown = {}
 		for i = 1, math.min(5, #warningsList) do
 			table.insert(shown, warningsList[i])
 		end
-		combinedWarnings = table.concat(shown, "\n")
+		local warningText = table.concat(shown, "\n")
 		if warningsTotal > #shown then
-			combinedWarnings = combinedWarnings
+			warningText = warningText
 				.. "\n"
 				.. LOC("$$$/LrGeniusAI/common/MoreWarnings=... and ^1 more warnings", tostring(warningsTotal - #shown))
 		end
+		combinedWarnings = combinedWarnings and (combinedWarnings .. "\n\n" .. warningText) or warningText
 	end
 	return processed, nil, combinedWarnings
 end
@@ -661,7 +688,13 @@ LrTasks.startAsyncTask(function()
 					functionContext = context,
 				})
 				local prepared, prepErr, prepWarnings = cullPrepare(missing, photoById, prepScope, prepTasks)
+				-- Cancelling the preparation stops the cull as well: it used to
+				-- go straight on to cull the half-prepared selection.
+				local prepCanceled = prepScope:isCanceled()
 				prepScope:done()
+				if prepCanceled then
+					return
+				end
 				if prepErr then
 					ErrorHandler.handleError(LOC("$$$/LrGeniusAI/CullTask/PrepErrorTitle=Preparation failed"), prepErr)
 					return
@@ -671,7 +704,7 @@ LrTasks.startAsyncTask(function()
 					LrDialogs.message(
 						LOC("$$$/LrGeniusAI/CullTask/PrepWarningTitle=Some culling signals are missing"),
 						LOC(
-							"$$$/LrGeniusAI/CullTask/PrepWarningMessage=The photos were prepared, but not every signal could be computed. Culling will run without them.\n\n^1",
+							"$$$/LrGeniusAI/CullTask/PrepWarningMessage=Not everything could be prepared. Culling will run without what is missing.\n\n^1",
 							prepWarnings
 						),
 						"warning"

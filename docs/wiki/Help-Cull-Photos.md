@@ -504,8 +504,10 @@ capture time or eye focus — the plugin offers to prepare them: a fast pass tha
 computes only what culling reads. It never runs a
 language model, so when the backend is on this machine it hands over a group of
 photos at a time and they are read and measured across several CPU cores rather
-than one after another. If a signal could not be computed, the plugin says so
-before the culling run starts instead of quietly grading photos without it. The usual cause is that the on-device models are not
+than one after another. If a signal could not be computed, or some photos could not be
+prepared at all, the plugin says so before the culling run starts, naming the
+first few files and why, instead of quietly grading photos without it.
+Cancelling the preparation cancels the culling run too. The usual cause is that the on-device models are not
 downloaded yet: open **File → Plug-in Manager → LrGeniusAI** and press
 **Download AI models**, then run culling again. Culling still works in the
 meantime, but face-aware ranking (eyes open, sharpness, occlusion) is inactive
