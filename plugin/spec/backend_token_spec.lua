@@ -1,7 +1,7 @@
 -- The backend's access token: which one the plug-in sends, and what happens
 -- when the backend refuses it. Real request code, with the file system, the
 -- password storage and HTTP replaced by doubles.
-require("APISearchIndex")
+requireSearchIndexAPI()
 local Secrets = require("Secrets")
 local json = require("JSON")
 

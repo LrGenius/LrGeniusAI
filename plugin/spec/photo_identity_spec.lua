@@ -2,7 +2,7 @@
 -- replaced by doubles. Any photo write advances lastEditTime and fails.
 local Util = require("Util")
 require("Defaults")
-require("APISearchIndex")
+requireSearchIndexAPI()
 local json = require("JSON")
 
 describe("photo identity without photo metadata writes", function()

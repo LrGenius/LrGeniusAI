@@ -406,7 +406,7 @@ async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
     // or base URLs to probe (unlike POST /models, which accepts them), so
     // there is nothing to report. The plugin checks provider availability
     // itself from stored prefs plus a direct ping (SearchIndexAPI.getDetailedHealth
-    // in APISearchIndex.lua) rather than through this endpoint.
+    // in APIServer.lua) rather than through this endpoint.
     //
     // `clip_model` stays the pair, as it has always been: the two SigLIP2
     // towers load independently now, so a client that reads only this field

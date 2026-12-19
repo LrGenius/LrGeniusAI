@@ -136,6 +136,18 @@ Add tests when you touch pure helpers in `Util.lua` (or any logic that doesn't r
 
 Entry point: `Init.lua` — sets up globals, imports all Lightroom SDK modules, loads shared modules (`Util`, `Defaults`, `ErrorHandler`, `APISearchIndex`, etc.).
 
+**`API*.lua` files** together build one table, `SearchIndexAPI`, the plugin's whole access to the backend. `APISearchIndex.lua` is the core: the backend's address and access token, the `ENDPOINTS` table, the request functions. Each of the others adds the wrappers of one area:
+- `APICatalog.lua` — catalog ID, catalog migrations, photo IDs, index cleanup
+- `APIPhotos.lua` — what the index holds about a photo, unprocessed photos, previews
+- `APIIndexing.lua` — export and Analyze & Index
+- `APISearch.lua`, `APICulling.lua`, `APIKeywords.lua`, `APIPeople.lua` — one feature each
+- `APIEdit.lua` — AI Edit and its training examples
+- `APIModels.lua` — installed models, providers' models, downloads
+- `APIServer.lua` — starting, stopping, health, logs and update of the backend
+- `APIBridge.lua` — the browser pages, the chat and the agent bridge
+
+`Init.lua` loads the core first, then the areas; specs get the whole table from `requireSearchIndexAPI()`. `plugin/spec/search_index_api_files_spec.lua` fails when a file is not loaded, a function is defined twice, or the plugin calls one that does not exist.
+
 **`Task*.lua` files** are the top-level actions triggered from *Library → Plug-in Extras*:
 - `TaskAnalyzeAndIndex.lua` — AI tagging & description
 - `TaskAiEditPhotos.lua` — generate & apply Lightroom develop edits
@@ -176,7 +188,7 @@ Cargo workspace, one binary (`geniusai-server`) across these crates:
 - `lrg-chat` — the in-app agent chat (`/v1/chat/*`): a local or cloud model works the catalog through the same tools, as an in-memory MCP client of `lrg-mcp`, with the user's approval (`permissions.rs`). The model answers through `lrg_providers::chat::ChatModel`: `cloud_chat.rs` uses each API's own tool calling, and `local_chat.rs` does it by decoding against a JSON Schema, since llama.cpp cannot render the Jinja templates that carry a model's native tool-call format. See [Dev-Agent-Chat.md](docs/wiki/Dev-Agent-Chat.md).
 - `lrg-server` — the binary: CLI (`clap`), lifecycle, self-updater (`routes::update`), `migrate` and `mcp` (stdio proxy) subcommands; merges the `lrg-mcp` and `lrg-chat` routers next to `lrg_api::build_router`'s.
 
-`APISearchIndex.lua` on the plugin side defines the API contract; keep it in sync with any endpoint changes here.
+`APISearchIndex.lua` (the `ENDPOINTS` table) and the `API*.lua` wrappers on the plugin side define the API contract; keep them in sync with any endpoint changes here.
 
 ### Data & Identity
 
@@ -195,11 +207,12 @@ Cargo workspace, one binary (`geniusai-server`) across these crates:
 - Surface all errors to the user via `ErrorHandler.handleError`; no silent failures.
 - Logging: `log:error`, `log:warn`, `log:info`, `log:trace`.
 - New top-level actions must follow the `Task*.lua` naming convention.
-- `APISearchIndex.lua` must be kept in sync with any backend API changes.
+- `ENDPOINTS` in `APISearchIndex.lua` and the wrappers in the `API*.lua` files must be kept in sync with any backend API changes.
+- A new wrapper goes into the `API*.lua` file of its area, not into `APISearchIndex.lua`. Helpers several of these files share are members of `SearchIndexAPI` with a leading underscore; nothing else calls those.
 - An agent bridge command (`AgentCommands.lua`) and the MCP tool that sends it (`lrg-mcp`) change together, with the contract table in `docs/wiki/Dev-Agent-Bridge.md`. Commands that change photos are listed in `CHANGES`, so the user's read-only switch covers them.
 - API keys and other secrets go through `Secrets.lua` (LrPasswords), never `prefs`: Lightroom writes prefs to disk as plain text.
 - A field that shows an API key or other secret is an `f:password_field`, never an `f:edit_field`, so the key is never on screen in plain text. `plugin/spec/api_key_fields_spec.lua` checks this for every key in `Secrets.FIELDS` and for the backend's access token.
-- Requests to the backend go through `_request`/`_requestMultipart` in `APISearchIndex.lua`, which add the backend's access token. A call that has to use `LrHttp` directly passes `withAuthHeader(...)` as its headers, and nothing logs a URL or header that carries the token.
+- Requests to the backend go through `SearchIndexAPI._request`/`_requestMultipart` in `APISearchIndex.lua`, which add the backend's access token. A call that has to use `LrHttp` directly passes `SearchIndexAPI._withAuthHeader(...)` as its headers, and nothing logs a URL or header that carries the token.
 
 ### Rust / Backend (`server-rs/`)
 
@@ -219,7 +232,7 @@ place a problem lands.
 
 The chain is: backend detects → puts it in the HTTP response (`error` /
 `error_messages` for failures, `warnings` for degradations) → the API wrapper
-in `APISearchIndex.lua` returns it → the `Task*.lua` caller collects it →
+in an `API*.lua` file returns it → the `Task*.lua` caller collects it →
 `ErrorHandler.handleError` or `LrDialogs.message(..., "warning")` shows it.
 Every link is load-bearing; a caller that drops the response's `warnings`
 breaks the chain just as thoroughly as a backend that never sends them.

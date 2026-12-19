@@ -1,7 +1,7 @@
 -- The index cleanup's schedule, wording and unattended flow (IndexCleanup.lua).
 -- The cleanup itself is the backend's; SearchIndexAPI.syncCleanup is replaced
 -- by a double that answers the way the backend does.
-require("APISearchIndex")
+requireSearchIndexAPI()
 require("IndexCleanup")
 
 local HOUR = 60 * 60

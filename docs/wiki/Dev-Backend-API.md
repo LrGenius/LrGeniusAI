@@ -81,7 +81,7 @@ the backend has no stored API keys or base URLs to probe on a bare GET. The
 plugin checks provider availability itself (stored keys, an Other AI server
 address, and whether `POST /v1/llm/providers/models` lists anything for the
 built-in engines, Ollama and LM Studio); see `SearchIndexAPI.getDetailedHealth()` in
-`APISearchIndex.lua`, which backs the Plugin Manager's "System Health" panel
+`APIServer.lua`, which backs the Plugin Manager's "System Health" panel
 and the Setup Wizard.
 
 ### `GET /version`

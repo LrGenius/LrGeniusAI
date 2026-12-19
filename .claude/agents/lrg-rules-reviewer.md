@@ -28,7 +28,7 @@ cannot see: JSON field names, route strings, Lua callers of an endpoint.
 
 1. **Errors must surface.** For every new failure or degradation: does the
    backend put it in the response (`error`/`error_messages`, or `warnings`)?
-   Does the wrapper in `APISearchIndex.lua` return it? Does every `Task*.lua`
+   Does the wrapper in the `API*.lua` file return it? Does every `Task*.lua`
    caller read `response.warnings` even when the call succeeded, and show it
    with `ErrorHandler.handleError` or `LrDialogs.message(..., "warning")`?
    A problem that only reaches a log line, a counter that goes up while the
@@ -40,8 +40,10 @@ cannot see: JSON field names, route strings, Lua callers of an endpoint.
    calls (new strings are plain English); API keys or other secrets in `prefs`
    instead of `Secrets.lua`; a secret shown in an `f:edit_field` instead of an
    `f:password_field`; `LrHttp` calls to the backend that bypass
-   `_request`/`_requestMultipart` without `withAuthHeader(...)`; logging of a
-   URL or header that carries the token; a new top-level action not named
+   `SearchIndexAPI._request`/`_requestMultipart` without
+   `SearchIndexAPI._withAuthHeader(...)`; logging of a URL or header that
+   carries the token; a backend wrapper added to `APISearchIndex.lua` instead
+   of the `API*.lua` file of its area; a new top-level action not named
    `Task*.lua`.
 3. **API contract.** A route added, removed or changed under
    `server-rs/crates/lrg-api/src/routes/` or in `lrg-chat` must match the
