@@ -96,6 +96,9 @@ sources = [
 [page."Dev-Build-Environment-Setup.md"]
 sources = [
   ".github/workflows/release.yml",
+  ".github/workflows/server-rs-platforms.yml",
+  ".github/actions/setup-rust/action.yml",
+  ".github/actions/llamacpp-windows-prereqs/action.yml",
   ".pre-commit-config.yaml",
   "server-rs/crates/lrg-llama/Cargo.toml",
   "native/mlx-sidecar/Package.swift",

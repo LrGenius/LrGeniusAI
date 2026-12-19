@@ -24,6 +24,21 @@ There are three layers, each opt-in on top of the last:
 3. **MLX sidecar** — macOS/Apple silicon only. A separate Swift executable,
    not a cargo feature, so it costs nothing to compile on other platforms.
 
+### Rust version
+
+CI does not follow `stable`. It builds and lints with the version pinned in
+`.github/actions/setup-rust/action.yml`, because clippy runs with
+`-D warnings` and every stable release adds lints. The Windows llama.cpp
+builds are the exception: they use 1.99 (see the `llamacpp` feature below).
+A newer stable on your machine may report lints CI does not see yet. Fix them,
+or move the pin on in the same PR; the action's comment says what to run first.
+
+Linux is tested on every PR (`server-rs-tests.yml`). Windows (with
+`llamacpp`, Vulkan and the DLL check) and macOS (with the MLX sidecar) are built
+and tested by `server-rs-platforms.yml` on every change under `server-rs/` or
+`native/`, the same way `release.yml` builds them, so a break on either shows
+up in the PR rather than in a release.
+
 ---
 
 ## Windows
@@ -87,7 +102,8 @@ called `Result::unwrap()` on an `Err` value: Os { code: 3, kind: NotFound, ... }
 ```
 
 The release build is held at 1.99 for the same reason (`rust_toolchain` in
-`.github/workflows/release.yml`). The baseline build is not affected.
+`.github/workflows/release.yml`), and so is the Windows leg of
+`server-rs-platforms.yml`. The baseline build is not affected.
 
 ```powershell
 rustup toolchain install 1.99 --component clippy
