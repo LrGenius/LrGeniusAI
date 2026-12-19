@@ -1272,8 +1272,13 @@ LrTasks.startAsyncTask(function()
 						photoDataErrCount = photoDataErrCount + 1
 					elseif not response then
 						photoDataMissingCount = photoDataMissingCount + 1
-					elseif MetadataManager.applyAesthetic(photo, response.aesthetic) then
-						aestheticCount = aestheticCount + 1
+					else
+						local written, aestheticWarning = MetadataManager.applyAesthetic(photo, response.aesthetic)
+						if written then
+							aestheticCount = aestheticCount + 1
+						elseif aestheticWarning then
+							collectMetadataWarnings({ aestheticWarning })
+						end
 					end
 				end
 			end

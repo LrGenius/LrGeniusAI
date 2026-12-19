@@ -314,7 +314,10 @@ LrTasks.startAsyncTask(function()
 						end
 						-- Score and genre are model output, not text the user can
 						-- reword, so they are written whenever the photo has them.
-						MetadataManager.applyAesthetic(photo, retrievedData.aesthetic)
+						local _, aestheticWarning = MetadataManager.applyAesthetic(photo, retrievedData.aesthetic)
+						if aestheticWarning then
+							table.insert(backendWarnings, fileName .. ": " .. aestheticWarning)
+						end
 						successCount = successCount + 1
 						log:trace("Metadata applied successfully for photo: " .. fileName)
 
