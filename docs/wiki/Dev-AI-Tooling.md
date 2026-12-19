@@ -28,7 +28,7 @@ used to drift apart when they were kept as line-for-line copies.
 |---|---|---|
 | `settings.json` | hooks, language-server plugins, permissions | yes, in git |
 | `settings.local.json` | your own: test catalogs, graphify hooks, MCP servers only you use | no, git-ignored |
-| `hooks/lint-edited-file.py` | lints each edited file, runs `check-docs.py` for contract files, names the wiki pages to update | yes |
+| `hooks/lint-edited-file.py` | lints each changed file, runs `check-docs.py` for contract files, names the wiki pages to update | yes |
 | `hooks/live-test-guard.py` | permission prompt before a live test in a catalog not listed as a test catalog | yes |
 | `agents/*.md` | subagents, each on the model its work needs | yes |
 | `skills/*/SKILL.md` | runbooks, each a slash command | yes |
@@ -36,8 +36,8 @@ used to drift apart when they were kept as line-for-line copies.
 
 ### Hooks
 
-**`lint-edited-file.py`** (`PostToolUse`, after every Edit/Write) runs, on the
-edited file alone, what CI runs:
+**`lint-edited-file.py`** (`PostToolUse`, after every Edit/Write and every shell
+command) runs, on the changed files alone, what CI runs:
 
 | Edited file | Check |
 |---|---|
@@ -52,13 +52,28 @@ pre-commit and CI, which still check the whole workspace. Ruff is limited to
 real errors because the repository has no Python style policy — wider rule sets
 would report old findings on every edit. A linter that is not installed is
 skipped silently; on a Python older than 3.11 the crate lookup is, too, and
-clippy checks the whole workspace.
+clippy checks the whole workspace. Clippy is also left to pre-commit and CI while
+`server-rs/target` does not exist (a fresh clone or worktree): it would have to
+compile every dependency first.
+
+Edit and Write say which file they changed; a shell command (`sed -i`, a heredoc)
+does not. After a Bash call, or one through the context-mode plugin's
+`ctx_execute`/`ctx_batch`, the hook therefore asks git for the uncommitted files
+that were written while the command ran. It is wired to `PostToolUseFailure` as
+well, because `sed … && cargo test` changes the file whether or not the test
+passes. Files you save in your editor, or another session writes in the same
+checkout, during that command are linted too. Not seen: files written by a
+command running in the background, files in a checkout other than the one the
+command ran in, and everything in the middle of a merge with conflicts.
+
+The hook works in the checkout the file belongs to, so worktrees Claude enters
+during a session are linted like the main one.
 
 The same hook names the wiki pages that document the edited file, once per page
 per session (from `docs/doc-sources.toml`), so the docs move with the code.
 
-**`live-test-guard.py`** (`PreToolUse`, before Bash and the `lrgeniusai` MCP
-tools) backs up *Live tests in Lightroom* in `AGENTS.md`. Before a call that
+**`live-test-guard.py`** (`PreToolUse`, before Bash, the `lrgeniusai` MCP tools
+and the context-mode plugin's `ctx_execute`/`ctx_batch`) backs up *Live tests in Lightroom* in `AGENTS.md`. Before a call that
 works on the catalog open in Lightroom it asks the backend which catalog is
 open. The calls it recognises:
 
@@ -69,7 +84,9 @@ open. The calls it recognises:
   `lrg-mcp`;
 - requests to `:19819/mcp`, and the stdio proxy (`geniusai-server mcp`);
 - the tools of the LrGeniusAI MCP server registered in Claude Code as
-  `lrgeniusai`, except `get_status`.
+  `lrgeniusai`, except `get_status`;
+- a Python or JavaScript script run by `ctx_execute` that names `mcp_call.py` or
+  `live_lightroom`, since there a run cannot be told from a mention.
 
 Then:
 
@@ -79,12 +96,17 @@ Then:
   call, not the agent;
 - when it cannot tell (no agent token, backend down) or the hook itself fails,
   it prompts as well;
+- when it cannot even start, crashes or runs into its 30-second timeout, the call
+  is blocked (`"onFailure": "block"`, Claude Code 2.1.295 or later). That covers
+  **every** Bash call, so Claude Code needs a working `python3` on its `PATH`
+  here; without one, no shell command gets through;
 - when Lightroom is not connected, there is no catalog to protect, and the call
   passes.
 
 It is a guard against mistakes, not a sandbox. It does not see an endpoint
-reached through `$LRG_MCP_URL` or from inside another script, nor MCP clients
-other than Claude Code, and an agent set on it could edit the hook. The rule
+reached through `$LRG_MCP_URL` or from inside another script, the PowerShell
+tool, other plugins that run commands, nor MCP clients other than Claude Code,
+and an agent set on it could edit the hook. The rule
 in `AGENTS.md` — ask before testing in a catalog — stays the safeguard.
 
 Set your test catalogs — catalogs holding *copies* of photos — yourself. The
@@ -132,6 +154,9 @@ and for code behind `#[cfg(feature = "llamacpp")]`.
 | `/new-endpoint` | a backend route end to end: router, access token, API doc, plugin wrapper, warnings, tests, curl check |
 | `/new-agent-command` | an agent-bridge command and its MCP tool, with annotations, tests and the contract table |
 | `/release` | pre-flight, tag, watching `release.yml`, reviewing the draft release |
+
+Claude picks the right one by itself, except `/release`: only you can start it
+(`disable-model-invocation`), because a pushed tag is a release.
 
 They are plain Markdown, so other agents and people can follow them as
 checklists.

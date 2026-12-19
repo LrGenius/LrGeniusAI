@@ -15,14 +15,18 @@ Lightroom runs, it asks the backend (`get_status`) which catalog that is:
 
 When Lightroom is not connected there is no catalog to protect, and the call
 passes. When the hook itself fails, it asks too: a crash would let the call
-through.
+through. When it cannot even start or runs into its timeout, `onFailure: "block"`
+in settings.json blocks the call.
 
 Calls covered: running `scripts/mcp_call.py` (except `--list` and
 `get_status`, which are how the check itself is done), `cargo test` runs that
 reach the `live_lightroom` tests (named, or through `--ignored` without
 narrowing to another package), requests to `:19819/mcp`, the stdio proxy
 (`geniusai-server mcp`), and the tools of the LrGeniusAI MCP server when Claude
-Code has it registered as `lrgeniusai` (again except `get_status`).
+Code has it registered as `lrgeniusai` (again except `get_status`). Commands are
+read from Bash calls and from the context-mode plugin's `ctx_execute` and
+`ctx_batch`, which run a shell of their own; a script in another language that
+`ctx_execute` runs counts as soon as it names `mcp_call.py` or the live tests.
 
 This is a guard against mistakes, not against a determined agent: it cannot
 see the endpoint behind `$LRG_MCP_URL` or inside another script, nor other
@@ -36,7 +40,7 @@ passes on the `env` block of `.claude/settings.local.json`), never from a file
 the agent could edit mid-session. Only the developer sets it.
 
 The agent token comes from LRGENIUS_MCP_TOKEN in the environment or, for a
-Bash command, from a `LRGENIUS_MCP_TOKEN=…` prefix on the command itself. It
+shell command, from a `LRGENIUS_MCP_TOKEN=…` prefix on the command itself. It
 is never written anywhere, and the catalog answer is cached per session for a
 minute in the temp directory (path and name only).
 """
@@ -54,12 +58,20 @@ MCP_PREFIX = "mcp__lrgeniusai__"
 # The status check itself, and listing the tools: neither touches photos.
 EXEMPT_TOOLS = frozenset({"get_status"})
 
-# mcp_call.py being *run* — by an interpreter, or as the command itself — not
-# merely named (`cat`, `git add`, `ruff check` on it are harmless).
+# The context-mode plugin's tools that run commands, whatever server name the
+# plugin gets: `code` in a given `language`, and a list of shell `commands`.
+CTX_TOOL = re.compile(r"^mcp__.*__ctx_(execute|batch)$")
+
+# mcp_call.py being *run* — by an interpreter, or as the command itself, on any
+# line of a script — not merely named (`cat`, `git add`, `ruff check` on it are
+# harmless).
 MCP_CALL = re.compile(
     r"(?:^|[;&|(]\s*|\bpython[\d.]*\s+(?:-\S+\s+)*|\buv\s+run\s+(?:python[\d.]*\s+)?)"
-    r"(?:\S*/)?mcp_call\.py\b((?:\s+--?[\w-]+)*)(?:\s+([A-Za-z_]\w*))?"
+    r"(?:\S*/)?mcp_call\.py\b((?:\s+--?[\w-]+)*)(?:\s+([A-Za-z_]\w*))?",
+    re.MULTILINE,
 )
+# In Python or JavaScript there is no telling a run from a mention.
+NAMED_IN_SCRIPT = re.compile(r"\bmcp_call\.py\b|\blive_lightroom\b")
 CARGO_TEST = re.compile(r"\bcargo\s+(?:\+\S+\s+)?test\b([^;&|]*)")
 RAW_MCP = re.compile(r":19819/mcp\b")
 STDIO_PROXY = re.compile(r"\b(?:geniusai-server|lrgenius-server|lrg-server)\b[^;&|]*\smcp\b")
@@ -71,13 +83,27 @@ def _project_dir() -> str:
     return os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
 
 
+def command_of(tool: str, tool_input: dict):
+    """What the call runs, and whether that is shell; "" when it runs nothing."""
+    if tool == "Bash":
+        return str(tool_input.get("command") or ""), True
+    match = CTX_TOOL.match(tool)
+    if not match:
+        return "", True
+    if match.group(1) == "batch":
+        commands = tool_input.get("commands")
+        commands = commands if isinstance(commands, list) else [commands or ""]
+        return "\n".join(str(command) for command in commands), True
+    return str(tool_input.get("code") or ""), tool_input.get("language") == "shell"
+
+
 def covered(tool: str, tool_input: dict) -> bool:
     """Whether this call works on the catalog open in Lightroom."""
     if tool.startswith(MCP_PREFIX):
         return tool[len(MCP_PREFIX) :] not in EXEMPT_TOOLS
-    if tool != "Bash":
-        return False
-    command = str(tool_input.get("command") or "")
+    command, shell = command_of(tool, tool_input)
+    if not shell and NAMED_IN_SCRIPT.search(command):
+        return True
     if RAW_MCP.search(command) or STDIO_PROXY.search(command):
         return True
     for args in CARGO_TEST.findall(command):
@@ -119,11 +145,11 @@ def approved(catalog: dict, entries: list) -> bool:
     return False
 
 
-def agent_token(tool_input: dict):
+def agent_token(command: str):
     token = os.environ.get("LRGENIUS_MCP_TOKEN", "").strip()
     if token:
         return token
-    match = TOKEN_PREFIX.search(tool_input.get("command") or "")
+    match = TOKEN_PREFIX.search(command)
     return next((group for group in match.groups() if group), None) if match else None
 
 
@@ -213,7 +239,9 @@ def check(payload: dict) -> int:
         return 0
 
     catalog, problem = open_catalog(
-        _project_dir(), agent_token(tool_input), str(payload.get("session_id") or "")
+        _project_dir(),
+        agent_token(command_of(tool, tool_input)[0]),
+        str(payload.get("session_id") or ""),
     )
     if problem:
         return ask(f"Live Lightroom test, but {problem}. {RULE}")
