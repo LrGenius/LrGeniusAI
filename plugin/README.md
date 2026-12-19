@@ -34,6 +34,9 @@ The plugin is designed to work with local and cloud providers, while keeping Lig
 - Batch-process selected, visible, all, or missing photos
 - Generate embeddings for semantic retrieval
 - Generate metadata
+- A run that keeps existing data can fill in the text fields (title, caption, alt text, keywords)
+  that are still empty on photos with some text, after asking (`TextGaps.lua`), and writes to
+  Lightroom only what it generated or what is empty there
 - Optional face detection and clustering
 - Optional species identification (BioCLIP 2, on-device)
 - Every processed photo also gets a small preview (256 px, ~13 KB, stored by the backend beside

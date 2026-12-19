@@ -149,7 +149,9 @@ Yes. Advanced Search only works on photos that have been indexed (embeddings cre
 
 ### How do I re-index photos that have already been indexed?
 
-Enable **Regenerate all data (overwrite existing)** in the Analyze & Index dialog.
+Select **Regenerate all (overwrite existing AI data)** in the Analyze & Index dialog.
+
+To add only what is missing, say titles for photos that have keywords, keep **Keep existing AI data** selected, tick the fields you want and choose **Fill in empty fields** when the run asks. See [Data Handling](Help-Analyze-and-Index#data-handling).
 
 ### What happens to the index when I delete photos in Lightroom?
 

@@ -49,14 +49,17 @@ end
 -- @param scope string 'selected'|'view'|'all'|'missing'
 -- @param taskOptions table|boolean|nil For scope 'missing': task options table
 --   { enableEmbeddings, enableMetadata, enableFaces, enableSpecies, regenerateMetadata }
---   to check backend for unprocessed photos. Or boolean for legacy (requireEmbeddings).
+--   to check backend for unprocessed photos, plus textFields and importFirst to look for photos with only some
+--   text (see SearchIndexAPI.getMissingPhotosFromIndex). Or boolean for legacy (requireEmbeddings).
 --   Nil/omitted = legacy true (photos not in index with embeddings).
 -- @param lookupProgressScope LrProgressScope|nil For scope 'missing': optional progress for lookup (may be the task's main scope).
+-- @return table|nil photos, string|nil status, table|nil for scope 'missing' with textFields: { gaps, photos }
 --
 function PhotoSelector.getPhotosInScope(scope, taskOptions, lookupProgressScope)
 	local catalog = LrApplication.activeCatalog()
 	local photosToProcess = {}
 	local status = "ok"
+	local partial
 
 	if scope == "selected" then
 		photosToProcess = filterPhotos(catalog, catalog:getTargetPhotos())
@@ -145,11 +148,11 @@ function PhotoSelector.getPhotosInScope(scope, taskOptions, lookupProgressScope)
 		photosToProcess = filterPhotos(catalog, catalog:getAllPhotos())
 	elseif scope == "missing" then
 		local success
-		success, photosToProcess = SearchIndexAPI.getMissingPhotosFromIndex(taskOptions, lookupProgressScope)
+		success, photosToProcess, partial = SearchIndexAPI.getMissingPhotosFromIndex(taskOptions, lookupProgressScope)
 		status = success and "ok" or "indexerror"
 	end
 
-	return photosToProcess, status
+	return photosToProcess, status, partial
 end
 
 return PhotoSelector

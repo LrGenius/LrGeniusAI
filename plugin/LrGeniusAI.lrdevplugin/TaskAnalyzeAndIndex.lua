@@ -700,9 +700,7 @@ local function showAnalyzeAndIndexDialog(ctx)
 						f:spacer({ width = share("ctxLabelWidth") }),
 						f:radio_button({
 							value = bind("regenerateMetadata"),
-							title = LOC(
-								"$$$/LrGeniusAI/AnalyzeAndIndex/SkipExisting=Skip photos with existing data (Default)"
-							),
+							title = "Keep existing AI data, only add what is missing (Default)",
 							checked_value = false,
 						}),
 					}),
@@ -1029,6 +1027,11 @@ LrTasks.startAsyncTask(function()
 
 		-- Get photos to process
 		-- For scope 'missing', pass task options so backend checks which photos need the selected tasks
+		-- A run that keeps existing data can also fill the text fields that are
+		-- still empty on photos that have some text. `gapFields` is empty when
+		-- there is nothing of the kind to look for.
+		local textFields = props.enableMetadata and TextGaps.requested(options) or {}
+		local gapFields = props.regenerateMetadata and {} or textFields
 		local taskOptionsForScope = (props.scope == "missing")
 				and {
 					enableEmbeddings = props.enableEmbeddings,
@@ -1036,13 +1039,58 @@ LrTasks.startAsyncTask(function()
 					enableFaces = props.enableFaces,
 					enableSpecies = props.enableSpecies,
 					regenerateMetadata = props.regenerateMetadata,
+					textFields = gapFields,
+					importFirst = props.enableImportBeforeIndex,
 				}
 			or nil
 
 		-- Use the main progress scope for "missing" lookup so the bar resets for import/analysis (nested child scopes complete the parent segment).
 		local lookupScope = (props.scope == "missing") and progressScope or nil
-		local photosToProcess, errorStatus =
+		local photosToProcess, errorStatus, partialText =
 			PhotoSelector.getPhotosInScope(props.scope, taskOptionsForScope, lookupScope)
+
+		local runWarnings = {}
+		local hasSelection = type(photosToProcess) == "table" and #photosToProcess > 0
+		if props.scope ~= "missing" and hasSelection and #gapFields > 0 then
+			progressScope:setCaption("Looking for photos with only some text...")
+			local function isCanceled()
+				return progressScope:isCanceled()
+			end
+			local gaps
+			local photoIds, gapErr = SearchIndexAPI.getPhotoIdsForPhotos(photosToProcess, { isCanceled = isCanceled })
+			if photoIds then
+				gaps, gapErr = TextGaps.find(photosToProcess, photoIds, gapFields, {
+					importFirst = props.enableImportBeforeIndex,
+					isCanceled = isCanceled,
+				})
+			end
+			if gapErr == "canceled" then
+				progressScope:done()
+				return
+			elseif gaps then
+				partialText = { gaps = gaps, photos = photosToProcess }
+			else
+				-- The run itself does not depend on this.
+				table.insert(
+					runWarnings,
+					"Photos that have only some of the selected text were left as they are, because they could not be looked up: "
+						.. tostring(gapErr)
+				)
+			end
+		end
+
+		-- Asked before anything is sent: each of these photos costs a request
+		-- to the model, which an ordinary run would not have made.
+		if partialText and #partialText.gaps > 0 then
+			local answer = TextGaps.ask(partialText.gaps)
+			if answer == "cancel" then
+				progressScope:done()
+				return
+			elseif answer == "fill" then
+				photosToProcess = partialText.photos
+				options.fill_missing_fields = true
+			end
+		end
 
 		if photosToProcess == nil or type(photosToProcess) ~= "table" or #photosToProcess == 0 then
 			progressScope:done()
@@ -1107,7 +1155,6 @@ LrTasks.startAsyncTask(function()
 			end
 		end
 
-		local runWarnings = {}
 		if contextNotSaved > 0 then
 			table.insert(
 				runWarnings,
@@ -1149,6 +1196,25 @@ LrTasks.startAsyncTask(function()
 			for _, warning in ipairs(returned or {}) do
 				table.insert(metadataWarnings, warning)
 			end
+		end
+
+		-- What may be written to a photo, and how. A run that keeps existing
+		-- data leaves alone what Lightroom already has (TextGaps.writable); the
+		-- second value says whether that leaves anything to write.
+		local function applyOptions(photo, response)
+			local writable, any = TextGaps.writable(photo, response, textFields, props.regenerateMetadata)
+			return {
+				applyKeywords = writable.keywords,
+				applyTitle = writable.title,
+				applyCaption = writable.caption,
+				applyAltText = writable.alt_text,
+				useTopLevelKeyword = props.useTopLevelKeyword,
+				topLevelKeyword = props.topLevelKeyword,
+				generateAliases = props.keywordAliases,
+				appendMetadata = props.appendMetadata,
+				keywordSessionCache = keywordSessionCache,
+			},
+				any
 		end
 
 		-- Writes one photo's species identification, when the run asked for
@@ -1194,17 +1260,9 @@ LrTasks.startAsyncTask(function()
 				end
 				saveSpecies(photo, response)
 				if response and response.metadata then
-					collectMetadataWarnings(MetadataManager.applyMetadata(photo, response, nil, {
-						applyKeywords = props.generateKeywords,
-						applyTitle = props.generateTitle,
-						applyCaption = props.generateCaption,
-						applyAltText = props.generateAltText,
-						useTopLevelKeyword = props.useTopLevelKeyword,
-						topLevelKeyword = props.topLevelKeyword,
-						generateAliases = props.keywordAliases,
-						appendMetadata = props.appendMetadata,
-						keywordSessionCache = keywordSessionCache,
-					}))
+					collectMetadataWarnings(
+						MetadataManager.applyMetadata(photo, response, nil, applyOptions(photo, response))
+					)
 					local impFailed =
 						select(3, SearchIndexAPI.importMetadataFromCatalog({ photo }, scope, false, false))
 					if impFailed and impFailed > 0 then
@@ -1299,6 +1357,7 @@ LrTasks.startAsyncTask(function()
 		local savedCount = 0
 		local discardedCount = 0
 		local noPhotoIdCount = 0
+		local unchangedCount = 0
 		local metadataSavePassRan = false
 
 		if status ~= "allfailed" and props.enableMetadata and props.saveDataToCatalog and not usedInlineApply then
@@ -1332,18 +1391,28 @@ LrTasks.startAsyncTask(function()
 					log:trace("Got generated data for photo: " .. (photo:getFormattedMetadata("fileName") or "unknown"))
 					log:trace("Response: " .. (Util.dumpTable(response) or "nil"))
 
-					if props.enableValidation and props.enableMetadata and response and response.metadata then
+					local hasMetadata = props.enableMetadata and response and response.metadata
+					local nothingToReview = false
+					if hasMetadata and not (props.enableSpecies and response.species) then
+						nothingToReview = not select(2, applyOptions(photo, response))
+					end
+
+					if nothingToReview then
+						-- Nothing was generated for the photo, and Lightroom has
+						-- all the text the index has. No review of text that
+						-- would not be written either way.
+						unchangedCount = unchangedCount + 1
+					elseif props.enableValidation and hasMetadata then
 						local result, validatedData
 
 						if not skipFromHere then
 							-- Show validation dialog
-							result, validatedData = MetadataManager.showValidationDialog(context, photo, response, {
-								applyKeywords = props.generateKeywords,
-								applyTitle = props.generateTitle,
-								applyCaption = props.generateCaption,
-								applyAltText = props.generateAltText,
-								appendMetadata = props.appendMetadata,
-							})
+							result, validatedData = MetadataManager.showValidationDialog(
+								context,
+								photo,
+								response,
+								(applyOptions(photo, response))
+							)
 
 							if validatedData ~= nil and validatedData.skipFromHere then
 								log:trace("Skipping validation from here for subsequent photos.")
@@ -1354,17 +1423,14 @@ LrTasks.startAsyncTask(function()
 
 							if result == "ok" and validatedData then
 								-- Apply validated metadata
-								collectMetadataWarnings(MetadataManager.applyMetadata(photo, response, validatedData, {
-									applyKeywords = props.generateKeywords,
-									applyTitle = props.generateTitle,
-									applyCaption = props.generateCaption,
-									applyAltText = props.generateAltText,
-									useTopLevelKeyword = props.useTopLevelKeyword,
-									topLevelKeyword = props.topLevelKeyword,
-									generateAliases = props.keywordAliases,
-									appendMetadata = props.appendMetadata,
-									keywordSessionCache = keywordSessionCache,
-								}))
+								collectMetadataWarnings(
+									MetadataManager.applyMetadata(
+										photo,
+										response,
+										validatedData,
+										applyOptions(photo, response)
+									)
+								)
 
 								-- Overwrite with validated data
 								log:trace(
@@ -1385,8 +1451,12 @@ LrTasks.startAsyncTask(function()
 								savedCount = savedCount + 1
 							elseif result == "other" then
 								discardedCount = discardedCount + 1
-								-- Clear only metadata so the photo stays in the index and can be regenerated later
-								SearchIndexAPI.removePhotoMetadata(photoId)
+								-- Clear only metadata so the photo stays in the index and can be regenerated later.
+								-- Text the photo had before this run stays too.
+								SearchIndexAPI.removePhotoMetadata(
+									photoId,
+									TextGaps.discarded(response, props.regenerateMetadata, props.enableSpecies)
+								)
 								local rejected, rejectErr = Util.addPhotoToRejectedDescriptionsCollection(
 									photo,
 									Defaults.catalogWriteAccessOptions
@@ -1409,17 +1479,9 @@ LrTasks.startAsyncTask(function()
 							end
 						else
 							-- Validation has been skipped from here on; apply metadata without showing dialog
-							collectMetadataWarnings(MetadataManager.applyMetadata(photo, response, nil, {
-								applyKeywords = props.generateKeywords,
-								applyTitle = props.generateTitle,
-								applyCaption = props.generateCaption,
-								applyAltText = props.generateAltText,
-								useTopLevelKeyword = props.useTopLevelKeyword,
-								topLevelKeyword = props.topLevelKeyword,
-								generateAliases = props.keywordAliases,
-								appendMetadata = props.appendMetadata,
-								keywordSessionCache = keywordSessionCache,
-							}))
+							collectMetadataWarnings(
+								MetadataManager.applyMetadata(photo, response, nil, applyOptions(photo, response))
+							)
 
 							log:trace(
 								"Applied metadata without validation for photo (skipFromHere active): "
@@ -1438,19 +1500,11 @@ LrTasks.startAsyncTask(function()
 
 							savedCount = savedCount + 1
 						end
-					elseif props.enableMetadata and response and response.metadata then
+					elseif hasMetadata then
 						-- Directly save generated metadata without validation
-						collectMetadataWarnings(MetadataManager.applyMetadata(photo, response, nil, {
-							applyKeywords = props.generateKeywords,
-							applyTitle = props.generateTitle,
-							applyCaption = props.generateCaption,
-							applyAltText = props.generateAltText,
-							useTopLevelKeyword = props.useTopLevelKeyword,
-							topLevelKeyword = props.topLevelKeyword,
-							generateAliases = props.keywordAliases,
-							appendMetadata = props.appendMetadata,
-							keywordSessionCache = keywordSessionCache,
-						}))
+						collectMetadataWarnings(
+							MetadataManager.applyMetadata(photo, response, nil, applyOptions(photo, response))
+						)
 						savedCount = savedCount + 1
 					end
 
@@ -1532,7 +1586,7 @@ LrTasks.startAsyncTask(function()
 				return nil
 			end
 			local parts = {}
-			if savedCount < #processedPhotos then
+			if savedCount + unchangedCount < #processedPhotos then
 				table.insert(
 					parts,
 					"Metadata was written for "
@@ -1540,6 +1594,14 @@ LrTasks.startAsyncTask(function()
 						.. " of "
 						.. tostring(#processedPhotos)
 						.. " photo(s)."
+				)
+			end
+			if unchangedCount > 0 then
+				table.insert(
+					parts,
+					"Nothing was written to "
+						.. tostring(unchangedCount)
+						.. " photo(s), because there was no new text for them."
 				)
 			end
 			if discardedCount > 0 then

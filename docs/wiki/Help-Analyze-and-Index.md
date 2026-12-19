@@ -27,7 +27,9 @@ The dialog has three tabs.
 - **Current view** — the folder or collection currently open
 - **All photos in catalog**
 - **New or unprocessed photos** — only photos that lack data for at least one of
-  the tasks you ticked (embeddings, metadata, faces, species)
+  the tasks you ticked (embeddings, metadata, faces, species). Photos that have
+  some text but not all of it count too, if you say so; see
+  [Data Handling](#data-handling)
 
 ### AI Model
 
@@ -109,8 +111,8 @@ needed for metadata: embeddings, faces and species run without one.
 Whatever tasks you pick, every photo the run processes also gets a small preview
 (256 pixels on the long side, about 13 KB) stored beside the search index, which
 [Search (browser)](Help-Advanced-Search#search-in-your-browser) shows for each
-result. It is made from the image the run reads anyway, and also when *Skip
-photos with existing data* skips everything else for a photo. If one cannot be
+result. It is made from the image the run reads anyway, and also when *Keep
+existing AI data* skips everything else for a photo. If one cannot be
 saved, the completion dialog lists it as a warning; the photo is indexed all the
 same.
 
@@ -470,7 +472,9 @@ Extra information sent alongside the photo to improve accuracy:
   also names the photos the run's own totals count as done but never wrote:
   those you discarded in the review, and those skipped for having no photo ID.
   A photo whose data cannot be read back from the backend appears under
-  **Warnings** rather than disappearing. Warnings are listed however the run
+  **Warnings** rather than disappearing. After a run that keeps existing data,
+  only text that would be written can be ticked, a photo with no new text is not
+  shown, and **Discard** removes only what the run generated. Warnings are listed however the run
   ends: a run you stop from the progress bar, and one in which every photo
   failed, now show what the run had already found as well.
 - **Import metadata from catalog before indexing** — pushes the metadata you
@@ -478,10 +482,29 @@ Extra information sent alongside the photo to improve accuracy:
 
 ### Data Handling
 
-- **Mode: Regenerate all (overwrite existing AI data)** vs **Skip photos with
-  existing data** (default).
+- **Mode: Regenerate all (overwrite existing AI data)** vs **Keep existing AI
+  data, only add what is missing** (default).
 - **Write: Append to existing values instead of replacing** — adds the new text
   below what is already in the field rather than overwriting it.
+
+**Photos that have only some of the text.** Suppose your photos have keywords
+from an earlier run and you now tick *Title* as well. When you keep existing
+data, LrGeniusAI first counts the photos that have some text but lack a field
+you ticked, and asks before it sends anything:
+
+- **Fill in empty fields** generates only what is missing. Each of these photos
+  is sent to the AI model once, which a cloud provider may charge for.
+- **Leave them as they are** runs the rest without them.
+- **Cancel** stops the run.
+
+A field counts as missing only when it is empty both in LrGeniusAI's index and
+in Lightroom, so a title you typed yourself is never generated over. Generated
+keywords are added to the ones a photo has. With *Import metadata from catalog
+before indexing* ticked, keywords you already have in Lightroom count as
+keywords, and none are generated for that photo.
+
+Keeping existing data also protects your edits in Lightroom: text the run did
+not generate is written only into fields that are empty there.
 
 ---
 
