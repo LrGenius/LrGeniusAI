@@ -3386,6 +3386,8 @@ end
 --                Use when sharing a scope with an outer loop that already tracks progress (e.g. the
 --                per-photo onPhotoAnalyzed callback in analyzeAndIndexSelectedPhotos). Cancellation
 --                is still honoured. Default: true (preserves legacy behaviour).
+-- @return string status, number processed, number failed, string|nil why the
+--         failed ones failed (deduplicated and capped), for the caller's dialog.
 --
 function SearchIndexAPI.importMetadataFromCatalog(photosToProcess, progressScope, closeProgressScope, updateProgress)
 	local numPhotos = #photosToProcess
@@ -3394,8 +3396,15 @@ function SearchIndexAPI.importMetadataFromCatalog(photosToProcess, progressScope
 	end
 
 	if not SearchIndexAPI.pingServer() then
-		return "allfailed", numPhotos, numPhotos
+		return "allfailed",
+			numPhotos,
+			numPhotos,
+			"The backend server did not answer. Check that it is running (Plug-in Manager > LrGeniusAI), then try again."
 	end
+
+	-- Why photos failed. The counts alone told the user that something went
+	-- wrong but not what, while the reason went to the log.
+	local errorMessages = {}
 
 	local shouldCloseScope = (closeProgressScope ~= false)
 	local shouldUpdateProgress = (updateProgress ~= false)
@@ -3430,6 +3439,7 @@ function SearchIndexAPI.importMetadataFromCatalog(photosToProcess, progressScope
 					"Skipping metadata import for photo due to missing photo_id: "
 						.. (photo:getFormattedMetadata("fileName") or "unknown")
 				)
+				table.insert(errorMessages, "Some photos have no photo ID, so their metadata was not imported.")
 				if shouldUpdateProgress then
 					progressScope:setPortionComplete(stats.processed, numPhotos)
 				end
@@ -3443,12 +3453,16 @@ function SearchIndexAPI.importMetadataFromCatalog(photosToProcess, progressScope
 				if importCid then
 					importBody.catalog_id = importCid
 				end
-				local response = _request("POST", SearchIndexAPI.url("IMPORT_METADATA"), importBody)
+				local response, requestErr = _request("POST", SearchIndexAPI.url("IMPORT_METADATA"), importBody)
 				if response ~= nil and response.status == "processed" then
 					stats.success = stats.success + #metadataBatch
 				else
 					stats.failed = stats.failed + #metadataBatch
-					log:error("Failed to import metadata batch: " .. (response and response.error or "Unknown error"))
+					local reason = (response and response.error)
+						or requestErr
+						or "the backend gave no reason (see lrgenius-server.log)"
+					log:error("Failed to import metadata batch: " .. tostring(reason))
+					table.insert(errorMessages, "Metadata could not be imported: " .. tostring(reason))
 				end
 				metadataBatch = {} -- Clear the batch
 			end
@@ -3487,7 +3501,7 @@ function SearchIndexAPI.importMetadataFromCatalog(photosToProcess, progressScope
 		status = "somefailed"
 	end
 
-	return status, stats.processed, stats.failed
+	return status, stats.processed, stats.failed, SearchIndexAPI.condenseMessages(errorMessages)
 end
 
 function SearchIndexAPI.pingServer()

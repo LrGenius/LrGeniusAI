@@ -2481,11 +2481,15 @@ end
 -- Finds or creates the set and collection by name, then adds the photo.
 -- @param photo LrPhoto
 -- @param writeOptions optional; e.g. Defaults.catalogWriteAccessOptions
+-- @return boolean true when the photo is in the collection, or false and why
+--         not. The user pressed Discard expecting to find the photo there, so
+--         callers report a failure instead of leaving it to the log.
 --
 function Util.addPhotoToRejectedDescriptionsCollection(photo, writeOptions)
 	if not photo then
-		return
+		return false, "the photo is no longer in the catalog"
 	end
+	local busy = "the catalog was busy and the write timed out"
 	writeOptions = writeOptions or { timeout = 60 }
 	local catalog = LrApplication.activeCatalog()
 	local setName = LOC("$$$/LrGeniusAI/Rejected/CollectionSetName=LrGeniusAI")
@@ -2497,7 +2501,7 @@ function Util.addPhotoToRejectedDescriptionsCollection(photo, writeOptions)
 	-- block exits. Use separate blocks, matching the pattern used elsewhere
 	-- (TaskFindSimilarFaces.lua, TaskFindSimilarImages.lua, TaskPeople.lua, TaskSemanticSearch.lua).
 	local collectionSet
-	catalog:withWriteAccessDo(
+	local setWrite = catalog:withWriteAccessDo(
 		LOC("$$$/LrGeniusAI/Rejected/CreateCollectionSet=Create LrGeniusAI Collection Set"),
 		function()
 			local children = catalog:getChildCollections()
@@ -2515,13 +2519,16 @@ function Util.addPhotoToRejectedDescriptionsCollection(photo, writeOptions)
 		end,
 		writeOptions
 	)
+	if setWrite == "aborted" then
+		return false, busy
+	end
 	if not collectionSet then
 		log:error("Util.addPhotoToRejectedDescriptionsCollection: could not create/find collection set")
-		return
+		return false, 'Lightroom did not create the "' .. setName .. '" collection set'
 	end
 
 	local collection
-	catalog:withWriteAccessDo(
+	local collectionWrite = catalog:withWriteAccessDo(
 		LOC("$$$/LrGeniusAI/Rejected/CreateCollection=Create Rejected AI Descriptions Collection"),
 		function()
 			local collChildren = collectionSet:getChildCollections()
@@ -2539,14 +2546,25 @@ function Util.addPhotoToRejectedDescriptionsCollection(photo, writeOptions)
 		end,
 		writeOptions
 	)
+	if collectionWrite == "aborted" then
+		return false, busy
+	end
 	if not collection then
 		log:error("Util.addPhotoToRejectedDescriptionsCollection: could not create/find collection")
-		return
+		return false, 'Lightroom did not create the "' .. collName .. '" collection'
 	end
 
-	catalog:withWriteAccessDo(LOC("$$$/LrGeniusAI/Rejected/AddToCollection=Add to Rejected AI Descriptions"), function()
-		collection:addPhotos({ photo })
-	end, writeOptions)
+	local addWrite = catalog:withWriteAccessDo(
+		LOC("$$$/LrGeniusAI/Rejected/AddToCollection=Add to Rejected AI Descriptions"),
+		function()
+			collection:addPhotos({ photo })
+		end,
+		writeOptions
+	)
+	if addWrite == "aborted" then
+		return false, busy
+	end
+	return true
 end
 
 -- Photos per request when llama.cpp is selected and the user has not said
