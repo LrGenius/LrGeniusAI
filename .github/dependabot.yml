@@ -6,8 +6,14 @@ updates:
   # Dependabot is what makes that tradeoff sustainable: it opens a PR when a
   # pinned action publishes a new release, rewriting the SHA and the trailing
   # version comment together.
+  #
+  # The composite actions under .github/actions/ pin actions of their own
+  # (setup-rust pins dtolnay/rust-toolchain), so they are listed as well; "/"
+  # alone covers only .github/workflows.
   - package-ecosystem: "github-actions"
-    directory: "/"
+    directories:
+      - "/"
+      - "/.github/actions/*"
     schedule:
       interval: "weekly"
       day: "monday"
