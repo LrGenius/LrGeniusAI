@@ -75,7 +75,8 @@ can be fixed. Changing a rule here means changing it there too, in the same PR.
 - **Asynchronicity**: Long-running operations **must** run in `LrTasks.startAsyncTask`.
 - **Yielding**: Use `LrTasks.pcall` instead of native `pcall` to allow for yielding during asynchronous operations.
 - **Naming Conventions**: Top-level plugin actions should follow the `Task*.lua` naming convention.
-- **Secrets**: Store API keys through `Secrets.lua` (Lightroom's encrypted password storage), never in `prefs`, which Lightroom writes to disk as plain text. Fields that show a key are `f:password_field`, never `f:edit_field`. The backend's access token is a secret too: plugin requests go through `_request`/`_requestMultipart` in `APISearchIndex.lua`, which add it, and nothing logs it.
+- **Secrets**: Store API keys through `Secrets.lua` (Lightroom's encrypted password storage), never in `prefs`, which Lightroom writes to disk as plain text. Fields that show a key are `f:password_field`, never `f:edit_field`. The backend's access token is a secret too: plugin requests go through `SearchIndexAPI._request`/`_requestMultipart` in `APISearchIndex.lua`, which add it, and nothing logs it.
+- **Backend calls**: The wrappers around the backend's API are in the `API*.lua` files, one per area; a new one goes into the file of its area, not into `APISearchIndex.lua`, which holds the shared request code and the `ENDPOINTS` table.
 - **GUI strings**: Write user-facing strings as plain, finished English. Translations were dropped, so new code does not use `LOC`. Existing `LOC(...)` calls in older files just render their inline default — leave them alone, but don't add more.
 - **Utilities**: Use `Util.lua` for common logic.
 - **Photo Identity**: Use `Util.getGlobalPhotoIdForPhoto` (metadata-based) for cross-catalog consistency.

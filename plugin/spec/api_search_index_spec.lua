@@ -1,12 +1,11 @@
--- Unit tests for the pure response/summary logic in APISearchIndex.lua.
+-- Unit tests for the pure response/summary logic of SearchIndexAPI.
 --
--- That file is the plugin's busiest source of bug fixes and had no test file
--- at all. The three functions under test here are the parts that decide what
+-- It is the plugin's busiest source of bug fixes and had no test file at all. The three functions under test here are the parts that decide what
 -- the user is told: whether a reply counts as success, and which errors and
 -- warnings survive into the dialog. Everything around them is HTTP and
 -- Lightroom state, which is why these were pulled out to be reachable.
 
-require("APISearchIndex")
+requireSearchIndexAPI()
 
 describe("SearchIndexAPI.interpretIndexResponse", function()
 	it("treats a processed response with successes as success", function()

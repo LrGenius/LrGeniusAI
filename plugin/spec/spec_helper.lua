@@ -98,3 +98,16 @@ require("Util")
 -- every request. Its password storage is the import stub, which holds nothing,
 -- so no token is sent unless a spec gives Secrets a storage of its own.
 require("Secrets")
+
+--- SearchIndexAPI as the plugin has it: its core and every area file, in the
+--- order Init.lua loads them. Read from there, so a file missing from Init.lua
+--- is missing in the specs too.
+function _G.requireSearchIndexAPI()
+	for line in io.lines("plugin/LrGeniusAI.lrdevplugin/Init.lua") do
+		local module = line:match('^require%("(API%w+)"%)')
+		if module then
+			require(module)
+		end
+	end
+	return SearchIndexAPI
+end

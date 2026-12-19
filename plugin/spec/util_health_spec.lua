@@ -11,7 +11,7 @@
 --
 -- Run from the repo root with:  busted
 
-local SearchIndexAPI = require("APISearchIndex")
+local SearchIndexAPI = requireSearchIndexAPI()
 local Util = require("Util")
 
 --- A health table as SearchIndexAPI.getDetailedHealth() returns it, with the

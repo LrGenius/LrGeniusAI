@@ -1,6 +1,6 @@
 ---
 name: new-endpoint
-description: Adds a backend HTTP route to LrGeniusAI end to end — the axum handler and router, the access-token decision, the heading in Dev-Backend-API.md, the ENDPOINTS entry and wrapper in APISearchIndex.lua, warnings that reach a Lightroom dialog, a contract test and a live check with curl. Use whenever a new /v1 route (or a changed method or path) is being added to server-rs, or the plugin needs to call something the backend does not serve yet.
+description: Adds a backend HTTP route to LrGeniusAI end to end — the axum handler and router, the access-token decision, the heading in Dev-Backend-API.md, the ENDPOINTS entry in APISearchIndex.lua and the wrapper in the API*.lua file of its area, warnings that reach a Lightroom dialog, a contract test and a live check with curl. Use whenever a new /v1 route (or a changed method or path) is being added to server-rs, or the plugin needs to call something the backend does not serve yet.
 ---
 
 # Add a backend route
@@ -79,10 +79,12 @@ describe the domain, and update them in the same change.
 - Add the path to `ENDPOINTS` in
   `plugin/LrGeniusAI.lrdevplugin/APISearchIndex.lua` (`NAME = "/v1/…",`).
   `check-docs.py` fails when an entry there has no backend route.
-- Write a wrapper next to the domain's others: build the URL with
-  `SearchIndexAPI.url("NAME")` and call `_request(method, url, body, timeout)`
-  (or `_requestMultipart`). Never `LrHttp` directly — the wrappers add the
-  access token; a call that has to bypass them passes `withAuthHeader(...)`,
+- Write a wrapper in the `API*.lua` file of its area, next to the others
+  (AGENTS.md lists the files; a new file also needs its `require` in
+  `Init.lua`): build the URL with `SearchIndexAPI.url("NAME")` and call
+  `SearchIndexAPI._request(method, url, body, timeout)` (or
+  `_requestMultipart`). Never `LrHttp` directly — these add the access token;
+  a call that has to bypass them passes `SearchIndexAPI._withAuthHeader(...)`,
   and nothing logs a URL or header that carries the token.
 - Return `(ok, response)` so the caller sees `response.warnings` even when
   `ok` is true. Then follow every caller in the `Task*.lua` files: each one
