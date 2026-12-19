@@ -599,11 +599,15 @@ match in the title, caption or keywords, which has no distance — counts as ful
 matches without a current score go **last**, in their earlier order: they are not on the scale, and
 a warning says how many.
 
-`min_aesthetic`, `genres` and the face questions are applied **after** the relevance cut, so they never move the cut
-(it is computed over the whole candidate list) and can leave fewer than `max_results`. What they
-drop for want of data, rather than for its value, is counted in `warnings`, since that is a problem
-the user can fix by indexing; a photo that was judged and found short of the minimum is simply not a
-match. Without a term, photos in scope with no score are counted the same way.
+`min_aesthetic`, `genres` and the face questions narrow the candidates **before** the list is cut to
+`max_results` and before the relevance cut, like `catalog_id` and `photo_ids` do: a search for one
+genre finds its closest photos however many of another genre are closer. The relevance cut is
+therefore computed over the photos that pass. (Until December 2026 they thinned out the finished
+list instead, so a filtered search could come back nearly empty although more photos matched.)
+Photos they leave out for want of data, rather than for its value, are counted in `warnings`, since
+that is a problem the user can fix by indexing. For the semantic half only those close enough to
+have been among the results count. A photo that was judged and found short of the minimum is simply
+not a match. Without a term, photos in scope with no score are counted the same way.
 
 `warnings` (a list) and `warning` (the same joined, for clients that predate it) appear whenever
 there is something to say; before this the route only ever returned `warning` for a missing model.

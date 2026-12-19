@@ -4288,7 +4288,7 @@ end
 -- Gets photos that need processing for "New or unprocessed photos" scope.
 -- When taskOptions is provided, uses backend to check which photos lack the selected tasks' data.
 -- When taskOptions is nil, falls back to legacy behavior: photos not in index (with embeddings).
--- @param taskOptions table|nil { enableEmbeddings, enableMetadata, enableFaces, regenerateMetadata }
+-- @param taskOptions table|nil { enableEmbeddings, enableMetadata, enableFaces, enableSpecies, regenerateMetadata }
 -- @param lookupProgressScope LrProgressScope|nil Optional progress for "looking up which photos need processing".
 -- @return boolean success, table photosToProcess
 --
@@ -4353,6 +4353,12 @@ function SearchIndexAPI.getMissingPhotosFromIndex(taskOptions, lookupProgressSco
 		end
 		if taskOptions.enableFaces then
 			table.insert(tasks, "faces")
+		end
+		-- Every task of the run has to be named: the backend reads an empty
+		-- list as "embeddings", so a species-only run found nothing to do in
+		-- a catalog whose embeddings were complete.
+		if taskOptions.enableSpecies then
+			table.insert(tasks, "species")
 		end
 
 		local body = {

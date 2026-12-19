@@ -26,7 +26,8 @@ The dialog has three tabs.
 - **Selected photos only**
 - **Current view** — the folder or collection currently open
 - **All photos in catalog**
-- **New or unprocessed photos** — only photos the backend has no data for
+- **New or unprocessed photos** — only photos that lack data for at least one of
+  the tasks you ticked (embeddings, metadata, faces, species)
 
 ### AI Model
 
