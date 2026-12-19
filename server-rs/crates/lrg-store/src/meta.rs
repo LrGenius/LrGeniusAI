@@ -32,6 +32,8 @@ pub const ORPHANED_AT_FIELD: &str = "orphaned_at";
 /// with the `metadata` task generated, as a list; empty when it left the
 /// photo's text alone.
 pub const GENERATED_FIELDS_FIELD: &str = "generated_fields";
+/// The run that wrote [`GENERATED_FIELDS_FIELD`] (the caller's `run_id`).
+pub const GENERATED_RUN_FIELD: &str = "generated_run";
 
 /// Parse catalog_ids from metadata (JSON list string or plain list).
 pub fn parse_catalog_ids(metadata: &Map<String, Value>) -> BTreeSet<String> {
@@ -99,7 +101,7 @@ pub fn has_embedding(metadata: &Map<String, Value>) -> bool {
 /// `species_checked` is in here on purpose: clearing AI metadata has to mean
 /// "recompute", and leaving the done-marker behind would make
 /// `/v1/index/unprocessed` report the photo as finished forever.
-pub const AI_METADATA_KEYS: [&str; 23] = [
+pub const AI_METADATA_KEYS: [&str; 24] = [
     "title",
     "caption",
     "keywords",
@@ -109,6 +111,7 @@ pub const AI_METADATA_KEYS: [&str; 23] = [
     "tokens_used",
     "flattened_keywords",
     GENERATED_FIELDS_FIELD,
+    GENERATED_RUN_FIELD,
     "edit_recipe",
     "edit_summary",
     "edit_warnings",

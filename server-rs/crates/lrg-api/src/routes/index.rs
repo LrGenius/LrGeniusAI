@@ -945,7 +945,7 @@ fn keys_of_fields(fields: &Value) -> Result<Vec<&'static str>, String> {
     let names = fields
         .as_array()
         .ok_or_else(|| format!("fields must be a list of: {ALLOWED}"))?;
-    let mut keys = vec![meta::GENERATED_FIELDS_FIELD];
+    let mut keys = Vec::new();
     for name in names {
         match name.as_str() {
             Some("title") => keys.push("title"),
@@ -997,8 +997,15 @@ async fn remove_metadata(
 
     let clear_table = |record: StoreRecord| {
         let mut metadata = record.metadata;
+        let generated = TextFields::generated_in(&metadata);
         for key in &keys {
             metadata.remove(*key);
+        }
+        // Narrowed, not dropped: another photo on the same row (a virtual
+        // copy) may still be waiting for its review.
+        if metadata.contains_key(meta::GENERATED_FIELDS_FIELD) {
+            let left = generated.without(TextFields::from_names(&keys));
+            metadata.insert(meta::GENERATED_FIELDS_FIELD.into(), json!(left.names()));
         }
         meta::ensure_photo_metadata(&record.id, &mut metadata);
         StoreRecord {

@@ -53,7 +53,7 @@ end
 --   text (see SearchIndexAPI.getMissingPhotosFromIndex). Or boolean for legacy (requireEmbeddings).
 --   Nil/omitted = legacy true (photos not in index with embeddings).
 -- @param lookupProgressScope LrProgressScope|nil For scope 'missing': optional progress for lookup (may be the task's main scope).
--- @return table|nil photos, string|nil status, table|nil for scope 'missing' with textFields: { gaps, photos }
+-- @return table|nil photos, string|nil status, table|nil for scope 'missing' with textFields: { gaps, photos, noText }
 --
 function PhotoSelector.getPhotosInScope(scope, taskOptions, lookupProgressScope)
 	local catalog = LrApplication.activeCatalog()

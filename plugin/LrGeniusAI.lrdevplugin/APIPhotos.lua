@@ -137,8 +137,8 @@ end
 --        textFields, importFirst }. With textFields, photos that have some text but not all of these fields are
 --        looked up as well (see TextGaps.find).
 -- @param lookupProgressScope LrProgressScope|nil Optional progress for "looking up which photos need processing".
--- @return boolean success, table photosToProcess, table|nil { gaps, photos }: the photos that have only some text
---         (TextGaps.find), and photosToProcess together with them. They are not in photosToProcess unless another
+-- @return boolean success, table photosToProcess, table|nil { gaps, photos, noText }: the photos that have only some
+--         text, photosToProcess together with them, and the IDs without any text (TextGaps.find). The first are not in photosToProcess unless another
 --         task needs them, because filling them is for the user to decide.
 --
 function SearchIndexAPI.getMissingPhotosFromIndex(taskOptions, lookupProgressScope)
@@ -256,7 +256,7 @@ function SearchIndexAPI.getMissingPhotosFromIndex(taskOptions, lookupProgressSco
 			if lookupProgressScope then
 				lookupProgressScope:setCaption("Looking for photos with only some text...")
 			end
-			local gaps, gapErr = TextGaps.find(allPhotos, photoIds, taskOptions.textFields, {
+			local gaps, gapErr, noText = TextGaps.find(allPhotos, photoIds, taskOptions.textFields, {
 				importFirst = taskOptions.importFirst,
 				isCanceled = function()
 					return lookupProgressScope ~= nil and lookupProgressScope:isCanceled()
@@ -268,7 +268,11 @@ function SearchIndexAPI.getMissingPhotosFromIndex(taskOptions, lookupProgressSco
 				end
 				return false, {}
 			end
-			partial = { gaps = gaps, photos = TextGaps.merge(allPhotos, photosToProcess, gaps) }
+			partial = {
+				gaps = gaps,
+				photos = TextGaps.merge(allPhotos, photosToProcess, gaps),
+				noText = noText,
+			}
 		end
 		return true, photosToProcess, partial
 	end

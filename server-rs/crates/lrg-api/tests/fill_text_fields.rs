@@ -290,6 +290,29 @@ async fn without_the_option_a_photo_with_some_text_is_left_alone() {
     assert_eq!(photo["generated_fields"], json!([]));
 }
 
+/// A virtual copy shares its master's row and goes through the run after it.
+/// The plugin must still learn that this run generated the title, or it would
+/// take it for text the photo had all along.
+#[tokio::test]
+async fn a_second_pass_of_the_same_run_keeps_what_it_generated() {
+    let fx = Fixture::new(&[("p1", imported_keywords())]).await;
+    let run = |id: &str| json!({"fill_missing_fields": true, "run_id": id});
+    let photos = json!([{"photo_id": "p1"}]);
+    let all = json!(["title", "caption", "alt_text"]);
+
+    fx.index(photos.clone(), run("run-1")).await;
+    assert_eq!(fx.photo("p1").await["generated_fields"], all);
+    fx.index(photos.clone(), run("run-1")).await;
+    assert_eq!(fx.photo("p1").await["generated_fields"], all);
+    assert_eq!(fx.asked().len(), 1);
+
+    // The next run starts over, and so does one that does not say who it is.
+    fx.index(photos.clone(), run("run-2")).await;
+    assert_eq!(fx.photo("p1").await["generated_fields"], json!([]));
+    fx.index(photos.clone(), json!({})).await;
+    assert_eq!(fx.photo("p1").await["generated_fields"], json!([]));
+}
+
 #[tokio::test]
 async fn a_complete_photo_costs_no_request_when_filling() {
     let fx = Fixture::new(&[("p1", json!({"title": "Old", "caption": "Old"}))]).await;
@@ -392,7 +415,7 @@ async fn removing_named_fields_keeps_the_other_text() {
     let fx = Fixture::new(&[(
         "p1",
         json!({
-            "title": "Generated", "keywords": "[\"old keyword\"]", "generated_fields": ["title"],
+            "title": "Generated", "keywords": "[\"old keyword\"]", "generated_fields": ["title", "keywords"],
             "species_checked": true, "species_common_name": "Robin",
         }),
     )])
@@ -407,7 +430,7 @@ async fn removing_named_fields_keeps_the_other_text() {
     let photo = fx.photo("p1").await;
     assert_eq!(photo["metadata"], json!({"keywords": ["old keyword"]}));
     assert_eq!(photo["species"], Value::Null);
-    assert_eq!(photo["generated_fields"], Value::Null);
+    assert_eq!(photo["generated_fields"], json!(["keywords"]));
 
     // A misspelt field is refused rather than silently removing nothing.
     for fields in [json!(["titel"]), json!("title")] {
@@ -423,5 +446,7 @@ async fn removing_named_fields_keeps_the_other_text() {
     // Without `fields` everything generated goes, as before.
     fx.post("/v1/photos/metadata/remove", json!({"photo_id": "p1"}))
         .await;
-    assert_eq!(fx.photo("p1").await["metadata"], json!({}));
+    let photo = fx.photo("p1").await;
+    assert_eq!(photo["metadata"], json!({}));
+    assert_eq!(photo["generated_fields"], Value::Null);
 }

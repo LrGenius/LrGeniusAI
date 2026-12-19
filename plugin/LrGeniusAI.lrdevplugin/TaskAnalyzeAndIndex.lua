@@ -989,6 +989,9 @@ LrTasks.startAsyncTask(function()
 			bilingual_keywords = props.bilingualKeywords,
 			keyword_secondary_language = props.keywordSecondaryLanguage,
 			generate_aliases = props.keywordAliases,
+			-- Tells the backend which requests belong together: a virtual copy
+			-- shares its master's index entry, so one run can meet it twice.
+			run_id = string.format("%.3f", LrDate.currentTime()),
 		}
 		-- The key and server address the chosen provider needs, if any.
 		options.api_key = connection.api_key
@@ -1056,10 +1059,10 @@ LrTasks.startAsyncTask(function()
 			local function isCanceled()
 				return progressScope:isCanceled()
 			end
-			local gaps
+			local gaps, noText
 			local photoIds, gapErr = SearchIndexAPI.getPhotoIdsForPhotos(photosToProcess, { isCanceled = isCanceled })
 			if photoIds then
-				gaps, gapErr = TextGaps.find(photosToProcess, photoIds, gapFields, {
+				gaps, gapErr, noText = TextGaps.find(photosToProcess, photoIds, gapFields, {
 					importFirst = props.enableImportBeforeIndex,
 					isCanceled = isCanceled,
 				})
@@ -1068,7 +1071,7 @@ LrTasks.startAsyncTask(function()
 				progressScope:done()
 				return
 			elseif gaps then
-				partialText = { gaps = gaps, photos = photosToProcess }
+				partialText = { gaps = gaps, photos = photosToProcess, noText = noText }
 			else
 				-- The run itself does not depend on this.
 				table.insert(
@@ -1202,7 +1205,8 @@ LrTasks.startAsyncTask(function()
 		-- data leaves alone what Lightroom already has (TextGaps.writable); the
 		-- second value says whether that leaves anything to write.
 		local function applyOptions(photo, response)
-			local writable, any = TextGaps.writable(photo, response, textFields, props.regenerateMetadata)
+			local hadText = partialText ~= nil and not partialText.noText[response.photo_id]
+			local writable, any = TextGaps.writable(photo, response, textFields, props.regenerateMetadata, hadText)
 			return {
 				applyKeywords = writable.keywords,
 				applyTitle = writable.title,

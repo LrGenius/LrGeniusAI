@@ -70,6 +70,9 @@ pub(crate) struct ParsedOptions {
     /// caller asks, because it means a model request for photos an ordinary
     /// run skips (see [`crate::text_fields::to_generate`]).
     fill_missing_fields: bool,
+    /// Names the caller's run, so that two requests of one run for the same
+    /// row are told from two runs.
+    run_id: Option<String>,
     /// Text fields this photo has in Lightroom, from the single-photo
     /// multipart path; by-path requests carry them per photo in
     /// [`PhotoOverrides::filled_fields`].
@@ -452,6 +455,10 @@ pub(crate) fn parse_options(fields: &HashMap<String, String>) -> ParsedOptions {
         regenerate_metadata,
         fill_missing_fields: bool_field(fields, "fill_missing_fields", false),
         filled_fields: parse_terms("filled_fields"),
+        run_id: fields
+            .get("run_id")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
         replace_ss: bool_field(fields, "replace_ss", false),
         catalog_id,
         provider: fields.get("provider").cloned(),
@@ -1467,6 +1474,7 @@ const METADATA_TASK_FIELDS: &[&str] = &[
     "provider",
     "model",
     meta::GENERATED_FIELDS_FIELD,
+    meta::GENERATED_RUN_FIELD,
 ];
 
 /// Metadata keys written by the `species` task. The set `apply_species_metadata`
@@ -2214,10 +2222,23 @@ async fn finish_one(
         );
     }
     if options.compute_metadata {
+        // A virtual copy shares its master's row, so one run can come by twice.
+        // The second time finds the text complete and generates nothing; the
+        // list must still say what the run as a whole did.
+        let run = options.run_id.as_deref();
+        let stored_run = main_metadata
+            .get(meta::GENERATED_RUN_FIELD)
+            .and_then(Value::as_str);
+        let in_this_run = if run.is_some() && run == stored_run {
+            generated.and(TextFields::generated_in(&main_metadata))
+        } else {
+            generated
+        };
         main_metadata.insert(
             meta::GENERATED_FIELDS_FIELD.into(),
-            json!(generated.names()),
+            json!(in_this_run.names()),
         );
+        main_metadata.insert(meta::GENERATED_RUN_FIELD.into(), json!(run));
     }
     main_metadata.insert(
         "run_date".into(),

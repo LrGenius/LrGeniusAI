@@ -101,11 +101,12 @@ end
 --        into the index before the run), isCanceled = function }
 -- @return table|nil array of { photo, fields } in the order of `photos`
 -- @return string|nil error ("canceled" when canceled)
+-- @return table|nil photo ID -> true for the photos the index has no text for
 --
 function TextGaps.find(photos, photoIds, fields, options)
 	options = options or {}
 	if #photos == 0 or #fields == 0 then
-		return {}
+		return {}, nil, {}
 	end
 	local check, err = SearchIndexAPI.checkTextGaps(photoIds, fields)
 	if not check then
@@ -149,7 +150,7 @@ function TextGaps.find(photos, photoIds, fields, options)
 			end
 		end
 	end
-	return found
+	return found, nil, check.noText
 end
 
 --- `photos` plus the photos of `gaps`, in the order of `allPhotos`.
@@ -214,14 +215,20 @@ end
 -- it, or when Lightroom has nothing there (an earlier run's result that was
 -- never saved). Anything else could undo an edit the user made in Lightroom.
 --
+-- On a photo the index had text for before the run, not even a generated title,
+-- caption or alt text replaces one in Lightroom. The run does not generate
+-- those for the photo itself, but a virtual copy shares its master's index
+-- entry and may have a title of its own.
+--
 -- @param photo LrPhoto
 -- @param response table The photo data (SearchIndexAPI.getPhotoData)
 -- @param requested table The fields the run generates
 -- @param regenerate boolean The run overwrites existing data
+-- @param hadText boolean The index had text for the photo before the run
 -- @return table field name -> boolean
 -- @return boolean false when there is nothing to write
 --
-function TextGaps.writable(photo, response, requested, regenerate)
+function TextGaps.writable(photo, response, requested, regenerate, hadText)
 	local flags = { title = false, caption = false, alt_text = false, keywords = false }
 	for _, field in ipairs(requested) do
 		flags[field] = true
@@ -236,9 +243,11 @@ function TextGaps.writable(photo, response, requested, regenerate)
 	end
 	local any = false
 	for field, isRequested in pairs(flags) do
+		-- Keywords are added to what is there, so they never replace any.
+		local mayReplace = generated[field] and (field == "keywords" or not hadText)
 		flags[field] = isRequested
 			and isText((response.metadata or {})[field])
-			and (generated[field] or not isText(photo:getFormattedMetadata(LIGHTROOM_KEYS[field])))
+			and (mayReplace or not isText(photo:getFormattedMetadata(LIGHTROOM_KEYS[field])))
 		any = any or flags[field]
 	end
 	return flags, any

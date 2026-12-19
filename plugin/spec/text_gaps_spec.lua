@@ -44,6 +44,7 @@ describe("TextGaps", function()
 			inScope = PhotoSelector.getPhotosInScope,
 			dialogs = _G.LrDialogs,
 			json = _G.JSON,
+			pathUtils = _G.LrPathUtils,
 			prefs = _G.prefs,
 		}
 		answer, requests, reads = {}, {}, 0
@@ -85,6 +86,7 @@ describe("TextGaps", function()
 		PhotoSelector.getPhotosInScope = saved.inScope
 		_G.LrDialogs = saved.dialogs
 		_G.JSON = saved.json
+		_G.LrPathUtils = saved.pathUtils
 		_G.prefs = saved.prefs
 	end)
 
@@ -103,7 +105,8 @@ describe("TextGaps", function()
 			-- anyway, the photo would come back on every run.
 			local b = newPhoto("b", { title = "Typed by hand" })
 			local c = newPhoto("c")
-			local gaps = assert(TextGaps.find({ a, b, c }, { "a", "b", "c" }, { "title", "caption" }))
+			local gaps, _, noText = TextGaps.find({ a, b, c }, { "a", "b", "c" }, { "title", "caption" })
+			assert.same({ c = true }, noText)
 			assert.same({ { photo = a, fields = { "title" } } }, gaps)
 			assert.same({ "title", "caption" }, requests[1].text_fields)
 			assert.same({ "metadata" }, requests[1].tasks)
@@ -205,6 +208,7 @@ describe("TextGaps", function()
 		assert.same({ "three" }, names(process))
 		assert.are.equal(1, #partial.gaps)
 		assert.same({ "one", "three" }, names(partial.photos))
+		assert.same({ three = true }, partial.noText)
 
 		-- A regenerating run, or one without metadata, names no fields.
 		requests = {}
@@ -221,18 +225,48 @@ describe("TextGaps", function()
 			end
 			SearchIndexAPI.analyzeAndIndexPhotosByReference(
 				{ entry("a", { "title" }), entry("b", {}) },
-				{ tasks = { "metadata" }, regenerate_metadata = false, fill_missing_fields = true }
+				{ tasks = { "metadata" }, regenerate_metadata = false, fill_missing_fields = true, run_id = "r1" }
 			)
 			assert.are.equal("true", requests[1].fill_missing_fields)
+			assert.are.equal("r1", requests[1].run_id)
 			assert.same({ "title" }, requests[1].images[1].filled_fields)
 			assert.same({}, requests[1].images[2].filled_fields)
 
 			SearchIndexAPI.analyzeAndIndexPhotoByReference("a", "/p/a.jpg", {
 				fill_missing_fields = true,
 				filled_fields = { "caption" },
+				run_id = "r1",
 			})
+			assert.are.equal("r1", requests[2].run_id)
 			assert.are.equal("true", requests[2].fill_missing_fields)
 			assert.are.equal('["caption"]', requests[2].filled_fields)
+		end)
+
+		it("carries it with an uploaded photo too", function()
+			_G.LrPathUtils = {
+				leafName = function(path)
+					return (path:match("[^/]+$"))
+				end,
+				extension = function(name)
+					return (name:match("%.([^.]+)$"))
+				end,
+			}
+			local sent = {}
+			SearchIndexAPI._requestMultipart = function(_, chunks)
+				for _, chunk in ipairs(chunks) do
+					sent[chunk.name] = chunk.value
+				end
+				return { status = "processed", success_count = 1 }
+			end
+			SearchIndexAPI.analyzeAndIndexPhoto("a", "/tmp/a.jpg", {
+				regenerate_metadata = false,
+				fill_missing_fields = true,
+				filled_fields = { "title", "alt_text" },
+				run_id = "r1",
+			})
+			assert.are.equal("true", sent.fill_missing_fields)
+			assert.are.equal('["title","alt_text"]', sent.filled_fields)
+			assert.are.equal("r1", sent.run_id)
 		end)
 
 		it("does not fill unless the run says so", function()
@@ -262,6 +296,15 @@ describe("TextGaps", function()
 				TextGaps.writable(photo, { metadata = stored, generated_fields = { "caption" } }, all, false)
 			assert.same({ title = false, caption = true, alt_text = true, keywords = false }, flags)
 			assert.is_true(any)
+		end)
+
+		it("keeps a virtual copy's own title when the master's was generated", function()
+			local copy = newPhoto("copy", { title = "Black and white", keywordTags = "Holiday" })
+			local response = { metadata = stored, generated_fields = { "title", "keywords" } }
+			local flags = TextGaps.writable(copy, response, { "title", "keywords" }, false, true)
+			assert.same({ title = false, caption = false, alt_text = false, keywords = true }, flags)
+			-- With no text in the index before, "Write" decides, as it always did.
+			assert.is_true((TextGaps.writable(copy, response, { "title" }, false, false)).title)
 		end)
 
 		it("says when there is nothing to write", function()

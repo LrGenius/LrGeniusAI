@@ -168,6 +168,7 @@ Indexes a batch of photos sent as multipart file uploads. Generates embeddings a
 | `regenerate` | bool | Re-process even if data already exists |
 | `fill_missing_fields` | bool | With `regenerate_metadata=false`: also generate the requested text fields (title, caption, alt text, keywords) that are empty on a photo that has some text already. Default false: such a photo is skipped. See *Filling missing text* below |
 | `filled_fields` | string[] | The text fields (`title`, `caption`, `alt_text`) the photo has in Lightroom. A run that fills gaps does not generate them, even when the index does not know the text |
+| `run_id` | string | Names the caller's run. Photos that share an index row (a virtual copy and its master) come by twice in one run; the same `run_id` keeps `generated_fields` complete |
 | `replace_ss` | bool | Rewrite `ß` as `ss` in the generated title, caption, alt text and keywords. Applied after the model answers, and only to those fields — never to the filename |
 | `exposure_bias` | float | Exposure compensation in EV. Stored, and the decisive signal for culling's bracket detection. Omit when the camera did not record it; never default it to 0 |
 | `is_raw` | bool | Whether the original is raw. Stored on the photo so later work (style training above all) can keep raw and rendered originals apart. Omit when unknown |
@@ -202,7 +203,8 @@ array instead, since they are properties of the individual photo.
 
 Text that was not requested from the model is never replaced, even when the model returns it, and
 `replace_ss` leaves it alone too. The run stores the fields it generated as `generated_fields` (an
-empty list when it left the photo's text alone), which `POST /v1/photos/lookup` returns.
+empty list when it left the photo's text alone), which `POST /v1/photos/lookup` returns. A second
+request for the same row with the same `run_id` adds to the list instead of replacing it.
 
 **Where the location comes from, in order.** The catalog fields above win,
 because they are the most current — a city corrected in Lightroom is never
@@ -535,7 +537,7 @@ Removes only the AI-generated metadata fields for a given `photo_id`, leaving em
 
 `fields` (optional) narrows it to some of `title`, `caption`, `alt_text`, `keywords` and `species`; an
 unknown name or anything but a list is a 400. The plug-in sends it when the user discards a photo in the
-review, so text the photo had before the run stays.
+review, so text the photo had before the run stays. `generated_fields` loses the removed names.
 
 ### `POST /v1/photos/catalogs/cleanup`
 The index cleanup: takes photos deleted from a catalog out of its index. The

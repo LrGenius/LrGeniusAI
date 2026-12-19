@@ -4,6 +4,7 @@
 //! routes decide what to generate for one. Both ask here: if they disagreed, a
 //! photo would be offered on every run and never be finished.
 
+use lrg_store::meta;
 use serde_json::{Map, Value};
 
 /// A set of the fields the `metadata` task writes.
@@ -64,6 +65,24 @@ impl TextFields {
 
     pub fn is_empty(self) -> bool {
         self == Self::default()
+    }
+
+    /// The fields a stored list names ([`meta::GENERATED_FIELDS_FIELD`]).
+    pub fn generated_in(metadata: &Map<String, Value>) -> Self {
+        let names = metadata
+            .get(meta::GENERATED_FIELDS_FIELD)
+            .and_then(Value::as_array);
+        Self::from_names(names.into_iter().flatten().filter_map(Value::as_str))
+    }
+
+    /// These fields and those in `other`.
+    pub fn and(self, other: Self) -> Self {
+        Self {
+            title: self.title || other.title,
+            caption: self.caption || other.caption,
+            alt_text: self.alt_text || other.alt_text,
+            keywords: self.keywords || other.keywords,
+        }
     }
 
     /// These fields except those in `other`.
