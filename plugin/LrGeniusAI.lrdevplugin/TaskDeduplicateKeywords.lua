@@ -19,6 +19,10 @@ local function collectLeafGroups(roots, onProgress, isCanceled)
 	local groups = {}
 	local examined = 0
 	local canceled = false
+	-- Keywords the SDK would not read (getChildren or getName threw). Skipped
+	-- as before, but counted: a scan that ends "your catalog is already clean"
+	-- has to say when part of it was never looked at.
+	local unreadable = 0
 
 	local function tick()
 		examined = examined + 1
@@ -40,7 +44,11 @@ local function collectLeafGroups(roots, onProgress, isCanceled)
 		local okC, children = LrTasks.pcall(function()
 			return parent:getChildren() or {}
 		end)
-		if not okC or type(children) ~= "table" or #children == 0 then
+		if not okC then
+			unreadable = unreadable + 1
+			return
+		end
+		if type(children) ~= "table" or #children == 0 then
 			return
 		end
 		local directLeaves = {}
@@ -58,6 +66,8 @@ local function collectLeafGroups(roots, onProgress, isCanceled)
 				end)
 				if okN and type(name) == "string" and name ~= "" then
 					table.insert(directLeaves, { name = Util.trim(name), kw = child })
+				elseif not okN then
+					unreadable = unreadable + 1
 				end
 			else
 				local okN, name = LrTasks.pcall(function()
@@ -80,7 +90,7 @@ local function collectLeafGroups(roots, onProgress, isCanceled)
 		end)
 		walk(root, (okN and name) and name or "?")
 	end
-	return groups, examined, canceled
+	return groups, examined, canceled, unreadable
 end
 
 -- Turn a backend progress report from /v1/keywords/clusters/jobs into a phrase
@@ -154,7 +164,7 @@ local function executeMerge(catalog, pair, onProgress)
 			if onProgress then
 				onProgress(firstIndex - 1, total)
 			end
-			catalog:withWriteAccessDo(
+			local chunkWrite = catalog:withWriteAccessDo(
 				"Deduplicate keyword: " .. pair.duplicateName .. " → " .. pair.canonicalName,
 				function()
 					for i = firstIndex, lastIndex do
@@ -191,12 +201,26 @@ local function executeMerge(catalog, pair, onProgress)
 				end,
 				Defaults.catalogWriteAccessOptions
 			)
+			if chunkWrite == "aborted" then
+				-- Returned, not thrown: the catalog stayed busy, and not one
+				-- photo of this chunk was re-tagged.
+				log:error("DeduplicateKeywords: write access timed out for '" .. pair.duplicateName .. "'")
+				failedPhotos = failedPhotos + (lastIndex - firstIndex + 1)
+			end
 			-- Yield outside the write-access block: the gate must not be held
 			-- across a yield, but between chunks the UI is free to repaint.
 			LrTasks.yield()
 			firstIndex = lastIndex + 1
 		end
 	end)
+	if ok and total > 0 and failedPhotos >= total then
+		-- Not one photo moved: a failed merge, not a partial one. Reported as
+		-- such, and kept out of the merges the search index is told about.
+		log:error("DeduplicateKeywords: no photo could be re-tagged for '" .. pair.duplicateName .. "'")
+		return nil,
+			pair.duplicateName
+				.. " (no photo could be re-tagged: the catalog was busy or refused the change; run the merge again)"
+	end
 	if ok then
 		log:info(
 			"DeduplicateKeywords: Merged '"
@@ -486,18 +510,22 @@ LrTasks.startAsyncTask(function()
 		-- Group leaf keywords by their direct parent so clustering stays within
 		-- each category — prevents cross-category false positives like place names
 		-- merging into unrelated descriptors.
-		local leafGroups, keywordsExamined, walkCanceled = collectLeafGroups(selectedRoots, function(examined, found)
-			scanScope:setCaption(
-				LOC(
-					"$$$/LrGeniusAI/DeduplicateKeywords/ScanningCaptionN=Reading keywords: ^1 examined, ^2 group(s) found",
-					examined,
-					found
+		local leafGroups, keywordsExamined, walkCanceled, keywordsUnreadable = collectLeafGroups(
+			selectedRoots,
+			function(examined, found)
+				scanScope:setCaption(
+					LOC(
+						"$$$/LrGeniusAI/DeduplicateKeywords/ScanningCaptionN=Reading keywords: ^1 examined, ^2 group(s) found",
+						examined,
+						found
+					)
 				)
-			)
-			LrTasks.yield()
-		end, function()
-			return scanScope:isCanceled()
-		end)
+				LrTasks.yield()
+			end,
+			function()
+				return scanScope:isCanceled()
+			end
+		)
 		log:info(
 			"DeduplicateKeywords: examined "
 				.. keywordsExamined
@@ -537,7 +565,18 @@ LrTasks.startAsyncTask(function()
 		end
 
 		local semanticPairs = {}
-		local semanticWarning = nil
+		-- Every branch's warning, not the last one: a list, because one slot
+		-- let a later branch's message erase an earlier branch's failure.
+		local semanticWarnings = {}
+		if keywordsUnreadable and keywordsUnreadable > 0 then
+			table.insert(
+				semanticWarnings,
+				string.format(
+					"%d keyword(s) could not be read from the catalog, so they and the keywords under them were not checked.",
+					keywordsUnreadable
+				)
+			)
+		end
 		local scanAborted = false
 
 		for gi, group in ipairs(leafGroups) do
@@ -587,7 +626,7 @@ LrTasks.startAsyncTask(function()
 			)
 			if clusterResp and clusterResp.results then
 				if clusterResp.warning and clusterResp.warning ~= "" then
-					semanticWarning = clusterResp.warning
+					table.insert(semanticWarnings, clusterResp.warning)
 				end
 				for _, cluster in ipairs(clusterResp.results) do
 					-- LLM returns canonical name first; CLIP-only falls back to alphabetical
@@ -623,19 +662,25 @@ LrTasks.startAsyncTask(function()
 					-- Whatever wedged the backend on this branch will wedge it on
 					-- the next one too. Stop and say so, rather than making the
 					-- user sit through one long timeout per remaining branch.
-					semanticWarning = LOC(
-						'$$$/LrGeniusAI/DeduplicateKeywords/SemanticTimedOut=The AI backend stopped responding while analyzing "^1", so the scan was stopped after ^2 of ^3 branch(es). A local AI model can need a very long time for a large keyword branch — try scanning fewer branches at once, or pick a faster model.',
-						group.parentName,
-						gi,
-						#leafGroups
+					table.insert(
+						semanticWarnings,
+						LOC(
+							'$$$/LrGeniusAI/DeduplicateKeywords/SemanticTimedOut=The AI backend stopped responding while analyzing "^1", so the scan was stopped after ^2 of ^3 branch(es). A local AI model can need a very long time for a large keyword branch — try scanning fewer branches at once, or pick a faster model.',
+							group.parentName,
+							gi,
+							#leafGroups
+						)
 					)
 					scanAborted = true
 					break
 				else
-					semanticWarning = LOC(
-						'$$$/LrGeniusAI/DeduplicateKeywords/SemanticFailed=AI clustering failed for "^1": ^2',
-						group.parentName,
-						errText
+					table.insert(
+						semanticWarnings,
+						LOC(
+							'$$$/LrGeniusAI/DeduplicateKeywords/SemanticFailed=AI clustering failed for "^1": ^2',
+							group.parentName,
+							errText
+						)
 					)
 				end
 			end
@@ -650,6 +695,10 @@ LrTasks.startAsyncTask(function()
 				.. " suggestion(s)"
 				.. (scanAborted and " (scan stopped early)" or "")
 		)
+
+		-- Deduplicated and capped: one cause repeated across many branches is
+		-- said once, and a long list ends in a count instead of being cut.
+		local semanticWarning = SearchIndexAPI.condenseMessages(semanticWarnings)
 
 		-- A partial scan (canceled, stalled or timed out) still produces usable
 		-- results, but the user has to be told they are incomplete before they
