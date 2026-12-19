@@ -279,7 +279,17 @@ LrTasks.startAsyncTask(function()
 							validatedData = nil
 							-- Clear only metadata so the photo stays in the index and can be regenerated later
 							SearchIndexAPI.removePhotoMetadata(photoId)
-							Util.addPhotoToRejectedDescriptionsCollection(photo, Defaults.catalogWriteAccessOptions)
+							local rejected, rejectErr =
+								Util.addPhotoToRejectedDescriptionsCollection(photo, Defaults.catalogWriteAccessOptions)
+							if not rejected then
+								table.insert(
+									backendWarnings,
+									fileName
+										.. ': not added to "Rejected AI Descriptions": '
+										.. tostring(rejectErr)
+										.. ". Add it to the collection by hand if you want to find it there."
+								)
+							end
 						else
 							-- Validation canceled
 							canceled = true
@@ -314,7 +324,10 @@ LrTasks.startAsyncTask(function()
 						end
 						-- Score and genre are model output, not text the user can
 						-- reword, so they are written whenever the photo has them.
-						MetadataManager.applyAesthetic(photo, retrievedData.aesthetic)
+						local _, aestheticWarning = MetadataManager.applyAesthetic(photo, retrievedData.aesthetic)
+						if aestheticWarning then
+							table.insert(backendWarnings, fileName .. ": " .. aestheticWarning)
+						end
 						successCount = successCount + 1
 						log:trace("Metadata applied successfully for photo: " .. fileName)
 

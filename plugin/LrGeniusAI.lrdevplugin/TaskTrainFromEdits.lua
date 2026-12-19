@@ -249,6 +249,16 @@ LrTasks.startAsyncTask(function()
 							"Develop settings could not be read, so this example was saved without them."
 						)
 					end
+					-- Said here because the backend cannot: with no image it
+					-- computes no embedding, and so has nothing to warn about.
+					if not exportedPath then
+						table.insert(
+							exampleWarnings,
+							"The photo could not be exported, so this example has no picture: AI Edit cannot "
+								.. "match it to similar photos. Check that the original file is available, then "
+								.. "save the example again."
+						)
+					end
 					-- `warnings`, or an older backend's joined `warning` string.
 					for _, warning in ipairs(Util.responseWarnings(resp)) do
 						table.insert(exampleWarnings, warning)

@@ -159,10 +159,19 @@ local function createCollectionFromPhotoIds(photoIds, collectionName)
 	end
 
 	local okAddPhotos, addPhotosErr = LrTasks.pcall(function()
-		catalog:withWriteAccessDo("Add Photos to Collection", function()
+		return catalog:withWriteAccessDo("Add Photos to Collection", function()
 			collection:addPhotos(photos)
 		end, Defaults.catalogWriteAccessOptions)
 	end)
+	-- "aborted" (the catalog stayed busy past the timeout) is returned, not
+	-- thrown: the collection exists but is empty, and the run used to say the
+	-- photos were added.
+	if okAddPhotos and addPhotosErr == "aborted" then
+		okAddPhotos = false
+		addPhotosErr = 'The catalog was busy and the write timed out, so "'
+			.. collectionName
+			.. '" is empty. Run it again.'
+	end
 	if not okAddPhotos then
 		ErrorHandler.handleError(LOC("$$$/LrGeniusAI/People/CollectionError=Collection error"), tostring(addPhotosErr))
 		return

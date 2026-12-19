@@ -1119,7 +1119,7 @@ LrTasks.startAsyncTask(function()
 
 		if props.enableImportBeforeIndex then
 			log:trace("Importing existing metadata from catalog before indexing...")
-			local _, importProcessed, importFailed =
+			local _, importProcessed, importFailed, importErrors =
 				SearchIndexAPI.importMetadataFromCatalog(photosToProcess, progressScope, false)
 			if importFailed and importFailed > 0 then
 				table.insert(
@@ -1129,6 +1129,7 @@ LrTasks.startAsyncTask(function()
 						.. " of "
 						.. tostring(importProcessed)
 						.. " selected photo(s); those photos were analyzed without the catalog keywords and captions they already have."
+						.. (importErrors and (" " .. importErrors) or "")
 				)
 			end
 		end
@@ -1272,8 +1273,13 @@ LrTasks.startAsyncTask(function()
 						photoDataErrCount = photoDataErrCount + 1
 					elseif not response then
 						photoDataMissingCount = photoDataMissingCount + 1
-					elseif MetadataManager.applyAesthetic(photo, response.aesthetic) then
-						aestheticCount = aestheticCount + 1
+					else
+						local written, aestheticWarning = MetadataManager.applyAesthetic(photo, response.aesthetic)
+						if written then
+							aestheticCount = aestheticCount + 1
+						elseif aestheticWarning then
+							collectMetadataWarnings({ aestheticWarning })
+						end
 					end
 				end
 			end
@@ -1380,7 +1386,19 @@ LrTasks.startAsyncTask(function()
 								discardedCount = discardedCount + 1
 								-- Clear only metadata so the photo stays in the index and can be regenerated later
 								SearchIndexAPI.removePhotoMetadata(photoId)
-								Util.addPhotoToRejectedDescriptionsCollection(photo, Defaults.catalogWriteAccessOptions)
+								local rejected, rejectErr = Util.addPhotoToRejectedDescriptionsCollection(
+									photo,
+									Defaults.catalogWriteAccessOptions
+								)
+								if not rejected then
+									table.insert(
+										runWarnings,
+										(photo:getFormattedMetadata("fileName") or "A discarded photo")
+											.. ' was not added to "Rejected AI Descriptions": '
+											.. tostring(rejectErr)
+											.. ". Add it to the collection by hand if you want to find it there."
+									)
+								end
 							elseif result == "cancel" then
 								-- Cancel during the review stops the save pass
 								-- from here on (#375); the remaining photos are

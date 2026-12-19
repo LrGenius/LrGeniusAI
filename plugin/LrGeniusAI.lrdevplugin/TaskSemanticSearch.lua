@@ -642,11 +642,23 @@ LrTasks.startAsyncTask(function()
 				return
 			end
 
-			catalog:withWriteAccessDo("Add Photos to Collection", function()
+			local addWrite = catalog:withWriteAccessDo("Add Photos to Collection", function()
 				collection:addPhotos(photos)
 				catalog:setActiveSources({ collection })
 				LrApplicationView.gridView()
 			end, Defaults.catalogWriteAccessOptions)
+			-- "aborted" (the catalog stayed busy past the timeout) is returned,
+			-- not thrown: the collection exists but is empty, and the search
+			-- used to end with no dialog at all.
+			if addWrite == "aborted" then
+				ErrorHandler.handleError(
+					"Could not add the results to the collection",
+					'The catalog was busy and the write timed out, so "'
+						.. collectionName
+						.. '" is empty. Run the search again.'
+				)
+				return
+			end
 
 			local collectionElapsedMs = math.floor((LrDate.currentTime() - collectionStartedAt) * 1000)
 			log:trace(

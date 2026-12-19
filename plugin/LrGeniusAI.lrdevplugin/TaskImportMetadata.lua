@@ -88,7 +88,9 @@ LrTasks.startAsyncTask(function()
 			functionContext = context,
 		})
 
-		local status, processed, failed = SearchIndexAPI.importMetadataFromCatalog(photosToProcess, progressScope)
+		local status, processed, failed, importErrors =
+			SearchIndexAPI.importMetadataFromCatalog(photosToProcess, progressScope)
+		local reasonSuffix = importErrors and ("\n\n" .. importErrors) or ""
 
 		progressScope:done()
 
@@ -104,7 +106,7 @@ LrTasks.startAsyncTask(function()
 				LOC(
 					"$$$/LrGeniusAI/ImportMetadata/AllFailedMessage=All ^1 photos failed to import.",
 					tostring(processed)
-				)
+				) .. reasonSuffix
 			)
 		elseif status == "somefailed" then
 			local successCount = processed - failed
@@ -115,7 +117,7 @@ LrTasks.startAsyncTask(function()
 					tostring(successCount),
 					tostring(processed),
 					tostring(failed)
-				)
+				) .. reasonSuffix
 			)
 		else -- success
 			LrDialogs.message(

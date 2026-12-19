@@ -247,9 +247,21 @@ local function doShowInLibrary(entries, matchMode, options)
 		return
 	end
 
-	catalog:withWriteAccessDo("Add Photos to Collection", function()
+	local addWrite = catalog:withWriteAccessDo("Add Photos to Collection", function()
 		collection:addPhotos(photos)
 	end, Defaults.catalogWriteAccessOptions)
+	-- "aborted" (the catalog stayed busy past the timeout) is returned, not
+	-- thrown: the collection exists but is empty, and the run used to say the
+	-- photos were added.
+	if addWrite == "aborted" then
+		ErrorHandler.handleError(
+			"Could not add the photos to the collection",
+			'The catalog was busy and the write timed out, so "'
+				.. collectionName
+				.. '" is empty. Click Show in Lightroom on the page again.'
+		)
+		return
+	end
 
 	catalog:setActiveSources({ collection })
 	LrApplicationView.gridView()

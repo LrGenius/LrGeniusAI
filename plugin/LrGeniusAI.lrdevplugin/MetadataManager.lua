@@ -9,6 +9,17 @@ local mergeKeywordSynonyms
 -- Session cache bucket for nil parent (cannot use nil as table key).
 local KEYWORD_CACHE_ROOT = {}
 
+-- Why a write gate came back "aborted", and what to do about it, for the
+-- warnings the callers show at the end of a run. A function, not a constant:
+-- the headless specs load this module without Defaults.
+local function catalogBusy()
+	local timeout = Defaults and Defaults.catalogWriteAccessOptions and Defaults.catalogWriteAccessOptions.timeout
+	return "the catalog stayed busy for "
+		.. tostring(timeout or "too many")
+		.. " seconds (another task was writing to it)."
+end
+local RETRIEVE_HINT = ' Run "Retrieve Metadata from Backend" on the photo to write it.'
+
 local function keywordCacheGet(sessionCache, parent, name)
 	if not sessionCache or type(name) ~= "string" or name == "" then
 		return nil
@@ -149,21 +160,29 @@ function MetadataManager.applyMetadata(photo, response, validatedData, options)
 	log:trace("validatedData: " .. Util.dumpTable(validatedData))
 
 	log:trace("Saving title, caption, altText, keywords to catalog")
-	catalog:withWriteAccessDo(
-		LOC("$$$/lrc-ai-assistant/AnalyzeImageTask/saveTitleCaption=Save AI generated title and caption"),
-		function()
-			if saveCaption and caption and caption ~= "" then
+	local writesCaption = saveCaption and caption and caption ~= ""
+	local writesTitle = saveTitle and title and title ~= ""
+	local writesAltText = saveAltText and altText and altText ~= ""
+	if writesCaption or writesTitle or writesAltText then
+		-- "aborted" (the catalog stayed busy past the timeout) is returned, not
+		-- thrown, so it has to be checked: the run used to count the photo as
+		-- written when none of its text was.
+		local textWrite = catalog:withWriteAccessDo("Save AI generated title and caption", function()
+			if writesCaption then
 				photo:setRawMetadata("caption", caption)
 			end
-			if saveTitle and title and title ~= "" then
+			if writesTitle then
 				photo:setRawMetadata("title", title)
 			end
-			if saveAltText and altText and altText ~= "" then
+			if writesAltText then
 				photo:setRawMetadata("altTextAccessibility", altText)
 			end
-		end,
-		Defaults.catalogWriteAccessOptions
-	)
+		end, Defaults.catalogWriteAccessOptions)
+		if textWrite == "aborted" then
+			log:error("Saving title/caption/alt text was aborted: the catalog was busy")
+			table.insert(warnings, "The title, caption and alt text were not saved: " .. catalogBusy() .. RETRIEVE_HINT)
+		end
+	end
 
 	-- Save keywords (sessionCache avoids LrKeyword:getChildren() when the SDK errors there)
 	log:trace("Saving keywords to catalog")
@@ -204,52 +223,59 @@ function MetadataManager.applyMetadata(photo, response, validatedData, options)
 		-- groups keywords into categories underneath it. With hierarchy off the keywords
 		-- become one flat level of children here rather than moving to catalog root.
 		local topKeyword = nil
+		-- Set when the top-level keyword's gate was aborted. The keywords are
+		-- then not written at all: without their container they would land at
+		-- the root of the keyword list.
+		local keywordsNotSaved = nil
 		if options.useTopLevelKeyword then
 			local topKeywordName = options.topLevelKeyword or "LrGeniusAI"
-			catalog:withWriteAccessDo(
-				"$$$/lrc-ai-assistant/AnalyzeImageTask/saveTopKeyword=Save AI generated keywords",
-				function()
-					topKeyword = createKeywordSafely(
-						catalog,
-						topKeywordName,
-						{ Defaults.topLevelKeywordSynonym },
-						false,
-						nil,
-						keywordSessionCache
+			-- With a timeout like every other gate: without one, a gate held by
+			-- another task threw "blocked by another write access call" (#506).
+			local topWrite = catalog:withWriteAccessDo("Save AI generated keywords", function()
+				topKeyword = createKeywordSafely(
+					catalog,
+					topKeywordName,
+					{ Defaults.topLevelKeywordSynonym },
+					false,
+					nil,
+					keywordSessionCache
+				)
+				-- createKeyword ignores its synonyms argument when returnExisting=true
+				-- matches a keyword that already exists, so a top-level keyword created
+				-- before this marker existed (or by hand) would never receive it.
+				mergeKeywordSynonyms(topKeyword, { Defaults.topLevelKeywordSynonym })
+				if not topKeyword then
+					table.insert(
+						warnings,
+						'Could not create the top-level keyword "'
+							.. topKeywordName
+							.. '", so this photo is not tagged with it.'
 					)
-					-- createKeyword ignores its synonyms argument when returnExisting=true
-					-- matches a keyword that already exists, so a top-level keyword created
-					-- before this marker existed (or by hand) would never receive it.
-					mergeKeywordSynonyms(topKeyword, { Defaults.topLevelKeywordSynonym })
-					if not topKeyword then
+				else
+					local okAdd, errAdd = LrTasks.pcall(function()
+						photo:addKeyword(topKeyword) -- Add top-level keyword to photo. To see the number of tagged photos in keyword list (Gerald Uhl)
+					end)
+					if not okAdd then
+						log:error("Failed to add top-level keyword to photo: " .. tostring(errAdd))
 						table.insert(
 							warnings,
-							'Could not create the top-level keyword "'
-								.. topKeywordName
-								.. '", so this photo is not tagged with it.'
+							'Could not add the top-level keyword "' .. topKeywordName .. '" to the photo.'
 						)
-					else
-						local okAdd, errAdd = LrTasks.pcall(function()
-							photo:addKeyword(topKeyword) -- Add top-level keyword to photo. To see the number of tagged photos in keyword list (Gerald Uhl)
-						end)
-						if not okAdd then
-							log:error("Failed to add top-level keyword to photo: " .. tostring(errAdd))
-							table.insert(
-								warnings,
-								'Could not add the top-level keyword "' .. topKeywordName .. '" to the photo.'
-							)
-						end
 					end
 				end
-			)
+			end, Defaults.catalogWriteAccessOptions)
+			if topWrite == "aborted" then
+				log:error("Saving the top-level keyword was aborted: the catalog was busy")
+				keywordsNotSaved = true
+			end
 			-- Keep track of used top-level keywords
 			Util.appendToPrefsList(prefs, "knownTopLevelKeywords", options.topLevelKeyword)
 		end
-		local existingKeywordNames = nil
-		local currentTopLevelKeyword = options.useTopLevelKeyword and (options.topLevelKeyword or "LrGeniusAI") or nil
-		catalog:withWriteAccessDo(
-			"$$$/lrc-ai-assistant/AnalyzeImageTask/saveTopKeyword=Save AI generated keywords",
-			function()
+		if not keywordsNotSaved then
+			local existingKeywordNames = nil
+			local currentTopLevelKeyword = options.useTopLevelKeyword and (options.topLevelKeyword or "LrGeniusAI")
+				or nil
+			local keywordWrite = catalog:withWriteAccessDo("Save AI generated keywords", function()
 				MetadataManager.addKeywordRecursively(
 					photo,
 					catalog,
@@ -260,17 +286,27 @@ function MetadataManager.applyMetadata(photo, response, validatedData, options)
 					keywordSessionCache,
 					warnings
 				)
-			end,
-			Defaults.catalogWriteAccessOptions
-		)
+			end, Defaults.catalogWriteAccessOptions)
+			if keywordWrite == "aborted" then
+				log:error("Saving keywords was aborted: the catalog was busy")
+				keywordsNotSaved = true
+			end
+		end
+		if keywordsNotSaved then
+			table.insert(warnings, "The keywords were not saved: " .. catalogBusy() .. RETRIEVE_HINT)
+		end
 	end
 
 	if response.ai_model then
-		catalog:withPrivateWriteAccessDo(function()
+		local okModel, whyModel = Util.privateCatalogWrite(catalog, function()
 			log:trace("Saving AI model to catalog")
 			photo:setPropertyForPlugin(_PLUGIN, "aiModel", tostring(response.ai_model))
 			photo:setPropertyForPlugin(_PLUGIN, "aiLastRun", tostring(response.ai_rundate or ""))
-		end, Defaults.catalogWriteAccessOptions)
+		end)
+		if not okModel then
+			log:error("Saving the AI model fields failed: " .. tostring(whyModel))
+			table.insert(warnings, "The AI model and run date were not recorded: " .. tostring(whyModel) .. ".")
+		end
 	end
 
 	return warnings
@@ -1675,7 +1711,7 @@ function MetadataManager.applySpecies(photo, species, options)
 	-- Written unconditionally, empty values included: a re-run that downgrades
 	-- a confident species to "none" has to clear the old answer, not leave an
 	-- identification the backend no longer stands behind.
-	catalog:withPrivateWriteAccessDo(function()
+	local okFields, whyFields = Util.privateCatalogWrite(catalog, function()
 		photo:setPropertyForPlugin(_PLUGIN, "speciesRank", tostring(species.rank or "none"))
 		photo:setPropertyForPlugin(_PLUGIN, "speciesTaxonomy", tostring(species.taxonomy or ""))
 		photo:setPropertyForPlugin(_PLUGIN, "speciesScientificName", tostring(species.scientific_name or ""))
@@ -1688,7 +1724,17 @@ function MetadataManager.applySpecies(photo, species, options)
 		-- so the panel never offers a link to the previous answer's species.
 		photo:setPropertyForPlugin(_PLUGIN, "speciesInatUrl", links and links.inaturalist or "")
 		photo:setPropertyForPlugin(_PLUGIN, "speciesWikipediaUrl", links and links.wikipedia or "")
-	end, Defaults.catalogWriteAccessOptions)
+	end)
+	if not okFields then
+		log:error("Saving the species fields failed: " .. tostring(whyFields))
+		table.insert(
+			warnings,
+			"The species identification was not saved to the metadata fields: "
+				.. tostring(whyFields)
+				.. "."
+				.. RETRIEVE_HINT
+		)
+	end
 
 	if not options.applySpeciesKeywords then
 		return warnings
@@ -1699,7 +1745,7 @@ function MetadataManager.applySpecies(photo, species, options)
 	end
 
 	local sessionCache = options.keywordSessionCache
-	catalog:withWriteAccessDo(LOC("$$$/LrGeniusAI/Species/SaveKeywords=Save AI identified species"), function()
+	local keywordWrite = catalog:withWriteAccessDo("Save AI identified species", function()
 		local parent = createKeywordSafely(catalog, Defaults.defaultSpeciesKeyword, {}, false, nil, sessionCache)
 		if not parent then
 			log:error("Could not create the species root keyword; skipping the taxonomy branch")
@@ -1748,6 +1794,15 @@ function MetadataManager.applySpecies(photo, species, options)
 			parent = keyword
 		end
 	end, Defaults.catalogWriteAccessOptions)
+	if keywordWrite == "aborted" then
+		log:error("Saving the species keywords was aborted: the catalog was busy")
+		table.insert(
+			warnings,
+			"The species keywords were not saved: "
+				.. catalogBusy()
+				.. " Run Analyze & Index on the photo again, with species identification on, to add them."
+		)
+	end
 
 	return warnings
 end
@@ -1762,6 +1817,8 @@ end
 -- @param photo LrPhoto
 -- @param aesthetic table|nil The `aesthetic` block of /v1/photos/lookup.
 -- @return boolean Whether anything was written.
+-- @return string|nil When there was something to write and it was not: a
+--   warning for the user, naming why and what to do.
 --
 function MetadataManager.applyAesthetic(photo, aesthetic)
 	local scoreText, genre = Util.aestheticFieldValues(aesthetic)
@@ -1769,13 +1826,17 @@ function MetadataManager.applyAesthetic(photo, aesthetic)
 		return false
 	end
 	local catalog = LrApplication.activeCatalog()
-	catalog:withPrivateWriteAccessDo(function()
+	local ok, why = Util.privateCatalogWrite(catalog, function()
 		if scoreText ~= nil then
 			photo:setPropertyForPlugin(_PLUGIN, "aestheticScore", scoreText)
 		end
 		if genre ~= "" then
 			photo:setPropertyForPlugin(_PLUGIN, "genre", genre)
 		end
-	end, Defaults.catalogWriteAccessOptions)
+	end)
+	if not ok then
+		log:error("Saving the aesthetic score failed: " .. tostring(why))
+		return false, "The aesthetic score and genre were not saved: " .. tostring(why) .. "." .. RETRIEVE_HINT
+	end
 	return true
 end

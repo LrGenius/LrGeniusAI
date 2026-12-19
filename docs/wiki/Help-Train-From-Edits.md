@@ -66,7 +66,10 @@ That has two consequences worth knowing:
 Matching runs on image similarity, so a training photo has to have been indexed
 with **Enable smart photo search** for it to be findable. Saving an example for
 a photo without an embedding still works, but that example will never be
-retrieved — the plugin shows a warning when this happens.
+retrieved — the plugin shows a warning when this happens. The same goes for a
+photo the plugin could not export (its original is offline, for example): the
+example is saved without a picture and the plugin says so, so check that the
+file is available and save the example again.
 
 When LrGeniusAI switches to a new AI search model, examples saved with the old
 one can no longer be compared with your photos. If that applies to all of your
