@@ -2715,6 +2715,15 @@ local function buildPhotoOptions(photo, photoId, options)
 	return photoOptions
 end
 
+-- The warning for a photo whose results were indexed but whose per-photo
+-- callback (writing them to the catalog, in Analyze & Index) failed. Before,
+-- this went to the log only and the photo counted as a plain success.
+local function callbackWarning(filename, err)
+	return tostring(filename)
+		.. ": indexed, but writing the results to the catalog failed ("
+		.. tostring(err)
+		.. '). Run "Retrieve Metadata from Backend" on the photo to write them.'
+end
 ---
 -- Analyzes and indexes selected photos with LLM processing (metadata, embeddings).
 -- Uses JPEG export instead of thumbnails for better reliability.
@@ -2793,6 +2802,10 @@ function SearchIndexAPI.analyzeAndIndexSelectedPhotos(selectedPhotos, progressSc
 
 	local errorMessages = {}
 	local warningsList = {}
+	-- Set when a task of this run threw and stopped it early (see the end of
+	-- this function). The task's waiting loop used to wait for a flag the
+	-- thrown task never set, so the run hung, through a cancel as well.
+	local runError = nil
 
 	if MAC_ENV and numPhotos > 1 and not useOriginals then
 		-- Pipelined export/index path (macOS only). A producer drives the export
@@ -2818,132 +2831,152 @@ function SearchIndexAPI.analyzeAndIndexSelectedPhotos(selectedPhotos, progressSc
 
 		LrTasks.startAsyncTask(function()
 			local idx = 0
-			local chunkStart = 1
-			while chunkStart <= numPhotos and not stopping() do
-				while #queue >= chunkSize and not stopping() do
-					LrTasks.sleep(0.05)
-				end
-				if stopping() then
-					break
-				end
-				local chunk = {}
-				for i = chunkStart, math.min(chunkStart + chunkSize - 1, numPhotos) do
-					table.insert(chunk, selectedPhotos[i])
-				end
-				chunkStart = chunkStart + #chunk
-				local exportSession = LrExportSession({
-					photosToExport = chunk,
-					exportSettings = exportSettingsFor(),
-				})
-				for _, rendition in exportSession:renditions() do
-					idx = idx + 1
+			local okProducer, producerErr = LrTasks.pcall(function()
+				local chunkStart = 1
+				while chunkStart <= numPhotos and not stopping() do
+					while #queue >= chunkSize and not stopping() do
+						LrTasks.sleep(0.05)
+					end
 					if stopping() then
-						LrTasks.pcall(function()
-							rendition:skipRender()
-						end)
-					else
-						local success, path = rendition:waitForRender()
-						-- The rendition carries its own photo. Pairing by loop counter
-						-- instead would silently shift every later photo's analysis onto
-						-- the wrong file as soon as Lightroom skips one rendition.
-						local photo = rendition.photo
-						if photo == nil then
-							log:error("Rendition #" .. tostring(idx) .. " carried no photo; skipping it.")
-							table.insert(queue, { exportFailed = true, error = "rendition carried no photo" })
-						elseif success and path then
-							table.insert(queue, { photo = photo, path = path })
+						break
+					end
+					local chunk = {}
+					for i = chunkStart, math.min(chunkStart + chunkSize - 1, numPhotos) do
+						table.insert(chunk, selectedPhotos[i])
+					end
+					chunkStart = chunkStart + #chunk
+					local exportSession = LrExportSession({
+						photosToExport = chunk,
+						exportSettings = exportSettingsFor(),
+					})
+					for _, rendition in exportSession:renditions() do
+						idx = idx + 1
+						if stopping() then
+							LrTasks.pcall(function()
+								rendition:skipRender()
+							end)
 						else
-							table.insert(queue, { photo = photo, exportFailed = true, error = path })
+							local success, path = rendition:waitForRender()
+							-- The rendition carries its own photo. Pairing by loop counter
+							-- instead would silently shift every later photo's analysis onto
+							-- the wrong file as soon as Lightroom skips one rendition.
+							local photo = rendition.photo
+							if photo == nil then
+								log:error("Rendition #" .. tostring(idx) .. " carried no photo; skipping it.")
+								table.insert(queue, { exportFailed = true, error = "rendition carried no photo" })
+							elseif success and path then
+								table.insert(queue, { photo = photo, path = path })
+							else
+								table.insert(queue, { photo = photo, exportFailed = true, error = path })
+							end
 						end
 					end
+					log:trace("Indexing export chunk done (" .. tostring(idx) .. " of " .. tostring(numPhotos) .. ")")
 				end
-				log:trace("Indexing export chunk done (" .. tostring(idx) .. " of " .. tostring(numPhotos) .. ")")
+			end)
+			if not okProducer then
+				-- The consumer still indexes what was queued, then stops: the
+				-- photos never exported are counted at the end of the run.
+				runError = runError or ("Exporting the photos stopped with an error: " .. tostring(producerErr))
+				log:error("Indexing export producer failed: " .. tostring(producerErr))
 			end
 			producerDone = true
 			log:trace("Indexing export producer finished (" .. tostring(idx) .. " renditions)")
 		end)
 
 		LrTasks.startAsyncTask(function()
-			while true do
-				if progressScope:isCanceled() or not keepRunning then
-					break
-				end
-				if #queue == 0 then
-					if producerDone then
+			local okConsumer, consumerErr = LrTasks.pcall(function()
+				while true do
+					if progressScope:isCanceled() or not keepRunning then
 						break
 					end
-					LrTasks.yield()
-				else
-					local item = table.remove(queue, 1)
-					local photo = item.photo
-					local filename = (photo and photo:getFormattedMetadata("fileName")) or "unknown"
-
-					if item.exportFailed then
-						stats.failed = stats.failed + 1
-						local msg = "Export failed for " .. filename .. ": " .. tostring(item.error or "unknown")
-						table.insert(errorMessages, msg)
-						log:error(msg)
+					if #queue == 0 then
+						if producerDone then
+							break
+						end
+						-- A sleep, not a yield: yielding in a loop keeps this task
+						-- spinning on Lightroom's thread while it waits for an export.
+						LrTasks.sleep(0.05)
 					else
-						local photoId, photoIdErr = getPhotoIdForPhoto(photo)
-						if photoId then
-							local photoOptions = buildPhotoOptions(photo, photoId, options)
-							log:trace("Indexing exported JPEG for " .. filename)
-							local success, indexResponse =
-								SearchIndexAPI.analyzeAndIndexPhoto(photoId, item.path, photoOptions)
-							LrTasks.pcall(function()
-								LrFileUtils.delete(item.path)
-							end)
-							if success then
-								stats.success = stats.success + 1
-								if indexResponse and indexResponse.warnings and #indexResponse.warnings > 0 then
-									for _, w in ipairs(indexResponse.warnings) do
-										table.insert(warningsList, w)
+						local item = table.remove(queue, 1)
+						local photo = item.photo
+						local filename = (photo and photo:getFormattedMetadata("fileName")) or "unknown"
+
+						if item.exportFailed then
+							stats.failed = stats.failed + 1
+							local msg = "Export failed for " .. filename .. ": " .. tostring(item.error or "unknown")
+							table.insert(errorMessages, msg)
+							log:error(msg)
+						else
+							local photoId, photoIdErr = getPhotoIdForPhoto(photo)
+							if photoId then
+								local photoOptions = buildPhotoOptions(photo, photoId, options)
+								log:trace("Indexing exported JPEG for " .. filename)
+								local success, indexResponse =
+									SearchIndexAPI.analyzeAndIndexPhoto(photoId, item.path, photoOptions)
+								LrTasks.pcall(function()
+									LrFileUtils.delete(item.path)
+								end)
+								if success then
+									stats.success = stats.success + 1
+									if indexResponse and indexResponse.warnings and #indexResponse.warnings > 0 then
+										for _, w in ipairs(indexResponse.warnings) do
+											table.insert(warningsList, w)
+										end
 									end
-								end
-								if options.onPhotoAnalyzed then
-									local okCb, cbErr = LrTasks.pcall(function()
-										options.onPhotoAnalyzed(photo, photoId, progressScope)
-									end)
-									if not okCb then
-										log:error(
-											"onPhotoAnalyzed callback failed for "
-												.. filename
-												.. ": "
-												.. tostring(cbErr)
-										)
+									if options.onPhotoAnalyzed then
+										local okCb, cbErr = LrTasks.pcall(function()
+											options.onPhotoAnalyzed(photo, photoId, progressScope)
+										end)
+										if not okCb then
+											log:error(
+												"onPhotoAnalyzed callback failed for "
+													.. filename
+													.. ": "
+													.. tostring(cbErr)
+											)
+											table.insert(warningsList, callbackWarning(filename, cbErr))
+										end
 									end
+								else
+									stats.failed = stats.failed + 1
+									table.insert(errorMessages, tostring(indexResponse or "Unknown"))
+									log:error(
+										"Failed to analyze/index photo: "
+											.. filename
+											.. " Error: "
+											.. tostring(indexResponse)
+									)
 								end
 							else
 								stats.failed = stats.failed + 1
-								table.insert(errorMessages, tostring(indexResponse or "Unknown"))
-								log:error(
-									"Failed to analyze/index photo: "
-										.. filename
-										.. " Error: "
-										.. tostring(indexResponse)
-								)
+								table.insert(errorMessages, "Could not compute photo ID: " .. tostring(photoIdErr))
+								log:error("Failed to compute photo ID for " .. filename .. ": " .. tostring(photoIdErr))
 							end
-						else
-							stats.failed = stats.failed + 1
-							table.insert(errorMessages, "Could not compute photo ID: " .. tostring(photoIdErr))
-							log:error("Failed to compute photo ID for " .. filename .. ": " .. tostring(photoIdErr))
 						end
-					end
 
-					stats.processed = stats.processed + 1
-					if photo ~= nil then
-						table.insert(processedPhotos, photo)
-					end
-					progressScope:setPortionComplete(stats.processed, numPhotos)
-					progressScope:setCaption(
-						LOC(
-							"$$$/LrGeniusAI/AnalyzeAndIndex/ProcessingPhoto=Processing ^1 successful (^2 total/^3 failed)",
-							stats.success,
-							numPhotos,
-							stats.failed
+						stats.processed = stats.processed + 1
+						if photo ~= nil then
+							table.insert(processedPhotos, photo)
+						end
+						progressScope:setPortionComplete(stats.processed, numPhotos)
+						progressScope:setCaption(
+							LOC(
+								"$$$/LrGeniusAI/AnalyzeAndIndex/ProcessingPhoto=Processing ^1 successful (^2 total/^3 failed)",
+								stats.success,
+								numPhotos,
+								stats.failed
+							)
 						)
-					)
+					end
 				end
+			end)
+			if not okConsumer then
+				-- Stops the producer too; the photos not indexed are counted at
+				-- the end of the run.
+				keepRunning = false
+				runError = runError or ("Indexing stopped with an error: " .. tostring(consumerErr))
+				log:error("Indexing consumer failed: " .. tostring(consumerErr))
 			end
 			-- Cancellation/early-stop can leave queued temp files un-indexed; remove them so
 			-- we don't leak JPEGs into the OS temp directory.
@@ -2958,11 +2991,13 @@ function SearchIndexAPI.analyzeAndIndexSelectedPhotos(selectedPhotos, progressSc
 			log:trace("Indexing consumer finished")
 		end)
 
+		-- Both tasks set their flag however they end (see their pcalls), so this
+		-- cannot outlive them.
 		while not (producerDone and consumerDone) do
 			if progressScope:isCanceled() then
 				keepRunning = false
 			end
-			LrTasks.yield()
+			LrTasks.sleep(0.05)
 		end
 	else
 		-- Grouped indexing. A run that generates no AI metadata groups by
@@ -3227,6 +3262,7 @@ function SearchIndexAPI.analyzeAndIndexSelectedPhotos(selectedPhotos, progressSc
 									log:error(
 										"onPhotoAnalyzed callback failed for " .. filename .. ": " .. tostring(cbErr)
 									)
+									table.insert(warningsList, callbackWarning(filename, cbErr))
 								end
 							end
 						else
@@ -3261,48 +3297,51 @@ function SearchIndexAPI.analyzeAndIndexSelectedPhotos(selectedPhotos, progressSc
 					log:error("Photo is nil in analyze worker, probably it got deleted in the meantime.")
 				end
 			end
-			-- A cancelled run leaves exported JPEGs of photos it never reached.
-			-- Removed here, by the worker, rather than by the caller after the
-			-- wait: on cancel the caller stops waiting while an export may still
-			-- be finishing.
-			for p, path in pairs(exportMemo) do
-				exportMemo[p] = nil
-				LrTasks.pcall(function()
-					LrFileUtils.delete(path)
-				end)
-			end
-			log:trace("Analyze worker thread finished.")
-			activeWorkers = activeWorkers - 1
 		end
 
-		-- Start worker threads
+		-- Start worker threads. The wrapper does what has to happen however a
+		-- worker ends: a worker that threw used to skip its own cleanup and
+		-- never count itself out, so the loop below waited for it forever.
 		for i = 1, maxWorkers do
-			LrTasks.startAsyncTask(analyzeWorker)
+			LrTasks.startAsyncTask(function()
+				local okWorker, workerErr = LrTasks.pcall(analyzeWorker)
+				if not okWorker then
+					keepRunning = false
+					runError = runError or ("Indexing stopped with an error: " .. tostring(workerErr))
+					log:error("Analyze worker failed: " .. tostring(workerErr))
+				end
+				-- A cancelled run leaves exported JPEGs of photos it never reached.
+				-- Removed here, by the worker's task, rather than by the caller
+				-- after the wait: on cancel the caller stops waiting while an
+				-- export may still be finishing.
+				for p, path in pairs(exportMemo) do
+					exportMemo[p] = nil
+					LrTasks.pcall(function()
+						LrFileUtils.delete(path)
+					end)
+				end
+				log:trace("Analyze worker thread finished.")
+				activeWorkers = activeWorkers - 1
+			end)
 			log:trace("Started analyze worker #" .. tostring(i))
 			activeWorkers = activeWorkers + 1
 		end
 
 		-- Monitor workers and server availability
 
+		-- Sleeps, not yields, on every platform: a yield in a waiting loop
+		-- keeps the task spinning on Lightroom's thread for the whole run.
 		while activeWorkers > 0 do
 			if progressScope:isCanceled() then
 				break
 			end
-			if MAC_ENV then
-				LrTasks.yield()
-			else
-				LrTasks.sleep(0.1)
-			end
+			LrTasks.sleep(0.1)
 		end
 
 		-- Wait for workers to stop in case of server failure
 		if not keepRunning then
 			while activeWorkers > 0 do
-				if MAC_ENV then
-					LrTasks.yield()
-				else
-					LrTasks.sleep(0.5)
-				end
+				LrTasks.sleep(0.5)
 			end
 		end
 	end
@@ -3313,6 +3352,25 @@ function SearchIndexAPI.analyzeAndIndexSelectedPhotos(selectedPhotos, progressSc
 
 	if progressScope:isCanceled() then
 		return "canceled", stats.processed, stats.failed, processedPhotos
+	end
+
+	-- A task that threw ended the run early. The photos it never reached are
+	-- failures of this run: a run that died after ten of a hundred photos
+	-- used to report success for the ten and say nothing about the rest.
+	if runError then
+		table.insert(errorMessages, runError)
+		local unreached = numPhotos - stats.processed
+		if unreached > 0 then
+			stats.failed = stats.failed + unreached
+			stats.processed = stats.processed + unreached
+			table.insert(
+				errorMessages,
+				string.format(
+					"%d photo(s) were not indexed because the run stopped early. Run Analyze & Index on them again.",
+					unreached
+				)
+			)
+		end
 	end
 
 	local status, combinedError, combinedWarnings = SearchIndexAPI.summarizeRun(stats, errorMessages, warningsList)
