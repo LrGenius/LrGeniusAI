@@ -254,10 +254,16 @@ local function applyTable(photo, tbl, updateAI, historyName, roundTable)
 	end
 
 	local okUpdate, updateErr = LrTasks.pcall(function()
-		catalog:withWriteAccessDo("AI Edit: compute masks", function()
+		return catalog:withWriteAccessDo("AI Edit: compute masks", function()
 			photo:updateAISettings()
 		end, Defaults.catalogWriteAccessOptions)
 	end)
+	-- "aborted" is returned, not thrown. Unchecked, the round went on to wait
+	-- for masks nobody asked Lightroom to compute, and then blamed Lightroom
+	-- for not having finished them.
+	if okUpdate and updateErr == "aborted" then
+		okUpdate, updateErr = false, "the catalog was busy and the write timed out"
+	end
 	if not okUpdate then
 		log:warn("EditLoop: updateAISettings failed: " .. tostring(updateErr))
 		return true,

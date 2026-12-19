@@ -1,5 +1,15 @@
 DevelopEditManager = {}
 
+-- Why a write gate came back "aborted" (the catalog stayed busy past the
+-- timeout). Lightroom returns that instead of throwing, so every gate here
+-- checks for it rather than counting the photo as edited.
+local function catalogBusy()
+	local timeout = Defaults and Defaults.catalogWriteAccessOptions and Defaults.catalogWriteAccessOptions.timeout
+	return "the catalog stayed busy for "
+		.. tostring(timeout or "too many")
+		.. " seconds (another task was writing to it), so nothing was changed."
+end
+
 local GLOBAL_KEY_MAP = {
 	exposure = "Exposure2012",
 	contrast = "Contrast2012",
@@ -1023,7 +1033,7 @@ function DevelopEditManager.persistEditRecipe(photo, response, warnings, status)
 	local okWrite, writeErr = LrTasks.pcall(function()
 		-- withPrivateWriteAccessDo signature here is (callback [, options]).
 		-- Passing an action-name string first can trigger obscure runtime errors in LR.
-		catalog:withPrivateWriteAccessDo(function()
+		return catalog:withPrivateWriteAccessDo(function()
 			photo:setPropertyForPlugin(_PLUGIN, "aiEditLastRun", tostring(runDate))
 			photo:setPropertyForPlugin(_PLUGIN, "aiEditModel", tostring(modelName))
 			photo:setPropertyForPlugin(_PLUGIN, "aiEditSummary", tostring(recipe.summary or ""))
@@ -1032,6 +1042,9 @@ function DevelopEditManager.persistEditRecipe(photo, response, warnings, status)
 			photo:setPropertyForPlugin(_PLUGIN, "aiEditStatus", tostring(status or "generated"))
 		end, Defaults.catalogWriteAccessOptions)
 	end)
+	if okWrite and writeErr == "aborted" then
+		okWrite, writeErr = false, catalogBusy()
+	end
 	if not okWrite then
 		log:error("DevelopEditManager.persistEditRecipe: catalog write failed: " .. tostring(writeErr))
 		return false, tostring(writeErr)
@@ -1208,10 +1221,15 @@ local function applyGlobalDevelopSettings(photo, recipe, warnings, scaling)
 	end
 
 	local ok, err = LrTasks.pcall(function()
-		catalog:withWriteAccessDo("Apply AI Lightroom develop settings", function()
+		return catalog:withWriteAccessDo("Apply AI Lightroom develop settings", function()
 			photo:applyDevelopSettings(mergedSettings)
 		end, Defaults.catalogWriteAccessOptions)
 	end)
+	-- "aborted" is returned, not thrown: the photo was never edited, and used
+	-- to be counted (and refined against) as if it had been.
+	if ok and err == "aborted" then
+		ok, err = false, catalogBusy() .. " Run AI Edit on the photo again."
+	end
 	if not ok then
 		appendWarning(warnings, "Failed to apply global develop settings: " .. tostring(err))
 		log:error("DevelopEditManager.applyGlobalDevelopSettings failed: " .. tostring(err))
@@ -1338,7 +1356,7 @@ local function applyMaskEdits(photo, recipe, warnings)
 		end
 		local catalog = LrApplication.activeCatalog()
 		local ok, err = LrTasks.pcall(function()
-			catalog:withWriteAccessDo("Apply AI mask adjustments via develop settings", function()
+			return catalog:withWriteAccessDo("Apply AI mask adjustments via develop settings", function()
 				local settings = photo:getDevelopSettings()
 				local _, maskGroup = findMaskGroup(settings)
 				if type(maskGroup) ~= "table" or #maskGroup == 0 then
@@ -1388,6 +1406,9 @@ local function applyMaskEdits(photo, recipe, warnings)
 				end
 			end, Defaults.catalogWriteAccessOptions)
 		end)
+		if ok and err == "aborted" then
+			ok, err = false, catalogBusy()
+		end
 		if not ok then
 			return false, err
 		end
