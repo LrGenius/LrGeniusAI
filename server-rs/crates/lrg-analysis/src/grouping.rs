@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value};
 
-use crate::culling_config::{get_culling_config, CullingConfig, IntentionalSet};
+use crate::culling_config::{get_culling_config, CullingConfig, IntentionalSet, RankingConfig};
 use crate::sets::{detect_intentional_set, SetFrame};
 
 #[derive(Debug, Clone)]
@@ -516,482 +516,610 @@ fn relative_to_group(values: &[f64], value: f64, cfg: &CullingConfig) -> f64 {
     unit((1.0 - w) * value + w * ((value - min) / spread))
 }
 
-fn rank_group_records(
-    records: &[&GroupingInput],
-    group_type: &str,
-    intentional_set: Option<IntentionalSet>,
+/// The group-wide readings every member's score is judged against. Collected
+/// before scoring because every member's exposure and noise are judged against
+/// all of them.
+struct GroupInputs {
+    group_size: usize,
+    exposures: Vec<f64>,
+    least_clipped: f64,
+    subject_values: Vec<f64>,
+    blend_subject: bool,
+    all_have_flat_noise: bool,
+}
+
+impl GroupInputs {
+    fn of(records: &[&GroupingInput], cfg: &CullingConfig) -> Self {
+        let exposures: Vec<f64> = records
+            .iter()
+            .map(|r| metric(&r.metadata, "cull_exposure", 0.0))
+            .collect();
+        // The least clipped frame of the group, for the clipping penalty: blown
+        // highlights count only beyond what every frame of the burst shares.
+        let least_clipped = records
+            .iter()
+            .map(|r| metric(&r.metadata, "cull_highlight_clip", 0.0))
+            .fold(f64::INFINITY, f64::min);
+        // Subject focus takes part in the sharpness only when every frame of the
+        // group went through the subject pass and has a reading — all or nothing,
+        // like the moment, so frames are never compared on two different
+        // questions. A single has nothing to compare with.
+        let subject_values: Vec<f64> = records
+            .iter()
+            .filter_map(|r| r.metadata.get("cull_subject_focus").and_then(Value::as_f64))
+            .map(unit)
+            .collect();
+        let blend_subject = cfg.ranking.subject_focus_weight > 0.0
+            && records.len() > 1
+            && subject_values.len() == records.len()
+            && records.iter().all(|r| subject_is_current(&r.metadata));
+        // `cull_noise_flat` is read only when every frame of the group has it.
+        // The two estimators answer different questions (the frame-wide one reads
+        // detail as grain), so a group indexed half before and half after the
+        // flat one shipped must not compare one frame's grain with another's
+        // texture. All or nothing per group, like the moment.
+        let all_have_flat_noise = records.iter().all(|r| {
+            r.metadata
+                .get("cull_noise_flat")
+                .and_then(Value::as_f64)
+                .is_some()
+        });
+        GroupInputs {
+            group_size: records.len(),
+            exposures,
+            least_clipped,
+            subject_values,
+            blend_subject,
+            all_have_flat_noise,
+        }
+    }
+
+    /// Blown highlights count only beyond what every frame of the burst
+    /// shares; a single has nothing to share them with.
+    fn clip_excess(&self, clip: f64, cfg: &CullingConfig) -> f64 {
+        if self.group_size < 2 || cfg.ranking.clip_penalty_scale <= 0.0 {
+            return 0.0;
+        }
+        ((clip - self.least_clipped).max(0.0) / cfg.ranking.clip_penalty_scale).min(1.0)
+    }
+}
+
+/// One frame's readings and its technical, aesthetic and face scores, judged
+/// against the group where they are relative. What the group decides as a
+/// whole comes after, in [`GroupBaseline::settle`].
+fn score_record<'a>(
+    record: &'a GroupingInput,
+    group: &GroupInputs,
     cfg: &CullingConfig,
-) -> Vec<RankedPhoto> {
+) -> Scored<'a> {
     let fm = &cfg.face_metrics;
     let im = &cfg.image_metrics;
     let rk_peak_weight = cfg.ranking.sharpness_peak_weight.clamp(0.0, 1.0);
-
-    // Group-wide vectors for the relative pass. Collected before scoring
-    // because every member's exposure and noise are judged against all of them.
-    let exposures: Vec<f64> = records
-        .iter()
-        .map(|r| metric(&r.metadata, "cull_exposure", 0.0))
-        .collect();
-    // `cull_noise_flat` is read only when every frame of the group has it.
-    // The two estimators answer different questions (the frame-wide one reads
-    // detail as grain), so a group indexed half before and half after the
-    // flat one shipped must not compare one frame's grain with another's
-    // texture. All or nothing per group, like the moment.
-    // The least clipped frame of the group, for the clipping penalty: blown
-    // highlights count only beyond what every frame of the burst shares.
-    let least_clipped = records
-        .iter()
-        .map(|r| metric(&r.metadata, "cull_highlight_clip", 0.0))
-        .fold(f64::INFINITY, f64::min);
-    let clip_excess = |clip: f64| -> f64 {
-        if records.len() < 2 || cfg.ranking.clip_penalty_scale <= 0.0 {
-            return 0.0;
-        }
-        ((clip - least_clipped).max(0.0) / cfg.ranking.clip_penalty_scale).min(1.0)
+    let GroupInputs {
+        ref exposures,
+        ref subject_values,
+        blend_subject,
+        all_have_flat_noise,
+        ..
+    } = *group;
+    let m = &record.metadata;
+    let sharpness = metric(m, "cull_sharpness", 0.0);
+    // Absent for photos indexed before the tiled pass shipped, in which
+    // case the frame-wide value carries the full weight and this knob
+    // is inert rather than wrong.
+    let sharpness_effective = match m.get("cull_sharpness_peak").and_then(Value::as_f64) {
+        Some(peak) => (1.0 - rk_peak_weight) * sharpness + rk_peak_weight * unit(peak),
+        None => sharpness,
     };
-    // Subject focus takes part in the sharpness only when every frame of the
-    // group went through the subject pass and has a reading — all or nothing,
-    // like the moment, so frames are never compared on two different
-    // questions. A single has nothing to compare with.
-    let subject_values: Vec<f64> = records
-        .iter()
-        .filter_map(|r| r.metadata.get("cull_subject_focus").and_then(Value::as_f64))
-        .map(unit)
-        .collect();
-    let blend_subject = cfg.ranking.subject_focus_weight > 0.0
-        && records.len() > 1
-        && subject_values.len() == records.len()
-        && records.iter().all(|r| subject_is_current(&r.metadata));
-    let all_have_flat_noise = records.iter().all(|r| {
-        r.metadata
-            .get("cull_noise_flat")
-            .and_then(Value::as_f64)
-            .is_some()
-    });
-
-    let mut scored: Vec<Scored> = records
-        .iter()
-        .map(|record| {
-            let m = &record.metadata;
-            let sharpness = metric(m, "cull_sharpness", 0.0);
-            // Absent for photos indexed before the tiled pass shipped, in which
-            // case the frame-wide value carries the full weight and this knob
-            // is inert rather than wrong.
-            let sharpness_effective = match m.get("cull_sharpness_peak").and_then(Value::as_f64) {
-                Some(peak) => (1.0 - rk_peak_weight) * sharpness + rk_peak_weight * unit(peak),
-                None => sharpness,
-            };
-            // What the technical score reads as sharpness: part of it from the
-            // subject, scored against the group. `sharpness_effective` itself
-            // stays the frame's own reading, for the blur rules and the
-            // explanation.
-            let sharpness_scored = match m.get("cull_subject_focus").and_then(Value::as_f64) {
-                Some(subject) if blend_subject => {
-                    let w = cfg.ranking.subject_focus_weight.clamp(0.0, 1.0);
-                    (1.0 - w) * sharpness_effective
-                        + w * relative_to_group(&subject_values, unit(subject), cfg)
-                }
-                _ => sharpness_effective,
-            };
-            let motion_anisotropy = metric(m, "cull_motion_anisotropy", 0.0);
-            let exposure_absolute = metric(m, "cull_exposure", 0.0);
-            let exposure = relative_to_group(&exposures, exposure_absolute, cfg);
-            // Noise is deliberately *not* normalized against the group, though
-            // the plan grouped it with exposure. Measured on two frames of one
-            // scene differing only in focus, the raw estimator already ranks
-            // the sharp frame dirtier than the blurred one — 0.082 against
-            // 0.012 — because it is a high-pass residual and real detail looks
-            // like grain to it. Rescaling that to the group's range stretched
-            // the gap to 0.535, an eightfold amplification of a signal that is
-            // pointing the wrong way.
-            //
-            // The stated reason for normalizing it does not survive contact
-            // either: a whole group shot at the same high ISO is penalised
-            // *equally*, and a constant offset cannot change a within-group
-            // ranking. Relative noise buys nothing and costs this.
-            //
-            // The fix is `cull_noise_flat`: the same residual, measured only
-            // where the smoothed frame carries no gradient, so detail no
-            // longer reads as grain. Preferred whenever the row has it; rows
-            // indexed before it existed fall back to the frame-wide number,
-            // and both are reported so a disagreement between them is visible.
-            let noise_frame_wide = metric(m, "cull_noise", 1.0);
-            let noise_flat = if all_have_flat_noise {
-                m.get("cull_noise_flat").and_then(Value::as_f64).map(unit)
-            } else {
-                None
-            };
-            let noise_penalty = noise_flat.unwrap_or(noise_frame_wide);
-            let highlight_clip = metric(m, "cull_highlight_clip", 0.0);
-            let shadow_clip = metric(m, "cull_shadow_clip", 0.0);
-            let clipping_penalty = unit(highlight_clip + shadow_clip);
-            let technical_default = 0.5 * sharpness_effective
-                + 0.3 * exposure
-                + 0.1 * (1.0 - noise_penalty)
-                + 0.1 * (1.0 - clipping_penalty);
-            // The stored composite was frozen at index time under the default
-            // config and cannot see the preset's weights, the peak-sharpness
-            // blend or the relative pass. Re-derive it from the sub-scores that
-            // *can*, and fall back to the stored value only when they are gone.
-            let technical_score = if cfg.ranking.recompute_technical_score {
-                let weight_sum = im.technical_weight_sharpness
-                    + im.technical_weight_exposure
-                    + im.technical_weight_noise;
-                unit(
-                    (im.technical_weight_sharpness * sharpness_scored
-                        + im.technical_weight_exposure * exposure
-                        + im.technical_weight_noise * (1.0 - noise_penalty))
-                        / weight_sum.max(1e-6)
-                        - cfg.ranking.clip_penalty_weight * clip_excess(highlight_clip),
-                )
-            } else {
-                metric(m, "cull_technical_score", technical_default)
-            };
-            // `cull_aesthetic_model` is injected by the API layer from the
-            // AestheticSigLIP score stored with the photo, scaled to 0..1.
-            // Absent for a photo that has no score from the current export, in
-            // which case the heuristic carries the whole aesthetic term.
-            let aesthetic_heuristic = metric(m, "cull_aesthetic", 0.0);
-            let aesthetic_score = match m.get("cull_aesthetic_model").and_then(Value::as_f64) {
-                Some(model) => {
-                    let w = cfg.ranking.aesthetic_model_weight.clamp(0.0, 1.0);
-                    unit((1.0 - w) * aesthetic_heuristic + w * unit(model))
-                }
-                None => aesthetic_heuristic,
-            };
-            let face_count = m
-                .get("cull_face_count")
-                .and_then(Value::as_i64)
-                .unwrap_or(0);
-            let face_sharpness = metric(m, "cull_face_sharpness", 0.0);
-            let face_prominence = metric(m, "cull_face_prominence", 0.0);
-            let face_visibility = metric(m, "cull_face_visibility", 0.0);
-            let occlusion_penalty = metric(m, "cull_occlusion", 0.0);
-            let eye_openness = metric(m, "cull_eye_openness", 0.0);
-            let face_weight_sum = fm.score_weight_sharpness
-                + fm.score_weight_prominence
-                + fm.score_weight_visibility
-                + fm.score_weight_eye_openness
-                + fm.score_weight_occlusion;
-            let face_default = (fm.score_weight_sharpness * face_sharpness
-                + fm.score_weight_prominence * face_prominence
-                + fm.score_weight_visibility * face_visibility
-                + fm.score_weight_eye_openness * eye_openness
-                + fm.score_weight_occlusion * (1.0 - occlusion_penalty))
-                / face_weight_sum.max(1e-6);
-            let face_score = metric(m, "cull_face_score", face_default);
-            let blink_penalty = metric(m, "cull_blink_penalty", 1.0);
-            let cull_eye_focus = m.get("cull_eye_focus").and_then(Value::as_f64).map(unit);
-            let cull_face_focus = m.get("cull_face_focus").and_then(Value::as_f64).map(unit);
-            let focus_measured = m.contains_key(FOCUS_VERSION_KEY);
-            let read = |key: &str| m.get(key).and_then(Value::as_f64).map(unit);
-            let (cull_eye_closed, cull_smile, cull_eye_squint) = (
-                read("cull_eye_closed"),
-                read("cull_smile"),
-                read("cull_eye_squint"),
-            );
-            // Degrees, so not through `read`'s clamp to `0..1`.
-            let cull_gaze_off_lens = m.get("cull_gaze_off_lens").and_then(Value::as_f64);
-            let cull_face_across_stops = m.get("cull_face_across_stops").and_then(Value::as_f64);
-            let state_measured = face_state_is_current(m);
-            // Injected by the API layer only when the preset asks the gate
-            // question, so an absent score never lifts a blink.
-            let intent_threshold = cfg.ranking.eyes_closed_intent_threshold;
-            let eyes_closed_intended = intent_threshold > 0.0
-                && m.get("cull_eyes_closed_intent_iqa")
-                    .and_then(Value::as_f64)
-                    .is_some_and(|v| v >= intent_threshold);
-
-            Scored {
-                record,
-                cull_sharpness: sharpness,
-                sharpness_effective,
-                cull_motion_anisotropy: motion_anisotropy,
-                cull_semantic: m.get("cull_semantic_iqa").and_then(Value::as_f64).map(unit),
-                // Read only when the preset asks the question, so a fixture
-                // replayed with the emotion set switched off ranks without it.
-                cull_emotion: cfg
-                    .ranking
-                    .emotion_prompt_set
-                    .and(m.get("cull_emotion_iqa").and_then(Value::as_f64))
-                    .map(unit),
-                moment: None,
-                eyes_closed_intended,
-                soft: false,
-                blink: false,
-                occluded: false,
-                cull_eye_focus,
-                cull_face_focus,
-                focus_measured,
-                eyes_soft: false,
-                face_soft: false,
-                cull_eye_closed,
-                cull_smile,
-                cull_eye_squint,
-                cull_gaze_off_lens,
-                cull_mouth_open: read("cull_mouth_open"),
-                cull_face_luminance: read("cull_face_luminance"),
-                cull_face_across_stops,
-                cull_face_blown: read("cull_face_blown"),
-                cull_subject_focus: read("cull_subject_focus"),
-                cull_background_focus: read("cull_background_focus"),
-                cull_background_streak: read("cull_background_streak"),
-                subject_measured: subject_is_current(m),
-                cull_noise_fine: m.get("cull_noise_fine").and_then(Value::as_f64),
-                noisy_twin: false,
-                noise_cost: 0.0,
-                subject_soft: false,
-                focus_on_background: false,
-                panning: false,
-                looking_down: m
-                    .get("cull_looking_down")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-                state_measured,
-                half_closed: false,
-                hard_defect: false,
-                weak_face: false,
-                cull_exposure: exposure,
-                cull_noise: noise_penalty,
-                cull_noise_frame_wide: noise_flat.map(|_| noise_frame_wide),
-                cull_highlight_clip: highlight_clip,
-                cull_shadow_clip: shadow_clip,
-                cull_technical_score: technical_score,
-                cull_aesthetic: aesthetic_score,
-                cull_face_count: face_count,
-                cull_face_sharpness: face_sharpness,
-                cull_face_prominence: face_prominence,
-                cull_face_visibility: face_visibility,
-                cull_face_score: face_score,
-                cull_occlusion: occlusion_penalty,
-                cull_eye_openness: eye_openness,
-                cull_blink_penalty: blink_penalty,
-                cull_score: 0.0,
-            }
-        })
-        .collect();
-
-    let group_has_faces = scored.iter().any(|s| s.cull_face_count > 0);
-    let rk = &cfg.ranking;
-
-    // A frame clearly grainier than a sibling of the same frame-wide sharpness:
-    // the same picture at a higher ISO, whose grain every focus measure reads
-    // as detail. See `RankingConfig::noise_twin_ratio`.
-    let noisy: Vec<bool> = scored
-        .iter()
-        .enumerate()
-        .map(|(i, item)| {
-            rk.noise_twin_ratio > 0.0
-                && item.cull_noise_fine.is_some_and(|mine| {
-                    scored.iter().enumerate().any(|(j, other)| {
-                        j != i
-                            && (other.cull_sharpness - item.cull_sharpness).abs()
-                                <= rk.noise_twin_sharpness_delta
-                            && other
-                                .cull_noise_fine
-                                .is_some_and(|theirs| mine >= theirs * rk.noise_twin_ratio)
-                    })
-                })
-        })
-        .collect();
-    for (item, noisy) in scored.iter_mut().zip(&noisy) {
-        item.noisy_twin = *noisy;
-    }
-
-    // The moment is the stronger of the genre axis and the emotion question,
-    // not their mean: the goal celebration has no ball in it, and the shot on
-    // goal has nobody cheering yet. Either one is the moment.
-    //
-    // All or nothing per group. A frame indexed before it had an embedding
-    // carries no moment, and comparing it against frames that do would rank
-    // it on a different question from its neighbours — upward or downward
-    // depending only on which pass happened to reach it. Such a group ranks
-    // exactly as it did before moments existed, and the API layer says so.
-    let moments: Vec<Option<f64>> = scored
-        .iter()
-        .map(|s| match (s.cull_semantic, s.cull_emotion) {
-            (Some(a), Some(b)) => Some(a.max(b)),
-            (a, b) => a.or(b),
-        })
-        .collect();
-    let moment_active = rk.semantic_weight > 0.0 && moments.iter().all(Option::is_some);
-    for (item, moment) in scored.iter_mut().zip(moments) {
-        item.moment = if moment_active { moment } else { None };
-    }
-
-    // The face state model replaces the eye-openness proxy where the whole
-    // group has it — all or nothing, like the moment and focus, so a burst is
-    // never judged on two different instruments. From here on, blink penalty
-    // and eye openness *are* the model's reading; a face it could not judge
-    // (turned away, too small) carries no penalty and is never called a blink.
-    let state_active = group_has_faces
-        && scored
-            .iter()
-            .filter(|s| s.cull_face_count > 0)
-            .all(|s| s.state_measured);
-    if state_active {
-        for item in scored.iter_mut().filter(|s| s.cull_face_count > 0) {
-            let closed = item.cull_eye_closed.unwrap_or(0.0);
-            item.cull_blink_penalty = closed;
-            item.cull_eye_openness = 1.0 - closed;
-            // A broad smile with the eyes shut is a laugh, not a blink —
-            // per face, where the CLIP gate above judges the whole scene.
-            if rk.laugh_smile_threshold > 0.0
-                && item
-                    .cull_smile
-                    .is_some_and(|s| s >= rk.laugh_smile_threshold)
-                && closed >= rk.reason_eye_closed_threshold
-            {
-                item.eyes_closed_intended = true;
-            }
+    // What the technical score reads as sharpness: part of it from the
+    // subject, scored against the group. `sharpness_effective` itself
+    // stays the frame's own reading, for the blur rules and the
+    // explanation.
+    let sharpness_scored = match m.get("cull_subject_focus").and_then(Value::as_f64) {
+        Some(subject) if blend_subject => {
+            let w = cfg.ranking.subject_focus_weight.clamp(0.0, 1.0);
+            (1.0 - w) * sharpness_effective
+                + w * relative_to_group(subject_values, unit(subject), cfg)
         }
-    }
-    // The proxy's thresholds were tuned against a reading that said "closed"
-    // on nearly every small face; the model's mean what they say.
-    let (reject_blink, reason_blink) = if state_active {
-        (
-            rk.reject_eye_closed_threshold,
-            rk.reason_eye_closed_threshold,
+        _ => sharpness_effective,
+    };
+    let motion_anisotropy = metric(m, "cull_motion_anisotropy", 0.0);
+    let exposure_absolute = metric(m, "cull_exposure", 0.0);
+    let exposure = relative_to_group(exposures, exposure_absolute, cfg);
+    // Noise is deliberately *not* normalized against the group, though
+    // the plan grouped it with exposure. Measured on two frames of one
+    // scene differing only in focus, the raw estimator already ranks
+    // the sharp frame dirtier than the blurred one — 0.082 against
+    // 0.012 — because it is a high-pass residual and real detail looks
+    // like grain to it. Rescaling that to the group's range stretched
+    // the gap to 0.535, an eightfold amplification of a signal that is
+    // pointing the wrong way.
+    //
+    // The stated reason for normalizing it does not survive contact
+    // either: a whole group shot at the same high ISO is penalised
+    // *equally*, and a constant offset cannot change a within-group
+    // ranking. Relative noise buys nothing and costs this.
+    //
+    // The fix is `cull_noise_flat`: the same residual, measured only
+    // where the smoothed frame carries no gradient, so detail no
+    // longer reads as grain. Preferred whenever the row has it; rows
+    // indexed before it existed fall back to the frame-wide number,
+    // and both are reported so a disagreement between them is visible.
+    let noise_frame_wide = metric(m, "cull_noise", 1.0);
+    let noise_flat = if all_have_flat_noise {
+        m.get("cull_noise_flat").and_then(Value::as_f64).map(unit)
+    } else {
+        None
+    };
+    let noise_penalty = noise_flat.unwrap_or(noise_frame_wide);
+    let highlight_clip = metric(m, "cull_highlight_clip", 0.0);
+    let shadow_clip = metric(m, "cull_shadow_clip", 0.0);
+    let clipping_penalty = unit(highlight_clip + shadow_clip);
+    let technical_default = 0.5 * sharpness_effective
+        + 0.3 * exposure
+        + 0.1 * (1.0 - noise_penalty)
+        + 0.1 * (1.0 - clipping_penalty);
+    // The stored composite was frozen at index time under the default
+    // config and cannot see the preset's weights, the peak-sharpness
+    // blend or the relative pass. Re-derive it from the sub-scores that
+    // *can*, and fall back to the stored value only when they are gone.
+    let technical_score = if cfg.ranking.recompute_technical_score {
+        let weight_sum = im.technical_weight_sharpness
+            + im.technical_weight_exposure
+            + im.technical_weight_noise;
+        unit(
+            (im.technical_weight_sharpness * sharpness_scored
+                + im.technical_weight_exposure * exposure
+                + im.technical_weight_noise * (1.0 - noise_penalty))
+                / weight_sum.max(1e-6)
+                - cfg.ranking.clip_penalty_weight * group.clip_excess(highlight_clip, cfg),
         )
     } else {
-        (
-            rk.reject_blink_penalty_threshold,
-            rk.reason_possible_blink_threshold,
-        )
+        metric(m, "cull_technical_score", technical_default)
     };
-    let smile_values: Vec<f64> = scored
-        .iter()
-        .filter(|s| s.cull_face_count > 0)
-        .filter_map(|s| s.cull_smile)
-        .collect();
-    let blend_smile = state_active
-        && rk.smile_weight > 0.0
-        && scored
+    // `cull_aesthetic_model` is injected by the API layer from the
+    // AestheticSigLIP score stored with the photo, scaled to 0..1.
+    // Absent for a photo that has no score from the current export, in
+    // which case the heuristic carries the whole aesthetic term.
+    let aesthetic_heuristic = metric(m, "cull_aesthetic", 0.0);
+    let aesthetic_score = match m.get("cull_aesthetic_model").and_then(Value::as_f64) {
+        Some(model) => {
+            let w = cfg.ranking.aesthetic_model_weight.clamp(0.0, 1.0);
+            unit((1.0 - w) * aesthetic_heuristic + w * unit(model))
+        }
+        None => aesthetic_heuristic,
+    };
+    let face_count = m
+        .get("cull_face_count")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let face_sharpness = metric(m, "cull_face_sharpness", 0.0);
+    let face_prominence = metric(m, "cull_face_prominence", 0.0);
+    let face_visibility = metric(m, "cull_face_visibility", 0.0);
+    let occlusion_penalty = metric(m, "cull_occlusion", 0.0);
+    let eye_openness = metric(m, "cull_eye_openness", 0.0);
+    let face_weight_sum = fm.score_weight_sharpness
+        + fm.score_weight_prominence
+        + fm.score_weight_visibility
+        + fm.score_weight_eye_openness
+        + fm.score_weight_occlusion;
+    let face_default = (fm.score_weight_sharpness * face_sharpness
+        + fm.score_weight_prominence * face_prominence
+        + fm.score_weight_visibility * face_visibility
+        + fm.score_weight_eye_openness * eye_openness
+        + fm.score_weight_occlusion * (1.0 - occlusion_penalty))
+        / face_weight_sum.max(1e-6);
+    let face_score = metric(m, "cull_face_score", face_default);
+    let blink_penalty = metric(m, "cull_blink_penalty", 1.0);
+    let cull_eye_focus = m.get("cull_eye_focus").and_then(Value::as_f64).map(unit);
+    let cull_face_focus = m.get("cull_face_focus").and_then(Value::as_f64).map(unit);
+    let focus_measured = m.contains_key(FOCUS_VERSION_KEY);
+    let read = |key: &str| m.get(key).and_then(Value::as_f64).map(unit);
+    let (cull_eye_closed, cull_smile, cull_eye_squint) = (
+        read("cull_eye_closed"),
+        read("cull_smile"),
+        read("cull_eye_squint"),
+    );
+    // Degrees, so not through `read`'s clamp to `0..1`.
+    let cull_gaze_off_lens = m.get("cull_gaze_off_lens").and_then(Value::as_f64);
+    let cull_face_across_stops = m.get("cull_face_across_stops").and_then(Value::as_f64);
+    let state_measured = face_state_is_current(m);
+    // Injected by the API layer only when the preset asks the gate
+    // question, so an absent score never lifts a blink.
+    let intent_threshold = cfg.ranking.eyes_closed_intent_threshold;
+    let eyes_closed_intended = intent_threshold > 0.0
+        && m.get("cull_eyes_closed_intent_iqa")
+            .and_then(Value::as_f64)
+            .is_some_and(|v| v >= intent_threshold);
+
+    Scored {
+        record,
+        cull_sharpness: sharpness,
+        sharpness_effective,
+        cull_motion_anisotropy: motion_anisotropy,
+        cull_semantic: m.get("cull_semantic_iqa").and_then(Value::as_f64).map(unit),
+        // Read only when the preset asks the question, so a fixture
+        // replayed with the emotion set switched off ranks without it.
+        cull_emotion: cfg
+            .ranking
+            .emotion_prompt_set
+            .and(m.get("cull_emotion_iqa").and_then(Value::as_f64))
+            .map(unit),
+        moment: None,
+        eyes_closed_intended,
+        soft: false,
+        blink: false,
+        occluded: false,
+        cull_eye_focus,
+        cull_face_focus,
+        focus_measured,
+        eyes_soft: false,
+        face_soft: false,
+        cull_eye_closed,
+        cull_smile,
+        cull_eye_squint,
+        cull_gaze_off_lens,
+        cull_mouth_open: read("cull_mouth_open"),
+        cull_face_luminance: read("cull_face_luminance"),
+        cull_face_across_stops,
+        cull_face_blown: read("cull_face_blown"),
+        cull_subject_focus: read("cull_subject_focus"),
+        cull_background_focus: read("cull_background_focus"),
+        cull_background_streak: read("cull_background_streak"),
+        subject_measured: subject_is_current(m),
+        cull_noise_fine: m.get("cull_noise_fine").and_then(Value::as_f64),
+        noisy_twin: false,
+        noise_cost: 0.0,
+        subject_soft: false,
+        focus_on_background: false,
+        panning: false,
+        looking_down: m
+            .get("cull_looking_down")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        state_measured,
+        half_closed: false,
+        hard_defect: false,
+        weak_face: false,
+        cull_exposure: exposure,
+        cull_noise: noise_penalty,
+        cull_noise_frame_wide: noise_flat.map(|_| noise_frame_wide),
+        cull_highlight_clip: highlight_clip,
+        cull_shadow_clip: shadow_clip,
+        cull_technical_score: technical_score,
+        cull_aesthetic: aesthetic_score,
+        cull_face_count: face_count,
+        cull_face_sharpness: face_sharpness,
+        cull_face_prominence: face_prominence,
+        cull_face_visibility: face_visibility,
+        cull_face_score: face_score,
+        cull_occlusion: occlusion_penalty,
+        cull_eye_openness: eye_openness,
+        cull_blink_penalty: blink_penalty,
+        cull_score: 0.0,
+    }
+}
+
+/// What each frame of a scored group is judged against: which measurements
+/// take part at all — most of them all or nothing per group, so frames of one
+/// burst are never compared on two different questions — and the group's best
+/// readings, which the relative rules measure each frame against.
+struct GroupBaseline<'c> {
+    cfg: &'c CullingConfig,
+    group_size: usize,
+    least_clipped: f64,
+    group_has_faces: bool,
+    moment_active: bool,
+    state_active: bool,
+    reject_blink: f64,
+    reason_blink: f64,
+    smile_values: Vec<f64>,
+    blend_smile: bool,
+    best_smile: Option<f64>,
+    least_open_mouth: Option<f64>,
+    brightest_face: Option<f64>,
+    softest_light: Option<f64>,
+    best_eye_openness: f64,
+    least_occlusion: f64,
+    best_face_score: f64,
+    best_sharpness: f64,
+    relative: bool,
+    margin: f64,
+    occlusion_margin: f64,
+    focus_active: bool,
+    eye_focus_values: Vec<f64>,
+    best_eye_focus: Option<f64>,
+    best_face_focus: Option<f64>,
+    blend_eye_focus: bool,
+    focus_margin: f64,
+    subject_active: bool,
+    best_subject: Option<f64>,
+    subject_margin: f64,
+}
+
+impl<'c> GroupBaseline<'c> {
+    /// Settles on the scored frames what the group decides as a whole — noisy
+    /// twins, the moment, the face state model — then collects its baseline.
+    fn settle(scored: &mut [Scored], least_clipped: f64, cfg: &'c CullingConfig) -> Self {
+        let group_has_faces = scored.iter().any(|s| s.cull_face_count > 0);
+        let rk = &cfg.ranking;
+
+        // A frame clearly grainier than a sibling of the same frame-wide sharpness:
+        // the same picture at a higher ISO, whose grain every focus measure reads
+        // as detail. See `RankingConfig::noise_twin_ratio`.
+        let noisy: Vec<bool> = scored
+            .iter()
+            .enumerate()
+            .map(|(i, item)| {
+                rk.noise_twin_ratio > 0.0
+                    && item.cull_noise_fine.is_some_and(|mine| {
+                        scored.iter().enumerate().any(|(j, other)| {
+                            j != i
+                                && (other.cull_sharpness - item.cull_sharpness).abs()
+                                    <= rk.noise_twin_sharpness_delta
+                                && other
+                                    .cull_noise_fine
+                                    .is_some_and(|theirs| mine >= theirs * rk.noise_twin_ratio)
+                        })
+                    })
+            })
+            .collect();
+        for (item, noisy) in scored.iter_mut().zip(&noisy) {
+            item.noisy_twin = *noisy;
+        }
+
+        // The moment is the stronger of the genre axis and the emotion question,
+        // not their mean: the goal celebration has no ball in it, and the shot on
+        // goal has nobody cheering yet. Either one is the moment.
+        //
+        // All or nothing per group. A frame indexed before it had an embedding
+        // carries no moment, and comparing it against frames that do would rank
+        // it on a different question from its neighbours — upward or downward
+        // depending only on which pass happened to reach it. Such a group ranks
+        // exactly as it did before moments existed, and the API layer says so.
+        let moments: Vec<Option<f64>> = scored
+            .iter()
+            .map(|s| match (s.cull_semantic, s.cull_emotion) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (a, b) => a.or(b),
+            })
+            .collect();
+        let moment_active = rk.semantic_weight > 0.0 && moments.iter().all(Option::is_some);
+        for (item, moment) in scored.iter_mut().zip(moments) {
+            item.moment = if moment_active { moment } else { None };
+        }
+
+        // The face state model replaces the eye-openness proxy where the whole
+        // group has it — all or nothing, like the moment and focus, so a burst is
+        // never judged on two different instruments. From here on, blink penalty
+        // and eye openness *are* the model's reading; a face it could not judge
+        // (turned away, too small) carries no penalty and is never called a blink.
+        let state_active = group_has_faces
+            && scored
+                .iter()
+                .filter(|s| s.cull_face_count > 0)
+                .all(|s| s.state_measured);
+        if state_active {
+            for item in scored.iter_mut().filter(|s| s.cull_face_count > 0) {
+                let closed = item.cull_eye_closed.unwrap_or(0.0);
+                item.cull_blink_penalty = closed;
+                item.cull_eye_openness = 1.0 - closed;
+                // A broad smile with the eyes shut is a laugh, not a blink —
+                // per face, where the CLIP gate above judges the whole scene.
+                if rk.laugh_smile_threshold > 0.0
+                    && item
+                        .cull_smile
+                        .is_some_and(|s| s >= rk.laugh_smile_threshold)
+                    && closed >= rk.reason_eye_closed_threshold
+                {
+                    item.eyes_closed_intended = true;
+                }
+            }
+        }
+        // The proxy's thresholds were tuned against a reading that said "closed"
+        // on nearly every small face; the model's mean what they say.
+        let (reject_blink, reason_blink) = if state_active {
+            (
+                rk.reject_eye_closed_threshold,
+                rk.reason_eye_closed_threshold,
+            )
+        } else {
+            (
+                rk.reject_blink_penalty_threshold,
+                rk.reason_possible_blink_threshold,
+            )
+        };
+        let smile_values: Vec<f64> = scored
             .iter()
             .filter(|s| s.cull_face_count > 0)
-            .all(|s| s.cull_smile.is_some());
-    let best_smile = smile_values.iter().cloned().reduce(f64::max);
-    // The group's best face readings for the labels below, which only ever say
-    // that one frame is worse than a sibling.
-    let least_open_mouth = scored
-        .iter()
-        .filter_map(|s| s.cull_mouth_open)
-        .reduce(f64::min);
-    let brightest_face = scored
-        .iter()
-        .filter_map(|s| s.cull_face_luminance)
-        .reduce(f64::max);
-    let softest_light = scored
-        .iter()
-        .filter_map(|s| s.cull_face_across_stops)
-        .reduce(f64::min);
-
-    // The group's best face readings, for the relative defect rules: a proxy
-    // that reads "closed" on every frame of a burst says nothing about any one
-    // of them, but a frame that reads clearly worse than its siblings does.
-    let faced = scored.iter().filter(|s| s.cull_face_count > 0);
-    let best_eye_openness = faced
-        .clone()
-        .map(|s| s.cull_eye_openness)
-        .fold(f64::MIN, f64::max);
-    let least_occlusion = faced
-        .clone()
-        .map(|s| s.cull_occlusion)
-        .fold(f64::MAX, f64::min);
-    let best_face_score = faced.map(|s| s.cull_face_score).fold(f64::MIN, f64::max);
-    let best_sharpness = scored
-        .iter()
-        .map(|s| s.sharpness_effective)
-        .fold(f64::MIN, f64::max);
-    let group_size = scored.len();
-    let relative = rk.relative_defect_rules;
-    let margin = rk.relative_defect_margin.max(0.0);
-    let occlusion_margin = rk.relative_occlusion_margin.max(0.0);
-
-    // Eye and face focus are judged only when every frame of the group that
-    // has a face went through the pass that measures them — all or nothing,
-    // like the moment, so frames indexed before it existed never sit next to
-    // frames judged on it. A face too small to measure is fine: it simply
-    // carries no value and abstains.
-    let focus_active = group_has_faces
-        && scored
+            .filter_map(|s| s.cull_smile)
+            .collect();
+        let blend_smile = state_active
+            && rk.smile_weight > 0.0
+            && scored
+                .iter()
+                .filter(|s| s.cull_face_count > 0)
+                .all(|s| s.cull_smile.is_some());
+        let best_smile = smile_values.iter().cloned().reduce(f64::max);
+        // The group's best face readings for the labels below, which only ever say
+        // that one frame is worse than a sibling.
+        let least_open_mouth = scored
             .iter()
-            .filter(|s| s.cull_face_count > 0)
-            .all(|s| s.focus_measured);
-    let eyes_in_focus = |item: &Scored| {
-        focus_active
+            .filter_map(|s| s.cull_mouth_open)
+            .reduce(f64::min);
+        let brightest_face = scored
+            .iter()
+            .filter_map(|s| s.cull_face_luminance)
+            .reduce(f64::max);
+        let softest_light = scored
+            .iter()
+            .filter_map(|s| s.cull_face_across_stops)
+            .reduce(f64::min);
+
+        // The group's best face readings, for the relative defect rules: a proxy
+        // that reads "closed" on every frame of a burst says nothing about any one
+        // of them, but a frame that reads clearly worse than its siblings does.
+        let faced = scored.iter().filter(|s| s.cull_face_count > 0);
+        let best_eye_openness = faced
+            .clone()
+            .map(|s| s.cull_eye_openness)
+            .fold(f64::MIN, f64::max);
+        let least_occlusion = faced
+            .clone()
+            .map(|s| s.cull_occlusion)
+            .fold(f64::MAX, f64::min);
+        let best_face_score = faced.map(|s| s.cull_face_score).fold(f64::MIN, f64::max);
+        let best_sharpness = scored
+            .iter()
+            .map(|s| s.sharpness_effective)
+            .fold(f64::MIN, f64::max);
+        let group_size = scored.len();
+        let relative = rk.relative_defect_rules;
+        let margin = rk.relative_defect_margin.max(0.0);
+        let occlusion_margin = rk.relative_occlusion_margin.max(0.0);
+
+        // Eye and face focus are judged only when every frame of the group that
+        // has a face went through the pass that measures them — all or nothing,
+        // like the moment, so frames indexed before it existed never sit next to
+        // frames judged on it. A face too small to measure is fine: it simply
+        // carries no value and abstains.
+        let focus_active = group_has_faces
+            && scored
+                .iter()
+                .filter(|s| s.cull_face_count > 0)
+                .all(|s| s.focus_measured);
+        // A noisy twin's focus readings are its grain as much as its focus, so it
+        // does not set the bar its siblings are held to.
+        let eye_focus_values: Vec<f64> = scored
+            .iter()
+            .filter(|s| s.cull_face_count > 0 && !s.noisy_twin)
+            .filter_map(|s| s.cull_eye_focus)
+            .collect();
+        let best_eye_focus = eye_focus_values.iter().cloned().reduce(f64::max);
+        let best_face_focus = scored
+            .iter()
+            .filter(|s| s.cull_face_count > 0 && !s.noisy_twin)
+            .filter_map(|s| s.cull_face_focus)
+            .reduce(f64::max);
+        // In the score only when *every* frame with a face has a reading: a frame
+        // with none would otherwise be compared on a different question.
+        let blend_eye_focus = focus_active
+            && rk.eye_focus_weight > 0.0
+            && scored
+                .iter()
+                .filter(|s| s.cull_face_count > 0)
+                .all(|s| s.cull_eye_focus.is_some());
+        let focus_margin = rk.relative_focus_margin.max(0.0);
+
+        // The subject's focus is judged only when every frame went through the
+        // subject pass — all or nothing, like eye focus. A frame in which no
+        // subject was found, or too little of one to measure, abstains.
+        let subject_active = scored.iter().all(|s| s.subject_measured);
+        let best_subject = scored
+            .iter()
+            .filter(|s| subject_active && !s.noisy_twin)
+            .filter_map(|s| s.cull_subject_focus)
+            .reduce(f64::max);
+        let subject_margin = rk.relative_subject_margin.max(0.0);
+
+        GroupBaseline {
+            cfg,
+            group_size,
+            least_clipped,
+            group_has_faces,
+            moment_active,
+            state_active,
+            reject_blink,
+            reason_blink,
+            smile_values,
+            blend_smile,
+            best_smile,
+            least_open_mouth,
+            brightest_face,
+            softest_light,
+            best_eye_openness,
+            least_occlusion,
+            best_face_score,
+            best_sharpness,
+            relative,
+            margin,
+            occlusion_margin,
+            focus_active,
+            eye_focus_values,
+            best_eye_focus,
+            best_face_focus,
+            blend_eye_focus,
+            focus_margin,
+            subject_active,
+            best_subject,
+            subject_margin,
+        }
+    }
+
+    /// The eyes were measured sharp, which settles a soft frame-wide reading.
+    fn eyes_in_focus(&self, item: &Scored) -> bool {
+        let rk = &self.cfg.ranking;
+        self.focus_active
             && rk.reason_eye_focus_threshold > 0.0
             && item.cull_face_count > 0
             && item
                 .cull_eye_focus
                 .is_some_and(|v| v >= rk.reason_eye_focus_threshold)
-    };
-    // A noisy twin's focus readings are its grain as much as its focus, so it
-    // does not set the bar its siblings are held to.
-    let eye_focus_values: Vec<f64> = scored
-        .iter()
-        .filter(|s| s.cull_face_count > 0 && !s.noisy_twin)
-        .filter_map(|s| s.cull_eye_focus)
-        .collect();
-    let best_eye_focus = eye_focus_values.iter().cloned().reduce(f64::max);
-    let best_face_focus = scored
-        .iter()
-        .filter(|s| s.cull_face_count > 0 && !s.noisy_twin)
-        .filter_map(|s| s.cull_face_focus)
-        .reduce(f64::max);
-    // In the score only when *every* frame with a face has a reading: a frame
-    // with none would otherwise be compared on a different question.
-    let blend_eye_focus = focus_active
-        && rk.eye_focus_weight > 0.0
-        && scored
-            .iter()
-            .filter(|s| s.cull_face_count > 0)
-            .all(|s| s.cull_eye_focus.is_some());
-    let focus_margin = rk.relative_focus_margin.max(0.0);
+    }
 
-    // The subject's focus is judged only when every frame went through the
-    // subject pass — all or nothing, like eye focus. A frame in which no
-    // subject was found, or too little of one to measure, abstains.
-    let subject_active = scored.iter().all(|s| s.subject_measured);
-    let best_subject = scored
-        .iter()
-        .filter(|s| subject_active && !s.noisy_twin)
-        .filter_map(|s| s.cull_subject_focus)
-        .reduce(f64::max);
-    let subject_margin = rk.relative_subject_margin.max(0.0);
-    // In focus: the subject reads sharp, absolutely and against the group's
-    // sharpest subject. Then a soft frame-wide reading is a shallow depth of
-    // field or a pan and not a blur defect — as sharp eyes already settle it
-    // for a face. A burst whose subject missed focus throughout has no frame
-    // that qualifies, so its blur rules stand.
-    let subject_in_focus = |item: &Scored| {
-        subject_active
+    /// In focus: the subject reads sharp, absolutely and against the group's
+    /// sharpest subject. Then a soft frame-wide reading is a shallow depth of
+    /// field or a pan and not a blur defect — as sharp eyes already settle it
+    /// for a face. A burst whose subject missed focus throughout has no frame
+    /// that qualifies, so its blur rules stand.
+    fn subject_in_focus(&self, item: &Scored) -> bool {
+        let rk = &self.cfg.ranking;
+        self.subject_active
             && rk.reason_subject_focus_threshold > 0.0
             && item.cull_subject_focus.is_some_and(|v| {
                 v >= rk.reason_subject_focus_threshold
-                    && best_subject.is_none_or(|b| v >= b - subject_margin)
+                    && self
+                        .best_subject
+                        .is_none_or(|b| v >= b - self.subject_margin)
             })
-    };
-    // Clearly behind the group's sharpest subject: the focus missed it.
-    let subject_behind = |value: f64, threshold: f64| {
-        threshold > 0.0
-            && value < threshold
-            && group_size > 1
-            && best_subject.is_some_and(|b| value < b - subject_margin)
-    };
-    // Clearly behind the group on focus: below `threshold`, with a sibling to
-    // compare against, and — under the relative rules — behind the group's
-    // best by the margin. A single never qualifies: with nothing sharper
-    // beside it there is no evidence the shot could have been sharper, and
-    // the measure is not calibrated enough to reject on its own.
-    let behind = |value: f64, threshold: f64, best: Option<f64>| {
-        threshold > 0.0
-            && value < threshold
-            && group_size > 1
-            && (!relative || best.is_some_and(|b| value < b - focus_margin))
-    };
+    }
 
-    for item in scored.iter_mut() {
+    /// Clearly behind the group's sharpest subject: the focus missed it.
+    fn subject_behind(&self, value: f64, threshold: f64) -> bool {
+        threshold > 0.0
+            && value < threshold
+            && self.group_size > 1
+            && self
+                .best_subject
+                .is_some_and(|b| value < b - self.subject_margin)
+    }
+
+    /// Clearly behind the group on focus: below `threshold`, with a sibling to
+    /// compare against, and — under the relative rules — behind the group's
+    /// best by the margin. A single never qualifies: with nothing sharper
+    /// beside it there is no evidence the shot could have been sharper, and
+    /// the measure is not calibrated enough to reject on its own.
+    fn behind(&self, value: f64, threshold: f64, best: Option<f64>) -> bool {
+        threshold > 0.0
+            && value < threshold
+            && self.group_size > 1
+            && (!self.relative || best.is_some_and(|b| value < b - self.focus_margin))
+    }
+
+    /// The frame's score: its quality signals weighed for a group with or
+    /// without faces, less the noisy-twin penalty, with the moment blended
+    /// over the result.
+    fn score(&self, item: &mut Scored) {
+        let &GroupBaseline {
+            cfg,
+            group_has_faces,
+            ref eye_focus_values,
+            blend_eye_focus,
+            ref smile_values,
+            blend_smile,
+            ..
+        } = self;
+        let rk = &cfg.ranking;
         // A kiss or a laugh with the eyes shut is not a blink, so the gate
         // lifts the penalty. See `RankingConfig::eyes_closed_intent_threshold`.
         let blink_penalty = if item.eyes_closed_intended {
@@ -1012,13 +1140,13 @@ fn rank_group_records(
                 let eye_part = item.cull_eye_focus.filter(|_| blend_eye_focus).map(|v| {
                     (
                         rk.eye_focus_weight,
-                        relative_to_group(&eye_focus_values, v, cfg),
+                        relative_to_group(eye_focus_values, v, cfg),
                     )
                 });
                 let smile_part = item
                     .cull_smile
                     .filter(|_| blend_smile)
-                    .map(|v| (rk.smile_weight, relative_to_group(&smile_values, v, cfg)));
+                    .map(|v| (rk.smile_weight, relative_to_group(smile_values, v, cfg)));
                 let (mut share, mut blended) = (0.0, 0.0);
                 for (w, v) in [eye_part, smile_part].into_iter().flatten() {
                     let w = w.clamp(0.0, 1.0 - share);
@@ -1072,7 +1200,32 @@ fn rank_group_records(
             // the penalty by exactly its weight.
             item.noise_cost *= 1.0 - w;
         }
+    }
 
+    /// The defects that make a frame unusable, and the labels its
+    /// explanation carries.
+    fn judge(&self, item: &mut Scored) {
+        let &GroupBaseline {
+            cfg,
+            group_size,
+            group_has_faces,
+            state_active,
+            reject_blink,
+            reason_blink,
+            best_eye_openness,
+            least_occlusion,
+            best_face_score,
+            best_sharpness,
+            relative,
+            margin,
+            occlusion_margin,
+            focus_active,
+            best_eye_focus,
+            best_face_focus,
+            subject_active,
+            ..
+        } = self;
+        let rk = &cfg.ranking;
         // Defects no edit can repair, at the thresholds the reject rules have
         // always used. Exposure is not one of them: it is judged against the
         // group, and Lightroom lifts a stop without a trace, so a slightly
@@ -1105,8 +1258,8 @@ fn rank_group_records(
         // reading also falls for a small face against something dark or out of
         // focus: on a shoot, ten frames of a child behind birthday candles all
         // read "blurred" with sharp eyes and lost the group its pick.
-        let blur_defect = !eyes_in_focus(item)
-            && !subject_in_focus(item)
+        let blur_defect = !self.eyes_in_focus(item)
+            && !self.subject_in_focus(item)
             && item.sharpness_effective < rk.reason_blur_threshold
             && (!relative
                 || !rk.relative_blur_rule
@@ -1147,25 +1300,25 @@ fn rank_group_records(
         let face_focus = item
             .cull_face_focus
             .filter(|_| has_face && eye_focus.is_none());
-        let eye_focus_defect =
-            eye_focus.is_some_and(|v| behind(v, rk.reject_eye_focus_threshold, best_eye_focus));
-        let face_focus_defect =
-            face_focus.is_some_and(|v| behind(v, rk.reject_face_focus_threshold, best_face_focus));
-        item.eyes_soft =
-            eye_focus.is_some_and(|v| behind(v, rk.reason_eye_focus_threshold, best_eye_focus));
-        item.face_soft =
-            face_focus.is_some_and(|v| behind(v, rk.reason_face_focus_threshold, best_face_focus));
+        let eye_focus_defect = eye_focus
+            .is_some_and(|v| self.behind(v, rk.reject_eye_focus_threshold, best_eye_focus));
+        let face_focus_defect = face_focus
+            .is_some_and(|v| self.behind(v, rk.reject_face_focus_threshold, best_face_focus));
+        item.eyes_soft = eye_focus
+            .is_some_and(|v| self.behind(v, rk.reason_eye_focus_threshold, best_eye_focus));
+        item.face_soft = face_focus
+            .is_some_and(|v| self.behind(v, rk.reason_face_focus_threshold, best_face_focus));
         // Focus that landed beside the subject, judged like eye focus: a label
         // below the reason threshold, a defect below the reject one, both only
         // against a sharper sibling. Where the eyes were measured sharp the
         // face has settled it.
         let subject_focus = item
             .cull_subject_focus
-            .filter(|_| subject_active && !eyes_in_focus(item));
-        let subject_defect =
-            subject_focus.is_some_and(|v| subject_behind(v, rk.reject_subject_focus_threshold));
-        item.subject_soft =
-            subject_focus.is_some_and(|v| subject_behind(v, rk.reason_subject_focus_threshold));
+            .filter(|_| subject_active && !self.eyes_in_focus(item));
+        let subject_defect = subject_focus
+            .is_some_and(|v| self.subject_behind(v, rk.reject_subject_focus_threshold));
+        item.subject_soft = subject_focus
+            .is_some_and(|v| self.subject_behind(v, rk.reason_subject_focus_threshold));
         item.focus_on_background = item.subject_soft
             && match (item.cull_subject_focus, item.cull_background_focus) {
                 (Some(subject), Some(background)) => {
@@ -1174,7 +1327,7 @@ fn rank_group_records(
                 _ => false,
             };
         item.panning = rk.reason_panning_streak > 0.0
-            && subject_in_focus(item)
+            && self.subject_in_focus(item)
             && item
                 .cull_background_streak
                 .is_some_and(|streak| streak >= rk.reason_panning_streak)
@@ -1193,108 +1346,107 @@ fn rank_group_records(
             && (!relative || item.cull_face_score < best_face_score - margin);
     }
 
-    // First usable, then the moment: every frame without a clear defect ranks
-    // above every frame with one. Only when the moment is deciding — that is
-    // when a strong moment could otherwise lift a frame nobody can use. See
-    // `RankingConfig::usable_gate`.
-    let usable_gate = rk.usable_gate && moment_active;
-    scored.sort_by(|a, b| {
-        let usable_first = if usable_gate {
-            a.hard_defect.cmp(&b.hard_defect)
-        } else {
-            std::cmp::Ordering::Equal
-        };
-        usable_first
-            .then_with(|| b.cull_score.partial_cmp(&a.cull_score).unwrap())
-            .then_with(|| b.cull_face_score.partial_cmp(&a.cull_face_score).unwrap())
-            .then_with(|| b.cull_sharpness.partial_cmp(&a.cull_sharpness).unwrap())
-            .then_with(|| b.cull_exposure.partial_cmp(&a.cull_exposure).unwrap())
-            .then_with(|| a.cull_noise.partial_cmp(&b.cull_noise).unwrap())
-            .then_with(|| a.record.photo_id.cmp(&b.record.photo_id))
-    });
-
-    if scored.is_empty() {
-        return Vec::new();
+    /// Decided for every frame before any reason code, because the pick is the
+    /// best-ranked frame that is *not* a reject candidate, and the codes say
+    /// why the pick won. `scored` is sorted and not empty.
+    fn reject_candidates(
+        &self,
+        scored: &[Scored],
+        intentional_set: Option<IntentionalSet>,
+    ) -> Vec<bool> {
+        let rk = &self.cfg.ranking;
+        let group_has_faces = self.group_has_faces;
+        let winner_score = scored[0].cull_score;
+        scored
+            .iter()
+            .enumerate()
+            .map(|(i, item)| {
+                // A bracket's dark frame *is* clipped shadows and its bright frame
+                // *is* clipped highlights; a focus stack's near frame *is* soft at
+                // the back. Every reject rule fires on exactly the frames these
+                // sets exist to capture, so for an intentional set none of them
+                // apply. Ordering is still produced — the top frame becomes the
+                // set's representative — but nothing is ever nominated for
+                // deletion.
+                if intentional_set.is_some() {
+                    return false;
+                }
+                let is_soft = item.sharpness_effective < rk.reason_blur_threshold
+                    && !self.eyes_in_focus(item)
+                    && !self.subject_in_focus(item);
+                if i == 0 {
+                    // Nothing better to compare with: a single, or the best of its
+                    // group. Only blur counts here; see
+                    // `RankingConfig::reject_blurred_without_alternative` for why
+                    // exposure and the blink proxy do not.
+                    return rk.reject_blurred_without_alternative && is_soft;
+                }
+                // Grain against a twin decides the order, never a deletion on its
+                // own: the grainier frame is the same picture, and noise reduction
+                // takes most of it back. On the public benchmark the penalty alone
+                // pushed pans past this line, whose streaked background keeps more
+                // grain than a twin blurred all round.
+                //
+                // So does a face not found beside siblings whose was, when the
+                // frame's subject is in focus: the face turned away, or the
+                // detector missed it in this exposure — on the benchmark a soft
+                // background or a stop less light was enough to lose a small face
+                // the other frames had. It ranks below them; only a real defect
+                // deletes it.
+                let faceless_but_sharp =
+                    group_has_faces && item.cull_face_count == 0 && self.subject_in_focus(item);
+                (!faceless_but_sharp
+                    && item.cull_score + item.noise_cost
+                        <= (winner_score - rk.reject_score_delta).max(0.0))
+                    || item.hard_defect
+                    || item.cull_exposure < rk.reject_exposure_threshold
+                    || item.weak_face
+            })
+            .collect()
     }
 
-    let max_sharpness = scored
-        .iter()
-        .map(|s| s.sharpness_effective)
-        .fold(f64::MIN, f64::max);
-    let max_face_score = scored
-        .iter()
-        .map(|s| s.cull_face_score)
-        .fold(f64::MIN, f64::max);
-    let max_eye_openness = scored
-        .iter()
-        .map(|s| s.cull_eye_openness)
-        .fold(f64::MIN, f64::max);
-    let max_aesthetic = scored
-        .iter()
-        .map(|s| s.cull_aesthetic)
-        .fold(f64::MIN, f64::max);
-    let max_moment = scored
-        .iter()
-        .filter_map(|s| s.moment)
-        .fold(f64::MIN, f64::max);
-    let winner_score = scored[0].cull_score;
-
-    // Decided for every frame before any reason code, because the pick is the
-    // best-ranked frame that is *not* a reject candidate, and the codes say why
-    // the pick won.
-    let rejects: Vec<bool> = scored
-        .iter()
-        .enumerate()
-        .map(|(i, item)| {
-            // A bracket's dark frame *is* clipped shadows and its bright frame
-            // *is* clipped highlights; a focus stack's near frame *is* soft at
-            // the back. Every reject rule fires on exactly the frames these
-            // sets exist to capture, so for an intentional set none of them
-            // apply. Ordering is still produced — the top frame becomes the
-            // set's representative — but nothing is ever nominated for
-            // deletion.
-            if intentional_set.is_some() {
-                return false;
-            }
-            let is_soft = item.sharpness_effective < rk.reason_blur_threshold
-                && !eyes_in_focus(item)
-                && !subject_in_focus(item);
-            if i == 0 {
-                // Nothing better to compare with: a single, or the best of its
-                // group. Only blur counts here; see
-                // `RankingConfig::reject_blurred_without_alternative` for why
-                // exposure and the blink proxy do not.
-                return rk.reject_blurred_without_alternative && is_soft;
-            }
-            // Grain against a twin decides the order, never a deletion on its
-            // own: the grainier frame is the same picture, and noise reduction
-            // takes most of it back. On the public benchmark the penalty alone
-            // pushed pans past this line, whose streaked background keeps more
-            // grain than a twin blurred all round.
-            //
-            // So does a face not found beside siblings whose was, when the
-            // frame's subject is in focus: the face turned away, or the
-            // detector missed it in this exposure — on the benchmark a soft
-            // background or a stop less light was enough to lose a small face
-            // the other frames had. It ranks below them; only a real defect
-            // deletes it.
-            let faceless_but_sharp =
-                group_has_faces && item.cull_face_count == 0 && subject_in_focus(item);
-            (!faceless_but_sharp
-                && item.cull_score + item.noise_cost
-                    <= (winner_score - rk.reject_score_delta).max(0.0))
-                || item.hard_defect
-                || item.cull_exposure < rk.reject_exposure_threshold
-                || item.weak_face
-        })
-        .collect();
-    let winner_index = rejects.iter().position(|r| !r);
-    let winner_moment = winner_index.and_then(|w| scored[w].moment);
-
-    let mut out = Vec::with_capacity(scored.len());
-    for (i, item) in scored.iter().enumerate() {
+    /// The reason codes for the frame ranked `i`-th (from 0).
+    fn reason_codes(
+        &self,
+        item: &Scored,
+        i: usize,
+        reject_candidate: bool,
+        podium: &Podium,
+    ) -> Vec<String> {
+        let &GroupBaseline {
+            cfg,
+            group_size,
+            least_clipped,
+            group_has_faces,
+            state_active,
+            reason_blink,
+            ref smile_values,
+            blend_smile,
+            best_smile,
+            least_open_mouth,
+            brightest_face,
+            softest_light,
+            focus_active,
+            ref eye_focus_values,
+            best_eye_focus,
+            subject_active,
+            best_subject,
+            ..
+        } = self;
+        let &Podium {
+            group_type,
+            intentional_set,
+            winner_index,
+            winner_moment,
+            max_sharpness,
+            max_face_score,
+            max_eye_openness,
+            max_aesthetic,
+            max_moment,
+            ..
+        } = podium;
+        let rk = &cfg.ranking;
         let index = i + 1;
-        let reject_candidate = rejects[i];
         let is_winner = winner_index == Some(i);
         let mut reason_codes = Vec::new();
         // The label follows the defect decision, so a frame is not called
@@ -1326,23 +1478,19 @@ fn rank_group_records(
             reason_codes.push("noisier_than_sibling".to_string());
         }
         if is_winner
-            && scored.len() > 1
+            && group_size > 1
             && subject_active
             && item
                 .cull_subject_focus
                 .is_some_and(|v| best_subject.is_some_and(|b| v >= b - rk.reason_sharpest_delta))
-            && scored
-                .iter()
-                .filter(|s| s.cull_subject_focus.is_some())
-                .count()
-                > 1
+            && podium.subjects_measured > 1
         {
             reason_codes.push("subject_sharpest_in_group".to_string());
         }
         // Named on its own, whatever the exposure term says: a frame can sit
         // nearer mid-grey than its sibling and still have lost its highlights.
         let blown = rk.clip_penalty_weight > 0.0
-            && scored.len() > 1
+            && group_size > 1
             && item.cull_highlight_clip - least_clipped >= rk.clip_penalty_scale;
         if blown {
             reason_codes.push("highlights_clipped".to_string());
@@ -1360,7 +1508,7 @@ fn rank_group_records(
             reason_codes.push("low_aesthetic".to_string());
         }
         if is_winner
-            && scored.len() > 1
+            && group_size > 1
             && item.sharpness_effective >= max_sharpness - rk.reason_sharpest_delta
         {
             reason_codes.push("sharpest_in_group".to_string());
@@ -1486,7 +1634,7 @@ fn rank_group_records(
         // "semantic score 0.83" is not. Emotion and the preset's own axis are
         // combined by max, so the code names whichever of the two was higher.
         if let Some(moment) = item.moment {
-            let strongest = scored.len() > 1 && moment >= max_moment && moment > 0.5;
+            let strongest = group_size > 1 && moment >= max_moment && moment > 0.5;
             if is_winner && strongest {
                 let emotion_led = match (item.cull_emotion, item.cull_semantic) {
                     (Some(emotion), Some(semantic)) => emotion > semantic,
@@ -1520,129 +1668,19 @@ fn rank_group_records(
         if let Some(kind) = intentional_set {
             reason_codes.push(format!("{}_frame_kept", kind.as_str()));
         }
+        reason_codes
+    }
 
-        let mut metrics = Map::new();
-        metrics.insert("sharpness".into(), Value::from(round4(item.cull_sharpness)));
-        metrics.insert("exposure".into(), Value::from(round4(item.cull_exposure)));
-        metrics.insert("noise".into(), Value::from(round4(item.cull_noise)));
-        // Present only when `noise` came from the flat-region estimate, so a
-        // reader can see what the frame-wide residual would have said.
-        if let Some(frame_wide) = item.cull_noise_frame_wide {
-            metrics.insert("noise_frame_wide".into(), Value::from(round4(frame_wide)));
-        }
-        metrics.insert(
-            "highlight_clip".into(),
-            Value::from(round4(item.cull_highlight_clip)),
-        );
-        metrics.insert(
-            "shadow_clip".into(),
-            Value::from(round4(item.cull_shadow_clip)),
-        );
-        metrics.insert(
-            "technical_score".into(),
-            Value::from(round4(item.cull_technical_score)),
-        );
-        metrics.insert("aesthetic".into(), Value::from(round4(item.cull_aesthetic)));
-        metrics.insert("face_count".into(), Value::from(item.cull_face_count));
-        metrics.insert(
-            "face_sharpness".into(),
-            Value::from(round4(item.cull_face_sharpness)),
-        );
-        metrics.insert(
-            "face_prominence".into(),
-            Value::from(round4(item.cull_face_prominence)),
-        );
-        metrics.insert(
-            "face_visibility".into(),
-            Value::from(round4(item.cull_face_visibility)),
-        );
-        metrics.insert(
-            "face_score".into(),
-            Value::from(round4(item.cull_face_score)),
-        );
-        metrics.insert("occlusion".into(), Value::from(round4(item.cull_occlusion)));
-        metrics.insert(
-            "eye_openness".into(),
-            Value::from(round4(item.cull_eye_openness)),
-        );
-        metrics.insert(
-            "blink_penalty".into(),
-            Value::from(round4(item.cull_blink_penalty)),
-        );
-        // Emitted alongside `sharpness` rather than replacing it: when the two
-        // disagree, that disagreement *is* the diagnosis, and a user asking why
-        // a frame won needs to see both.
-        metrics.insert(
-            "sharpness_effective".into(),
-            Value::from(round4(item.sharpness_effective)),
-        );
-        metrics.insert(
-            "motion_anisotropy".into(),
-            Value::from(round4(item.cull_motion_anisotropy)),
-        );
-        // Emitted only when it was actually computed, so an absent key means
-        // "not scored" rather than "scored zero" — the difference between "no
-        // embedding" and "nothing is happening here". The axis rides along so
-        // the number is self-describing: 0.83 means nothing without knowing
-        // whether the question was about action or expression.
-        if let Some(semantic) = item.cull_semantic {
-            metrics.insert("semantic".into(), Value::from(round4(semantic)));
-            if let Some(axis) = rk.semantic_prompt_set {
-                metrics.insert("semantic_axis".into(), Value::from(axis));
-            }
-        }
-        if let Some(emotion) = item.cull_emotion {
-            metrics.insert("emotion".into(), Value::from(round4(emotion)));
-            if let Some(axis) = rk.emotion_prompt_set {
-                metrics.insert("emotion_axis".into(), Value::from(axis));
-            }
-        }
-        // What the ranking actually used: max of the two above, and absent
-        // when either was missing anywhere in the group (all or nothing, so
-        // frames of one burst are always compared on the same terms).
-        if let Some(moment) = item.moment {
-            metrics.insert("moment".into(), Value::from(round4(moment)));
-        }
-        if item.eyes_closed_intended {
-            metrics.insert("eyes_closed_intended".into(), Value::from(true));
-        }
-        // Absent rather than 0 when not measured, so "too small to judge"
-        // is never read as "out of focus".
-        if let Some(eye_focus) = item.cull_eye_focus {
-            metrics.insert("eye_focus".into(), Value::from(round4(eye_focus)));
-        }
-        if let Some(face_focus) = item.cull_face_focus {
-            metrics.insert("face_focus".into(), Value::from(round4(face_focus)));
-        }
-        if state_active {
-            for (key, value) in [
-                ("eye_closed", item.cull_eye_closed),
-                ("smile", item.cull_smile),
-                ("eye_squint", item.cull_eye_squint),
-                ("gaze_off_lens", item.cull_gaze_off_lens),
-                ("mouth_open", item.cull_mouth_open),
-                ("face_luminance", item.cull_face_luminance),
-                ("face_across_stops", item.cull_face_across_stops),
-                ("face_blown", item.cull_face_blown),
-            ] {
-                if let Some(v) = value {
-                    metrics.insert(key.into(), Value::from(round4(v)));
-                }
-            }
-        }
-        for (key, value) in [
-            ("noise_fine", item.cull_noise_fine),
-            ("subject_focus", item.cull_subject_focus),
-            ("background_focus", item.cull_background_focus),
-            ("background_streak", item.cull_background_streak),
-        ] {
-            if let Some(v) = value {
-                metrics.insert(key.into(), Value::from(round4(v)));
-            }
-        }
-        metrics.insert("clear_defect".into(), Value::from(item.hard_defect));
-
-        let mut explanation = explanation_naming(&reason_codes, &item.record.metadata);
+    /// The explanation the reason codes add up to, with the eye focus
+    /// measured against the group where there is a comparison.
+    fn explanation(&self, item: &Scored, reason_codes: &[String]) -> String {
+        let &GroupBaseline {
+            focus_active,
+            ref eye_focus_values,
+            best_eye_focus,
+            ..
+        } = self;
+        let mut explanation = explanation_naming(reason_codes, &item.record.metadata);
         // Only where there is a comparison: a frame alone has no sharpest
         // sibling to be measured against.
         if focus_active && item.cull_face_count > 0 && eye_focus_values.len() > 1 {
@@ -1653,19 +1691,265 @@ fn rank_group_records(
                 ));
             }
         }
-
-        out.push(RankedPhoto {
-            photo_id: item.record.photo_id.clone(),
-            rank: index,
-            cull_score: round4(item.cull_score),
-            winner: is_winner,
-            reject_candidate,
-            explanation,
-            reason_codes,
-            metrics,
-        });
+        explanation
     }
-    out
+}
+
+/// First usable, then the moment: every frame without a clear defect ranks
+/// above every frame with one. Only when the moment is deciding — that is
+/// when a strong moment could otherwise lift a frame nobody can use. See
+/// `RankingConfig::usable_gate`.
+fn sort_ranked(scored: &mut [Scored], usable_gate: bool) {
+    scored.sort_by(|a, b| {
+        let usable_first = if usable_gate {
+            a.hard_defect.cmp(&b.hard_defect)
+        } else {
+            std::cmp::Ordering::Equal
+        };
+        usable_first
+            .then_with(|| b.cull_score.partial_cmp(&a.cull_score).unwrap())
+            .then_with(|| b.cull_face_score.partial_cmp(&a.cull_face_score).unwrap())
+            .then_with(|| b.cull_sharpness.partial_cmp(&a.cull_sharpness).unwrap())
+            .then_with(|| b.cull_exposure.partial_cmp(&a.cull_exposure).unwrap())
+            .then_with(|| a.cull_noise.partial_cmp(&b.cull_noise).unwrap())
+            .then_with(|| a.record.photo_id.cmp(&b.record.photo_id))
+    });
+}
+
+/// The ranked group's best readings and its pick, which the reason codes
+/// measure each frame against.
+struct Podium<'g> {
+    group_type: &'g str,
+    intentional_set: Option<IntentionalSet>,
+    winner_index: Option<usize>,
+    winner_moment: Option<f64>,
+    max_sharpness: f64,
+    max_face_score: f64,
+    max_eye_openness: f64,
+    max_aesthetic: f64,
+    max_moment: f64,
+    /// Frames whose subject focus was measured.
+    subjects_measured: usize,
+}
+
+impl<'g> Podium<'g> {
+    fn of(
+        scored: &[Scored],
+        rejects: &[bool],
+        group_type: &'g str,
+        intentional_set: Option<IntentionalSet>,
+    ) -> Self {
+        let max_sharpness = scored
+            .iter()
+            .map(|s| s.sharpness_effective)
+            .fold(f64::MIN, f64::max);
+        let max_face_score = scored
+            .iter()
+            .map(|s| s.cull_face_score)
+            .fold(f64::MIN, f64::max);
+        let max_eye_openness = scored
+            .iter()
+            .map(|s| s.cull_eye_openness)
+            .fold(f64::MIN, f64::max);
+        let max_aesthetic = scored
+            .iter()
+            .map(|s| s.cull_aesthetic)
+            .fold(f64::MIN, f64::max);
+        let max_moment = scored
+            .iter()
+            .filter_map(|s| s.moment)
+            .fold(f64::MIN, f64::max);
+        let winner_index = rejects.iter().position(|r| !r);
+        let winner_moment = winner_index.and_then(|w| scored[w].moment);
+        Podium {
+            group_type,
+            intentional_set,
+            winner_index,
+            winner_moment,
+            max_sharpness,
+            max_face_score,
+            max_eye_openness,
+            max_aesthetic,
+            max_moment,
+            subjects_measured: scored
+                .iter()
+                .filter(|s| s.cull_subject_focus.is_some())
+                .count(),
+        }
+    }
+}
+
+/// The readings behind a frame's rank, as the response reports them.
+fn ranking_metrics(item: &Scored, state_active: bool, rk: &RankingConfig) -> Map<String, Value> {
+    let mut metrics = Map::new();
+    metrics.insert("sharpness".into(), Value::from(round4(item.cull_sharpness)));
+    metrics.insert("exposure".into(), Value::from(round4(item.cull_exposure)));
+    metrics.insert("noise".into(), Value::from(round4(item.cull_noise)));
+    // Present only when `noise` came from the flat-region estimate, so a
+    // reader can see what the frame-wide residual would have said.
+    if let Some(frame_wide) = item.cull_noise_frame_wide {
+        metrics.insert("noise_frame_wide".into(), Value::from(round4(frame_wide)));
+    }
+    metrics.insert(
+        "highlight_clip".into(),
+        Value::from(round4(item.cull_highlight_clip)),
+    );
+    metrics.insert(
+        "shadow_clip".into(),
+        Value::from(round4(item.cull_shadow_clip)),
+    );
+    metrics.insert(
+        "technical_score".into(),
+        Value::from(round4(item.cull_technical_score)),
+    );
+    metrics.insert("aesthetic".into(), Value::from(round4(item.cull_aesthetic)));
+    metrics.insert("face_count".into(), Value::from(item.cull_face_count));
+    metrics.insert(
+        "face_sharpness".into(),
+        Value::from(round4(item.cull_face_sharpness)),
+    );
+    metrics.insert(
+        "face_prominence".into(),
+        Value::from(round4(item.cull_face_prominence)),
+    );
+    metrics.insert(
+        "face_visibility".into(),
+        Value::from(round4(item.cull_face_visibility)),
+    );
+    metrics.insert(
+        "face_score".into(),
+        Value::from(round4(item.cull_face_score)),
+    );
+    metrics.insert("occlusion".into(), Value::from(round4(item.cull_occlusion)));
+    metrics.insert(
+        "eye_openness".into(),
+        Value::from(round4(item.cull_eye_openness)),
+    );
+    metrics.insert(
+        "blink_penalty".into(),
+        Value::from(round4(item.cull_blink_penalty)),
+    );
+    // Emitted alongside `sharpness` rather than replacing it: when the two
+    // disagree, that disagreement *is* the diagnosis, and a user asking why
+    // a frame won needs to see both.
+    metrics.insert(
+        "sharpness_effective".into(),
+        Value::from(round4(item.sharpness_effective)),
+    );
+    metrics.insert(
+        "motion_anisotropy".into(),
+        Value::from(round4(item.cull_motion_anisotropy)),
+    );
+    // Emitted only when it was actually computed, so an absent key means
+    // "not scored" rather than "scored zero" — the difference between "no
+    // embedding" and "nothing is happening here". The axis rides along so
+    // the number is self-describing: 0.83 means nothing without knowing
+    // whether the question was about action or expression.
+    if let Some(semantic) = item.cull_semantic {
+        metrics.insert("semantic".into(), Value::from(round4(semantic)));
+        if let Some(axis) = rk.semantic_prompt_set {
+            metrics.insert("semantic_axis".into(), Value::from(axis));
+        }
+    }
+    if let Some(emotion) = item.cull_emotion {
+        metrics.insert("emotion".into(), Value::from(round4(emotion)));
+        if let Some(axis) = rk.emotion_prompt_set {
+            metrics.insert("emotion_axis".into(), Value::from(axis));
+        }
+    }
+    // What the ranking actually used: max of the two above, and absent
+    // when either was missing anywhere in the group (all or nothing, so
+    // frames of one burst are always compared on the same terms).
+    if let Some(moment) = item.moment {
+        metrics.insert("moment".into(), Value::from(round4(moment)));
+    }
+    if item.eyes_closed_intended {
+        metrics.insert("eyes_closed_intended".into(), Value::from(true));
+    }
+    // Absent rather than 0 when not measured, so "too small to judge"
+    // is never read as "out of focus".
+    if let Some(eye_focus) = item.cull_eye_focus {
+        metrics.insert("eye_focus".into(), Value::from(round4(eye_focus)));
+    }
+    if let Some(face_focus) = item.cull_face_focus {
+        metrics.insert("face_focus".into(), Value::from(round4(face_focus)));
+    }
+    if state_active {
+        for (key, value) in [
+            ("eye_closed", item.cull_eye_closed),
+            ("smile", item.cull_smile),
+            ("eye_squint", item.cull_eye_squint),
+            ("gaze_off_lens", item.cull_gaze_off_lens),
+            ("mouth_open", item.cull_mouth_open),
+            ("face_luminance", item.cull_face_luminance),
+            ("face_across_stops", item.cull_face_across_stops),
+            ("face_blown", item.cull_face_blown),
+        ] {
+            if let Some(v) = value {
+                metrics.insert(key.into(), Value::from(round4(v)));
+            }
+        }
+    }
+    for (key, value) in [
+        ("noise_fine", item.cull_noise_fine),
+        ("subject_focus", item.cull_subject_focus),
+        ("background_focus", item.cull_background_focus),
+        ("background_streak", item.cull_background_streak),
+    ] {
+        if let Some(v) = value {
+            metrics.insert(key.into(), Value::from(round4(v)));
+        }
+    }
+    metrics.insert("clear_defect".into(), Value::from(item.hard_defect));
+    metrics
+}
+
+/// Ranks one group: every frame scored, then judged against the group, sorted,
+/// the reject candidates and the pick decided, and each frame explained.
+fn rank_group_records(
+    records: &[&GroupingInput],
+    group_type: &str,
+    intentional_set: Option<IntentionalSet>,
+    cfg: &CullingConfig,
+) -> Vec<RankedPhoto> {
+    let inputs = GroupInputs::of(records, cfg);
+    let mut scored: Vec<Scored> = records
+        .iter()
+        .map(|record| score_record(record, &inputs, cfg))
+        .collect();
+    let baseline = GroupBaseline::settle(&mut scored, inputs.least_clipped, cfg);
+    for item in scored.iter_mut() {
+        baseline.score(item);
+        baseline.judge(item);
+    }
+    sort_ranked(
+        &mut scored,
+        cfg.ranking.usable_gate && baseline.moment_active,
+    );
+
+    if scored.is_empty() {
+        return Vec::new();
+    }
+    let rejects = baseline.reject_candidates(&scored, intentional_set);
+    let podium = Podium::of(&scored, &rejects, group_type, intentional_set);
+
+    scored
+        .iter()
+        .enumerate()
+        .map(|(i, item)| {
+            let reason_codes = baseline.reason_codes(item, i, rejects[i], &podium);
+            RankedPhoto {
+                photo_id: item.record.photo_id.clone(),
+                rank: i + 1,
+                cull_score: round4(item.cull_score),
+                winner: podium.winner_index == Some(i),
+                reject_candidate: rejects[i],
+                explanation: baseline.explanation(item, &reason_codes),
+                reason_codes,
+                metrics: ranking_metrics(item, baseline.state_active, &cfg.ranking),
+            }
+        })
+        .collect()
 }
 
 /// `phash_threshold`/`clip_threshold` of `None` mean "auto" (Python's
