@@ -68,6 +68,9 @@ than retyped. Pick one and edit it, or type over it as usual.
   life, astro & night sky, concert & stage, aerial, or *Other*). The genre is a
   guess from the picture, made when the photo is indexed.
 
+A minimum score and a genre narrow the search itself, not its finished list:
+**Max results** counts only photos that pass them.
+
 Photos with no score (or no genre) cannot pass a minimum (or a genre filter), and
 the search says how many it left out for that reason. The collection's name says
 what shaped it, for example `Best 50 · ≥7.0 · Landscape @ …`.
@@ -85,7 +88,7 @@ results.
 ### Max results (50–1000)
 
 Upper bound on how many photos end up in the collection, across both halves of
-the search. Default 100.
+the search. Default 300.
 
 ## Search in
 

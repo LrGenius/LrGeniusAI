@@ -151,73 +151,110 @@ struct Restrictions {
     expression: ExpressionFilter,
 }
 
+/// What a restriction says about one photo. "Cannot be judged" is kept apart
+/// from "judged and found short": the first is a data problem the user can fix
+/// by indexing, the second is simply not a match.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Judgement {
+    Keep,
+    NoMatch,
+    NoScore,
+    NoGenre,
+    NoFaceState,
+}
+
 impl Restrictions {
-    fn is_empty(&self) -> bool {
-        self.min_aesthetic.is_none() && self.genres.is_none() && self.expression.is_empty()
+    fn judge(&self, m: &Map<String, Value>) -> Judgement {
+        if let Some(min) = self.min_aesthetic {
+            match current_aesthetic(m) {
+                Some(score) if score >= min => {}
+                Some(_) => return Judgement::NoMatch,
+                None => return Judgement::NoScore,
+            }
+        }
+        if let Some(wanted) = &self.genres {
+            match genre_of(m) {
+                Some(genre) if wanted.contains(genre) => {}
+                Some(_) => return Judgement::NoMatch,
+                None => return Judgement::NoGenre,
+            }
+        }
+        if !self.expression.is_empty() {
+            match self.expression.judge_photo(m) {
+                Verdict::Yes => {}
+                Verdict::No => return Judgement::NoMatch,
+                Verdict::Unknown => return Judgement::NoFaceState,
+            }
+        }
+        Judgement::Keep
     }
 }
 
-/// What dropping photos for a restriction cost, for the user: the ones that
-/// could not be judged at all, as opposed to the ones judged and found short.
-#[derive(Default)]
+/// How many photos a restriction left out because they could not be judged, for
+/// the warnings.
+#[derive(Debug, Default, PartialEq, Eq)]
 struct Dropped {
     no_score: usize,
     no_genre: usize,
     no_face_state: usize,
 }
 
-/// Applies `restrictions` to `hits`, counting the photos it had to drop for want
-/// of a score or genre: those are a data problem the user can fix, where a photo
-/// below the minimum is simply not a match.
-fn restrict(
-    hits: Vec<Hit>,
-    restrictions: &Restrictions,
-    rows: &HashMap<&str, &Map<String, Value>>,
-) -> (Vec<Hit>, Dropped) {
-    if restrictions.is_empty() {
-        return (hits, Dropped::default());
+impl Dropped {
+    fn count(&mut self, judgement: Judgement) {
+        match judgement {
+            Judgement::Keep | Judgement::NoMatch => {}
+            Judgement::NoScore => self.no_score += 1,
+            Judgement::NoGenre => self.no_genre += 1,
+            Judgement::NoFaceState => self.no_face_state += 1,
+        }
     }
-    let mut dropped = Dropped::default();
-    let kept = hits
+}
+
+/// The semantic half's results: the `n_results` closest photos the restrictions
+/// let through, after the relevance cut.
+///
+/// Restrictions narrow the candidates *before* the list is cut to `n_results`,
+/// exactly like a catalog or a `photo_ids` scope does. Applied afterwards they
+/// only thin out the closest `n_results` of the whole catalog, and the matches
+/// of the wanted genre further down are never looked at.
+///
+/// The second value is the photos that could not be judged but are close enough
+/// that they would have been among the results. Counting every unjudgeable
+/// photo instead would report most of a partly indexed catalog on each search.
+fn select_semantic(
+    candidates: Vec<(ScoredResult, Judgement)>,
+    n_results: usize,
+    strictness: i64,
+) -> (Vec<ScoredResult>, Vec<(String, Judgement)>) {
+    let cut = |mut list: Vec<ScoredResult>| {
+        list.sort_by(|a, b| a.distance.total_cmp(&b.distance));
+        list.truncate(n_results);
+        smart_filter_by_relevance(list, Some(strictness))
+    };
+    let mut passed: Vec<ScoredResult> = Vec::new();
+    let mut unjudged: Vec<(ScoredResult, Judgement)> = Vec::new();
+    for (result, judgement) in candidates {
+        match judgement {
+            Judgement::Keep => passed.push(result),
+            Judgement::NoMatch => {}
+            _ => unjudged.push((result, judgement)),
+        }
+    }
+    let kept = cut(passed);
+    // How far down the results reach. With nothing let through at all, as far
+    // as they would have reached among the photos that could not be judged.
+    let edge = match kept.last() {
+        Some(last) => Some(last.distance),
+        None => cut(unjudged.iter().map(|(r, _)| r.clone()).collect())
+            .last()
+            .map(|r| r.distance),
+    };
+    let missed = unjudged
         .into_iter()
-        .filter(|hit| {
-            let Some(m) = rows.get(hit.photo_id.as_str()) else {
-                return false;
-            };
-            if let Some(min) = restrictions.min_aesthetic {
-                match current_aesthetic(m) {
-                    Some(score) if score >= min => {}
-                    Some(_) => return false,
-                    None => {
-                        dropped.no_score += 1;
-                        return false;
-                    }
-                }
-            }
-            if let Some(wanted) = &restrictions.genres {
-                match genre_of(m) {
-                    Some(genre) if wanted.contains(genre) => {}
-                    Some(_) => return false,
-                    None => {
-                        dropped.no_genre += 1;
-                        return false;
-                    }
-                }
-            }
-            if !restrictions.expression.is_empty() {
-                match restrictions.expression.judge_photo(m) {
-                    Verdict::Yes => {}
-                    Verdict::No => return false,
-                    Verdict::Unknown => {
-                        dropped.no_face_state += 1;
-                        return false;
-                    }
-                }
-            }
-            true
-        })
+        .filter(|(r, _)| edge.is_some_and(|edge| r.distance <= edge))
+        .map(|(r, judgement)| (r.photo_id, judgement))
         .collect();
-    (kept, dropped)
+    (kept, missed)
 }
 
 /// Orders `hits`. Hits without a current score go last, in their earlier order:
@@ -447,10 +484,13 @@ async fn search(
     let mut meta_rows: Option<Vec<(String, Map<String, Value>)>> = None;
 
     let mut hits: Vec<Hit> = Vec::new();
+    let mut dropped = Dropped::default();
 
     if let Some(term) = &term {
         // 1. Semantic search (SigLIP2).
         let mut semantic_results: Vec<ScoredResult> = Vec::new();
+        // Photos the semantic half has dealt with, shown or counted as not
+        // judgeable, so the metadata half neither repeats nor recounts them.
         let mut semantic_ids: HashSet<String> = HashSet::new();
         if semantic_siglip {
             match state.siglip.embed_text(std::slice::from_ref(term)) {
@@ -462,26 +502,29 @@ async fn search(
                         Ok(r) => r,
                         Err(e) => return server_error(e),
                     };
-                    let mut scored: Vec<ScoredResult> = records
+                    let candidates: Vec<(ScoredResult, Judgement)> = records
                         .iter()
                         .filter(|r| meta::has_embedding(&r.metadata))
                         .filter(|r| in_scope(&r.id, &r.metadata))
                         .filter_map(|r| {
                             let v = r.vector.as_ref()?;
-                            Some(ScoredResult {
+                            let scored = ScoredResult {
                                 photo_id: r.id.clone(),
                                 distance: round4(cosine_distance(&query_vec, v)),
-                            })
+                            };
+                            Some((scored, restrictions.judge(&r.metadata)))
                         })
                         .collect();
-                    scored.sort_by(|a, b| a.distance.partial_cmp(&b.distance).unwrap());
-                    scored.truncate(n_results);
-
-                    semantic_results = smart_filter_by_relevance(scored, Some(strictness));
+                    let (kept, missed) = select_semantic(candidates, n_results, strictness);
+                    semantic_results = kept;
                     semantic_ids = semantic_results
                         .iter()
                         .map(|r| r.photo_id.clone())
                         .collect();
+                    for (photo_id, judgement) in missed {
+                        dropped.count(judgement);
+                        semantic_ids.insert(photo_id);
+                    }
                     scanned_rows = Some(records);
                 }
                 Err(e) => {
@@ -531,11 +574,17 @@ async fn search(
                         .and_then(Value::as_str)
                         .is_some_and(|v| v.to_lowercase().contains(&term_lower))
                 });
-                if matched {
-                    metadata_results.push(Hit {
+                if !matched {
+                    continue;
+                }
+                // Judged here, so that a photo the restrictions leave out does
+                // not use up the budget of one further on that they let in.
+                match restrictions.judge(m) {
+                    Judgement::Keep => metadata_results.push(Hit {
                         photo_id: photo_id.to_string(),
                         distance: None,
-                    });
+                    }),
+                    left_out => dropped.count(left_out),
                 }
             }
         }
@@ -559,13 +608,16 @@ async fn search(
             if !in_scope(photo_id, m) {
                 continue;
             }
-            if current_aesthetic(m).is_some() {
-                hits.push(Hit {
+            if current_aesthetic(m).is_none() {
+                unscored += 1;
+                continue;
+            }
+            match restrictions.judge(m) {
+                Judgement::Keep => hits.push(Hit {
                     photo_id: photo_id.clone(),
                     distance: None,
-                });
-            } else {
-                unscored += 1;
+                }),
+                left_out => dropped.count(left_out),
             }
         }
         if unscored > 0 {
@@ -586,9 +638,9 @@ async fn search(
         (None, Some(rows)) => rows.iter().map(|(id, m)| (id.as_str(), m)).collect(),
         (None, None) => HashMap::new(),
     };
-    // A semantic-only search never scanned metadata; ordering or restricting by
-    // aesthetic or genre needs it.
-    let needs_rows = sort != SortMode::Relevance || !restrictions.is_empty();
+    // A semantic-only search never scanned metadata; ordering by aesthetic score
+    // needs it.
+    let needs_rows = sort != SortMode::Relevance;
     let fallback_rows: Option<Vec<(String, Map<String, Value>)>> =
         if rows.is_empty() && needs_rows && !hits.is_empty() {
             match store.scan_meta(IMAGE_TABLE).await {
@@ -605,7 +657,6 @@ async fn search(
         .collect();
     let rows = if rows.is_empty() { fallback_map } else { rows };
 
-    let (hits, dropped) = restrict(hits, &restrictions, &rows);
     if dropped.no_score > 0 {
         warnings.push(format!(
             "{} matching photo(s) have no aesthetic score from the current model and were left \
@@ -820,39 +871,81 @@ mod tests {
     }
 
     #[test]
-    fn restrictions_drop_low_scores_and_other_genres_and_count_the_unjudgeable() {
+    fn restrictions_tell_a_photo_found_short_from_one_that_cannot_be_judged() {
         let c = lrg_ml::aesthetic::MODEL_ID;
-        let data = [
-            ("ok", row(Some(7.0), c, Some("macro"))),
-            ("low", row(Some(5.0), c, Some("macro"))),
-            ("wrong", row(Some(8.0), c, Some("street"))),
-            ("noscore", row(None, c, Some("macro"))),
-            ("nogenre", row(Some(8.0), c, None)),
-        ];
-        let rows = rows_of(&data);
-        let hits = ["ok", "low", "wrong", "noscore", "nogenre"]
-            .iter()
-            .map(|id| hit(id, None))
-            .collect();
         let restrictions = Restrictions {
             min_aesthetic: Some(6.0),
             genres: Some(["macro".to_string()].into_iter().collect()),
             ..Default::default()
         };
-        let (kept, dropped) = restrict(hits, &restrictions, &rows);
-        assert_eq!(ids(&kept), ["ok"]);
-        // `noscore` could not be judged against the minimum; `nogenre` was
-        // judged on score, passed, and could not be judged on genre.
-        assert_eq!(dropped.no_score, 1);
-        assert_eq!(dropped.no_genre, 1);
+        let judge = |score, genre| restrictions.judge(&row(score, c, genre));
+        assert_eq!(judge(Some(7.0), Some("macro")), Judgement::Keep);
+        assert_eq!(judge(Some(5.0), Some("macro")), Judgement::NoMatch);
+        assert_eq!(judge(Some(8.0), Some("street")), Judgement::NoMatch);
+        assert_eq!(judge(None, Some("macro")), Judgement::NoScore);
+        // Judged on score, passed, and cannot be judged on genre.
+        assert_eq!(judge(Some(8.0), None), Judgement::NoGenre);
     }
 
     #[test]
     fn no_restrictions_keep_everything() {
-        let rows = HashMap::new();
-        let (kept, dropped) = restrict(vec![hit("a", None)], &Restrictions::default(), &rows);
-        assert_eq!(ids(&kept), ["a"]);
-        assert_eq!((dropped.no_score, dropped.no_genre), (0, 0));
+        let bare = row(None, "any", None);
+        assert_eq!(Restrictions::default().judge(&bare), Judgement::Keep);
+    }
+
+    fn candidate(id: String, distance: f64, judgement: Judgement) -> (ScoredResult, Judgement) {
+        let scored = ScoredResult {
+            photo_id: id,
+            distance,
+        };
+        (scored, judgement)
+    }
+
+    /// The photos of the wanted genre all sit behind more than `n_results`
+    /// closer ones of another genre. Cutting first left none of them.
+    #[test]
+    fn restrictions_narrow_the_candidates_before_the_list_is_cut() {
+        let mut candidates: Vec<_> = (0..50)
+            .map(|i| {
+                let distance = 0.50 + f64::from(i) * 0.001;
+                candidate(format!("other{i}"), distance, Judgement::NoMatch)
+            })
+            .collect();
+        candidates.extend((0..20).rev().map(|i| {
+            let distance = 0.60 + f64::from(i) * 0.001;
+            candidate(format!("wanted{i}"), distance, Judgement::Keep)
+        }));
+        // Strictness 0: no relevance cut, so only the list's length limits it.
+        let (kept, missed) = select_semantic(candidates, 10, 0);
+        let ids: Vec<_> = kept.iter().map(|r| r.photo_id.clone()).collect();
+        let closest: Vec<_> = (0..10).map(|i| format!("wanted{i}")).collect();
+        assert_eq!(ids, closest);
+        assert!(missed.is_empty());
+    }
+
+    #[test]
+    fn only_unjudgeable_photos_close_enough_to_be_results_are_counted() {
+        let candidates = vec![
+            candidate("near".into(), 0.50, Judgement::Keep),
+            candidate("unscored_near".into(), 0.55, Judgement::NoScore),
+            candidate("far".into(), 0.60, Judgement::Keep),
+            candidate("unscored_far".into(), 0.90, Judgement::NoScore),
+        ];
+        let (kept, missed) = select_semantic(candidates, 10, 0);
+        assert_eq!(kept.len(), 2);
+        assert_eq!(missed, [("unscored_near".to_string(), Judgement::NoScore)]);
+    }
+
+    /// Nothing passes because nothing has a genre yet: that has to be said, not
+    /// answered with an empty result and no reason.
+    #[test]
+    fn photos_that_cannot_be_judged_are_counted_when_none_pass() {
+        let candidates = (0..5)
+            .map(|i| candidate(format!("p{i}"), 0.5, Judgement::NoGenre))
+            .collect();
+        let (kept, missed) = select_semantic(candidates, 10, 50);
+        assert!(kept.is_empty());
+        assert_eq!(missed.len(), 5);
     }
 
     #[test]

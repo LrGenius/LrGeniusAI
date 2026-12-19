@@ -890,6 +890,40 @@ async fn search_restricts_by_genre_and_minimum_score() {
         .starts_with("1 matching photo(s) have no aesthetic score"));
 }
 
+/// A photo the genre filter leaves out does not use up `max_results`: the
+/// matches of the wanted genre are found behind any number of others.
+#[tokio::test]
+async fn search_restrictions_apply_before_max_results() {
+    let (app, state) = fresh_app();
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("lrgenius.db").to_str().unwrap().to_string();
+    state.ensure_db_path(&db).await.unwrap();
+    let current = lrg_ml::aesthetic::MODEL_ID;
+    let street: Vec<String> = (0..15).map(|i| format!("street{i}")).collect();
+    let mut rows: Vec<SearchableRow> = street
+        .iter()
+        .map(|id| (id.as_str(), Some(7.0), current, Some("street"), "flower"))
+        .collect();
+    rows.push(("macro1", Some(7.0), current, Some("macro"), "flower"));
+    rows.push(("macro2", Some(7.0), current, Some("macro"), "flower"));
+    seed_searchable(&state, &rows).await;
+
+    let (status, json) = post_json(
+        &app,
+        "/v1/search",
+        serde_json::json!({
+            "term": "flower", "genres": ["macro"], "max_results": 10,
+            "search_sources": {"semantic_siglip": false}, "db_path": db,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let mut found = result_ids(&json);
+    found.sort_unstable();
+    assert_eq!(found, ["macro1", "macro2"]);
+    assert!(json["warnings"].is_null(), "{json}");
+}
+
 /// With a term and `sort=aesthetic` the metadata matches are ordered by score,
 /// unscored ones last.
 #[tokio::test]
