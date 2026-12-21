@@ -19,6 +19,7 @@ pub mod prompt_embeddings;
 pub mod routes;
 pub mod species_links;
 pub mod state;
+mod text_fields;
 pub mod thumbnails;
 pub mod ui_bridge;
 

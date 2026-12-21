@@ -1,6 +1,7 @@
 ---
 name: release
 description: Walks a maintainer through cutting an LrGeniusAI release — pre-flight on main, the release-note sorting of the merged PRs, the v* tag (the tag is the version), watching release.yml build the Windows/macOS installers, the plugin zip and the Docker images, and reviewing the draft release and its update manifest before the maintainer publishes it. Use when asked to release, tag, ship or publish a version, or to check why a release build failed.
+disable-model-invocation: true
 ---
 
 # Cut a release

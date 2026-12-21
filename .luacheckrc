@@ -28,6 +28,7 @@ globals = {
     "OnboardingWizard",
     "PhotoContextData",
     "PhotoSelector",
+    "TextGaps",
     "PluginInfoDialogSections",
     "PromptConfigProvider",
     "SearchIndexAPI",

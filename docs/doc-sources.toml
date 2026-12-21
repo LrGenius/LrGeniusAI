@@ -60,6 +60,8 @@ sources = [
   # Where the search page's previews live, what they cost and who deletes
   # them (documented under GET /v1/photos/thumbnail).
   "server-rs/crates/lrg-api/src/thumbnails.rs",
+  # Which text fields a run generates ("Filling missing text").
+  "server-rs/crates/lrg-api/src/text_fields.rs",
   # Likewise the agent bridge behind /v1/agent/*, and the /mcp endpoint.
   "server-rs/crates/lrg-api/src/agent_bridge.rs",
   "server-rs/crates/lrg-mcp/src/lib.rs",
@@ -164,6 +166,8 @@ sources = [
 [page."Help-Analyze-and-Index.md"]
 sources = [
   "plugin/LrGeniusAI.lrdevplugin/TaskAnalyzeAndIndex.lua",
+  # The question about photos with only some text, and what is written back.
+  "plugin/LrGeniusAI.lrdevplugin/TextGaps.lua",
   "server-rs/crates/lrg-api/src/routes/index_upload.rs",
   "server-rs/crates/lrg-ml/src/bioclip.rs",
   "server-rs/scripts/bioclip_taxa_filter.toml",
