@@ -311,19 +311,14 @@ pub fn rebuild_keyword_groups(
     Value::Object(root)
 }
 
-/// Alt text for the response, derived from the caption when the model was
-/// not asked for it separately.
+/// The alt text the model returned, when it was asked for one.
 ///
-/// Alt text and caption are near-identical prose about the same photo, and
-/// prose is the most expensive thing a model emits. When both are requested
-/// the schema asks only for `caption` (see `schema.rs`) and the caption is
-/// reused here. An explicitly returned `alt_text` still wins, so a model that
-/// volunteers one — or a provider that ignored the schema — loses nothing.
-pub fn alt_text_from(
-    parsed: &Value,
-    generate_alt_text: bool,
-    caption: Option<&String>,
-) -> Option<String> {
+/// Never the caption in its place. Alt text was once copied from the caption
+/// whenever both were requested (#246), which wrote the same text into both
+/// Lightroom fields — and a screen reader reads both (discussion #518). An
+/// alt text that did not come back is `None`, so `missing_field_warning`
+/// reports it instead of a copy hiding the gap.
+pub fn alt_text_from(parsed: &Value, generate_alt_text: bool) -> Option<String> {
     if !generate_alt_text {
         return None;
     }
@@ -333,7 +328,6 @@ pub fn alt_text_from(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
-        .or_else(|| caption.cloned())
 }
 
 /// The one entry point providers should call for the `keywords` field:
@@ -769,6 +763,45 @@ mod tests {
             .unwrap_or_else(|| panic!("{empty} should count as missing keywords"));
             assert!(got.contains("keywords"), "{got}");
         }
+    }
+
+    #[test]
+    fn alt_text_is_the_models_own_and_never_the_caption() {
+        let both =
+            json!({"caption": "Zwei Hasen auf einer Wiese", "alt_text": "  Links ein Hase  "});
+        assert_eq!(
+            alt_text_from(&both, true).as_deref(),
+            Some("Links ein Hase")
+        );
+        // Not requested: nothing, even when the model volunteered one.
+        assert_eq!(alt_text_from(&both, false), None);
+        // Requested but missing or blank: nothing — not the caption.
+        for parsed in [
+            json!({"caption": "Zwei Hasen auf einer Wiese"}),
+            json!({"caption": "Zwei Hasen auf einer Wiese", "alt_text": "   "}),
+            json!({"caption": "Zwei Hasen auf einer Wiese", "alt_text": null}),
+        ] {
+            assert_eq!(alt_text_from(&parsed, true), None, "{parsed}");
+        }
+    }
+
+    #[test]
+    fn a_missing_alt_text_next_to_a_caption_is_reported() {
+        // The gap the caption copy used to hide: the caption came back, the
+        // alt text did not, and the user has to hear about it.
+        let parsed = json!({"caption": "Zwei Hasen auf einer Wiese"});
+        let caption = Some("Zwei Hasen auf einer Wiese".to_string());
+        let alt_text = alt_text_from(&parsed, true);
+        let got = missing_field_warning(
+            &asked_for_everything(),
+            Some(&json!(["Hase"])),
+            caption.as_ref(),
+            Some(&"Hasen".to_string()),
+            alt_text.as_ref(),
+        )
+        .expect("a missing alt text must be reported");
+        assert!(got.contains("alt text"), "{got}");
+        assert!(!got.contains("caption"), "{got}");
     }
 
     #[test]

@@ -274,6 +274,15 @@ pub fn flatten_keyword_categories(categories: &KeywordCategories) -> Vec<String>
     }
 }
 
+/// The alt text item of the default user prompt.
+const ALT_TEXT_ITEM: &str = "* Alt text for screen readers: describe what is visible — the main \
+     subject, where things are in the frame and how they relate — for someone who cannot see \
+     the photo";
+
+/// Appended to [`ALT_TEXT_ITEM`] when a caption is requested as well.
+const ALT_TEXT_BESIDE_CAPTION: &str = ". Write it separately from the caption: a screen reader \
+     reads the caption too, so do not repeat it";
+
 pub fn prepare_user_prompt(request: &MetadataGenerationRequest) -> String {
     prepare_user_prompt_split(request).joined()
 }
@@ -283,21 +292,19 @@ pub fn prepare_user_prompt_split(request: &MetadataGenerationRequest) -> SplitPr
         Some(p) => p.clone(),
         None => {
             let mut p = "Analyze the uploaded photo and generate the following data:\n".to_string();
-            // With a caption requested, alt text has no field of its own: it
-            // is copied from the caption after parsing (see `schema.rs`).
-            // Asking for it as a separate item would ask for something the
-            // schema has no slot for, so fold it into the caption instead.
-            if request.generate_alt_text && !request.generate_caption {
-                p.push_str("* Alt text (with context for screen readers)\n");
-            }
             if request.generate_caption {
-                if request.generate_alt_text {
-                    p.push_str(
-                        "* Image caption (also used as alt text, so give screen readers enough context)\n",
-                    );
-                } else {
-                    p.push_str("* Image caption\n");
+                p.push_str("* Image caption\n");
+            }
+            // Alt text has its own field next to the caption (see `schema.rs`).
+            // The item says how the two differ, so that the model does not
+            // write the caption a second time: a screen reader reads both, and
+            // the alt text has to carry what the caption leaves out.
+            if request.generate_alt_text {
+                p.push_str(ALT_TEXT_ITEM);
+                if request.generate_caption {
+                    p.push_str(ALT_TEXT_BESIDE_CAPTION);
                 }
+                p.push('\n');
             }
             if request.generate_title {
                 p.push_str("* Image title\n");
@@ -801,21 +808,38 @@ mod tests {
     }
 
     #[test]
-    fn alt_text_is_not_asked_for_separately_when_derived_from_caption() {
+    fn alt_text_is_asked_for_apart_from_the_caption_when_both_are_requested() {
+        // Discussion #518: the prompt once folded alt text into the caption
+        // ("also used as alt text"), so the two came back identical.
         let mut req = base_request();
         req.generate_alt_text = true;
         req.generate_caption = true;
         let prompt = prepare_user_prompt(&req);
-        assert!(!prompt.contains("* Alt text"));
-        assert!(prompt.contains("* Image caption (also used as alt text"));
+        assert!(prompt.contains("* Image caption\n"), "{prompt}");
+        assert!(prompt.contains(ALT_TEXT_ITEM), "{prompt}");
+        assert!(prompt.contains(ALT_TEXT_BESIDE_CAPTION), "{prompt}");
+        assert!(!prompt.contains("also used as alt text"), "{prompt}");
+        let caption_pos = prompt.find("* Image caption").unwrap();
+        let alt_pos = prompt.find("* Alt text").unwrap();
+        assert!(caption_pos < alt_pos, "{prompt}");
     }
 
     #[test]
-    fn alt_text_is_asked_for_when_it_has_its_own_field() {
+    fn alt_text_alone_does_not_mention_a_caption() {
         let mut req = base_request();
         req.generate_alt_text = true;
         let prompt = prepare_user_prompt(&req);
-        assert!(prompt.contains("* Alt text (with context for screen readers)"));
+        assert!(prompt.contains(&format!("{ALT_TEXT_ITEM}\n")), "{prompt}");
+        assert!(!prompt.contains("caption"), "{prompt}");
+    }
+
+    #[test]
+    fn caption_alone_does_not_mention_alt_text() {
+        let mut req = base_request();
+        req.generate_caption = true;
+        let prompt = prepare_user_prompt(&req);
+        assert!(prompt.contains("* Image caption\n"), "{prompt}");
+        assert!(!prompt.to_lowercase().contains("alt text"), "{prompt}");
     }
 
     #[test]
