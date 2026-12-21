@@ -27,6 +27,7 @@ use lrg_store::{meta, StoreRecord, FACE_TABLE, IMAGE_TABLE, SPECIES_TABLE};
 
 use crate::routes::route_util::{parse_multipart, reasoning_effort_field};
 use crate::state::AppState;
+use crate::text_fields::{to_generate, TextFields};
 
 pub fn router() -> axum::Router<Arc<AppState>> {
     axum::Router::new().route("/index/photos", axum::routing::post(index_batch))
@@ -64,6 +65,18 @@ pub(crate) struct ParsedOptions {
     species_prefilter_threshold: f64,
     species_classify: lrg_ml::bioclip::ClassifyConfig,
     regenerate_metadata: bool,
+    /// Without `regenerate_metadata`: generate the requested text fields that
+    /// are still empty on a photo that has some text already. Off unless the
+    /// caller asks, because it means a model request for photos an ordinary
+    /// run skips (see [`crate::text_fields::to_generate`]).
+    fill_missing_fields: bool,
+    /// Names the caller's run, so that two requests of one run for the same
+    /// row are told from two runs.
+    run_id: Option<String>,
+    /// Text fields this photo has in Lightroom, from the single-photo
+    /// multipart path; by-path requests carry them per photo in
+    /// [`PhotoOverrides::filled_fields`].
+    filled_fields: Option<Vec<String>>,
     replace_ss: bool,
     catalog_id: Option<String>,
     provider: Option<String>,
@@ -126,6 +139,10 @@ pub(crate) struct PhotoOverrides {
     /// re-encodes it to a metadata-free JPEG, and the catalog also holds
     /// corrections the file was never rewritten with.
     pub location: Option<LocationTags>,
+    /// The text fields (`title`, `caption`, `alt_text`) this photo has text in
+    /// in Lightroom. A run that fills gaps leaves them alone even when the
+    /// index does not know the text.
+    pub filled_fields: Option<Vec<String>>,
 }
 
 /// The metadata-generation-specific subset of `_extract_options`, kept
@@ -179,6 +196,18 @@ struct MetadataOptions {
     lmstudio_base_url: Option<String>,
     /// The "Other AI server" address, for provider `openai_compatible`.
     server_url: Option<String>,
+}
+
+impl MetadataOptions {
+    /// The text fields this run was asked for.
+    fn requested_fields(&self) -> TextFields {
+        TextFields {
+            title: self.generate_title,
+            caption: self.generate_caption,
+            alt_text: self.generate_alt_text,
+            keywords: self.generate_keywords,
+        }
+    }
 }
 
 /// Reads the catalog's location fields out of a request.
@@ -424,6 +453,12 @@ pub(crate) fn parse_options(fields: &HashMap<String, String>) -> ParsedOptions {
                 .unwrap_or(default_classify.top_k),
         },
         regenerate_metadata,
+        fill_missing_fields: bool_field(fields, "fill_missing_fields", false),
+        filled_fields: parse_terms("filled_fields"),
+        run_id: fields
+            .get("run_id")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
         replace_ss: bool_field(fields, "replace_ss", false),
         catalog_id,
         provider: fields.get("provider").cloned(),
@@ -1438,11 +1473,13 @@ const METADATA_TASK_FIELDS: &[&str] = &[
     "flattened_keywords",
     "provider",
     "model",
+    meta::GENERATED_FIELDS_FIELD,
+    meta::GENERATED_RUN_FIELD,
 ];
 
 /// Metadata keys written by the `species` task. The set `apply_species_metadata`
 /// fills, plus the `species_checked` marker that says the photo was looked at.
-const SPECIES_TASK_FIELDS: &[&str] = &[
+pub(crate) const SPECIES_TASK_FIELDS: &[&str] = &[
     "species_rank",
     "species_taxonomy",
     "species_scientific_name",
@@ -1862,26 +1899,33 @@ async fn prepare_one(
     }
 
     let llm_request = if options.compute_metadata {
-        let has_any_metadata = ["title", "caption", "alt_text", "keywords"]
-            .iter()
-            .any(|k| {
-                existing.as_ref().is_some_and(|r| {
-                    r.metadata
-                        .get(*k)
-                        .and_then(Value::as_str)
-                        .is_some_and(|s| !s.is_empty())
-                })
-            });
-        let need_metadata = options.regenerate_metadata || !has_any_metadata;
+        let stored = existing
+            .as_ref()
+            .map(|r| TextFields::stored_in(&r.metadata))
+            .unwrap_or_default();
+        let in_catalog = overrides
+            .filled_fields
+            .as_ref()
+            .or(options.filled_fields.as_ref())
+            .map(TextFields::from_names)
+            .unwrap_or_default();
+        let fields = to_generate(
+            options.metadata_request.requested_fields(),
+            stored,
+            in_catalog,
+            options.regenerate_metadata,
+            options.fill_missing_fields,
+        );
         // Read back out of the metadata blob rather than from the prediction
         // above, so a photo whose species was identified by an *earlier* run
         // (and therefore skipped here) still gets to correct this run's
         // prompt.
         let detected_species = species_for_prompt(&main_metadata);
-        need_metadata.then(|| {
+        (!fields.is_empty()).then(|| {
             build_metadata_request(
                 options,
                 overrides,
+                fields,
                 image_bytes,
                 photo_id,
                 file_location,
@@ -2054,22 +2098,18 @@ fn species_for_prompt(
     Some(species)
 }
 
-/// Fields the "Replace ß with ss" option applies to: the generated text, and
-/// nothing else.
+/// Applies the "Replace ß with ss" option to the generated text, and nothing
+/// else.
 ///
 /// `keywords` holds a serialized JSON tree rather than a plain string; a
 /// literal ß→ss substitution is safe there because neither character needs
 /// escaping, so the document stays valid and only the leaf words change.
-const SHARP_S_FIELDS: [&str; 5] = [
-    "title",
-    "caption",
-    "alt_text",
-    "keywords",
-    "flattened_keywords",
-];
-
-fn replace_sharp_s(metadata: &mut Map<String, Value>) {
-    for field in SHARP_S_FIELDS {
+fn replace_sharp_s(metadata: &mut Map<String, Value>, generated: TextFields) {
+    let mut fields = generated.names();
+    if generated.keywords {
+        fields.push("flattened_keywords");
+    }
+    for field in fields {
         if let Some(Value::String(s)) = metadata.get(field) {
             if s.contains('\u{df}') {
                 let replaced = s.replace('\u{df}', "ss");
@@ -2116,7 +2156,11 @@ async fn finish_one(
     // raised is the user's only sign that a photo indexed without one.
     let mut warnings: Vec<String> = warnings_from_phase_1;
 
-    if llm_request.is_some() {
+    // What this run wrote into the photo's text. Stored with it, so the plugin
+    // can tell generated text from text that was there before and leaves
+    // Lightroom's copy of the latter alone.
+    let mut generated = TextFields::default();
+    if let Some(request) = &llm_request {
         let response =
             llm_response.ok_or_else(|| "metadata generation returned no response".to_string())?;
         if !response.success {
@@ -2133,19 +2177,32 @@ async fn finish_one(
         if let Some(w) = response.warning.filter(|s| !s.trim().is_empty()) {
             warnings.push(format!("{filename}: {w}"));
         }
-        if let Some(title) = response.title.filter(|s| !s.is_empty()) {
+        if let Some(title) = response
+            .title
+            .filter(|s| request.generate_title && !s.is_empty())
+        {
+            generated.title = true;
             main_metadata.insert("title".into(), json!(title));
         }
-        if let Some(caption) = response.caption.filter(|s| !s.is_empty()) {
+        if let Some(caption) = response
+            .caption
+            .filter(|s| request.generate_caption && !s.is_empty())
+        {
+            generated.caption = true;
             main_metadata.insert("caption".into(), json!(caption));
         }
-        if let Some(alt) = response.alt_text.filter(|s| !s.is_empty()) {
+        if let Some(alt) = response
+            .alt_text
+            .filter(|s| request.generate_alt_text && !s.is_empty())
+        {
+            generated.alt_text = true;
             main_metadata.insert("alt_text".into(), json!(alt));
         }
-        if let Some(keywords) = response.keywords {
+        if let Some(keywords) = response.keywords.filter(|_| request.generate_keywords) {
             if !matches!(&keywords, Value::Array(a) if a.is_empty())
                 && !matches!(&keywords, Value::Object(o) if o.is_empty())
             {
+                generated.keywords = true;
                 main_metadata.insert("keywords".into(), json!(keywords.to_string()));
                 main_metadata.insert(
                     "flattened_keywords".into(),
@@ -2164,6 +2221,25 @@ async fn finish_one(
             json!(options.model.clone().unwrap_or_default()),
         );
     }
+    if options.compute_metadata {
+        // A virtual copy shares its master's row, so one run can come by twice.
+        // The second time finds the text complete and generates nothing; the
+        // list must still say what the run as a whole did.
+        let run = options.run_id.as_deref();
+        let stored_run = main_metadata
+            .get(meta::GENERATED_RUN_FIELD)
+            .and_then(Value::as_str);
+        let in_this_run = if run.is_some() && run == stored_run {
+            generated.and(TextFields::generated_in(&main_metadata))
+        } else {
+            generated
+        };
+        main_metadata.insert(
+            meta::GENERATED_FIELDS_FIELD.into(),
+            json!(in_this_run.names()),
+        );
+        main_metadata.insert(meta::GENERATED_RUN_FIELD.into(), json!(run));
+    }
     main_metadata.insert(
         "run_date".into(),
         json!(chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string()),
@@ -2175,9 +2251,9 @@ async fn finish_one(
     // option. It also ran over every value in the map, including `filename`,
     // quietly rewriting the stored name of a file called `Straße.jpg`. Hence
     // both changes: after the merge, and only over the fields the option is
-    // about.
+    // about — those this run generated, not text the photo already had.
     if options.replace_ss {
-        replace_sharp_s(&mut main_metadata);
+        replace_sharp_s(&mut main_metadata, generated);
     }
 
     let final_vector = match &new_embedding {
@@ -3437,6 +3513,7 @@ fn resolve_location(
 fn build_metadata_request(
     options: &ParsedOptions,
     overrides: &PhotoOverrides,
+    fields: TextFields,
     image_bytes: &[u8],
     photo_id: &str,
     file_location: Option<&LocationTags>,
@@ -3459,10 +3536,10 @@ fn build_metadata_request(
         provider: provider.clone(),
         model,
         api_key: options.api_key.clone(),
-        generate_keywords: mo.generate_keywords,
-        generate_caption: mo.generate_caption,
-        generate_title: mo.generate_title,
-        generate_alt_text: mo.generate_alt_text,
+        generate_keywords: fields.keywords,
+        generate_caption: fields.caption,
+        generate_title: fields.title,
+        generate_alt_text: fields.alt_text,
         language: mo.language.clone(),
         temperature: mo.temperature,
         reasoning_effort: mo.reasoning_effort,
@@ -3825,8 +3902,17 @@ mod keyword_option_tests {
             exposure_bias: None,
             is_raw: None,
             location: None,
+            filled_fields: None,
         };
-        let req = build_metadata_request(&opts, &overrides, &[], "p1", None, None);
+        let req = build_metadata_request(
+            &opts,
+            &overrides,
+            opts.metadata_request.requested_fields(),
+            &[],
+            "p1",
+            None,
+            None,
+        );
         assert_eq!(req.date_time.as_deref(), Some("2026-08-07 12:00:00"));
         assert_eq!(req.existing_keywords, Some(vec!["mine".to_string()]));
         assert_eq!(req.existing_face_tags, Some(vec!["Ivo".to_string()]));
@@ -3838,11 +3924,27 @@ mod keyword_option_tests {
     #[test]
     fn analysis_depth_reaches_the_request() {
         let opts = parse_options(&fields(&[("reasoning_effort", "high")]));
-        let req = build_metadata_request(&opts, &PhotoOverrides::default(), &[], "p1", None, None);
+        let req = build_metadata_request(
+            &opts,
+            &PhotoOverrides::default(),
+            opts.metadata_request.requested_fields(),
+            &[],
+            "p1",
+            None,
+            None,
+        );
         assert_eq!(req.reasoning_effort, ReasoningEffort::High);
 
         let opts = parse_options(&fields(&[]));
-        let req = build_metadata_request(&opts, &PhotoOverrides::default(), &[], "p1", None, None);
+        let req = build_metadata_request(
+            &opts,
+            &PhotoOverrides::default(),
+            opts.metadata_request.requested_fields(),
+            &[],
+            "p1",
+            None,
+            None,
+        );
         assert_eq!(req.reasoning_effort, ReasoningEffort::Low);
         // The plug-in's own default, not a second one of the backend's.
         assert_eq!(req.temperature, 0.1);
@@ -3857,7 +3959,15 @@ mod keyword_option_tests {
             ("existing_keywords", r#"["batch"]"#),
             ("folder_names", "BatchFolder"),
         ]));
-        let req = build_metadata_request(&opts, &PhotoOverrides::default(), &[], "p1", None, None);
+        let req = build_metadata_request(
+            &opts,
+            &PhotoOverrides::default(),
+            opts.metadata_request.requested_fields(),
+            &[],
+            "p1",
+            None,
+            None,
+        );
         assert_eq!(req.date_time.as_deref(), Some("2026-01-01 00:00:00"));
         assert_eq!(req.existing_keywords, Some(vec!["batch".to_string()]));
         assert_eq!(req.folder_names.as_deref(), Some("BatchFolder"));
@@ -3871,7 +3981,15 @@ mod keyword_option_tests {
             ("existing_keywords", r#"["beach","sunset"]"#),
             ("existing_face_tags", r#"["Ivo"]"#),
         ]));
-        let req = build_metadata_request(&opts, &PhotoOverrides::default(), &[], "p1", None, None);
+        let req = build_metadata_request(
+            &opts,
+            &PhotoOverrides::default(),
+            opts.metadata_request.requested_fields(),
+            &[],
+            "p1",
+            None,
+            None,
+        );
         assert_eq!(
             req.existing_keywords,
             Some(vec!["beach".to_string(), "sunset".to_string()])
@@ -3892,7 +4010,15 @@ mod keyword_option_tests {
             ("gps_latitude", "43.537"),
             ("gps_longitude", "-7.0409"),
         ]));
-        let req = build_metadata_request(&opts, &PhotoOverrides::default(), &[], "p1", None, None);
+        let req = build_metadata_request(
+            &opts,
+            &PhotoOverrides::default(),
+            opts.metadata_request.requested_fields(),
+            &[],
+            "p1",
+            None,
+            None,
+        );
         let location = req.location_data.expect("a location");
         assert_eq!(location.city.as_deref(), Some("Ribadeo"));
         assert_eq!(location.country.as_deref(), Some("Spain"));
@@ -3911,7 +4037,15 @@ mod keyword_option_tests {
             ("gps_latitude", "43.537"),
             ("gps_longitude", "-7.0409"),
         ]));
-        let req = build_metadata_request(&opts, &PhotoOverrides::default(), &[], "p1", None, None);
+        let req = build_metadata_request(
+            &opts,
+            &PhotoOverrides::default(),
+            opts.metadata_request.requested_fields(),
+            &[],
+            "p1",
+            None,
+            None,
+        );
         let location = req.location_data.expect("a location");
         assert_eq!(location.city.as_deref(), Some("Ribadeo"));
         assert_eq!(location.country.as_deref(), Some("Spain"));
@@ -3940,7 +4074,15 @@ mod keyword_option_tests {
             gps_longitude: Some(11.5755),
             ..Default::default()
         };
-        let req = build_metadata_request(&opts, &overrides, &[], "p1", Some(&file), None);
+        let req = build_metadata_request(
+            &opts,
+            &overrides,
+            opts.metadata_request.requested_fields(),
+            &[],
+            "p1",
+            Some(&file),
+            None,
+        );
         let location = req.location_data.expect("a location");
         assert_eq!(location.city.as_deref(), Some("Ribadeo"));
         assert_eq!(location.country.as_deref(), Some("Spain"));
@@ -3968,7 +4110,15 @@ mod keyword_option_tests {
             country: Some("Spain".to_string()),
             ..Default::default()
         };
-        let req = build_metadata_request(&opts, &overrides, &[], "p1", Some(&file), None);
+        let req = build_metadata_request(
+            &opts,
+            &overrides,
+            opts.metadata_request.requested_fields(),
+            &[],
+            "p1",
+            Some(&file),
+            None,
+        );
         let location = req.location_data.expect("a location");
         assert_eq!(location.city.as_deref(), Some("Sankt Peter-Ording"));
         assert_eq!(location.country.as_deref(), Some("Germany"));
@@ -3982,13 +4132,22 @@ mod keyword_option_tests {
     #[test]
     fn people_switch_is_read_and_defaults_to_what_the_client_sent() {
         let sent = parse_options(&fields(&[("submit_face_tags", "false")]));
-        let req = build_metadata_request(&sent, &PhotoOverrides::default(), &[], "p1", None, None);
+        let req = build_metadata_request(
+            &sent,
+            &PhotoOverrides::default(),
+            sent.metadata_request.requested_fields(),
+            &[],
+            "p1",
+            None,
+            None,
+        );
         assert!(!req.submit_face_tags);
 
         let older_client = parse_options(&fields(&[("submit_keywords", "true")]));
         let req = build_metadata_request(
             &older_client,
             &PhotoOverrides::default(),
+            older_client.metadata_request.requested_fields(),
             &[],
             "p1",
             None,
@@ -4014,6 +4173,7 @@ mod keyword_option_tests {
         let req = build_metadata_request(
             &opts,
             &PhotoOverrides::default(),
+            opts.metadata_request.requested_fields(),
             &[],
             "p1",
             Some(&file),
@@ -4087,7 +4247,15 @@ mod keyword_option_tests {
     #[test]
     fn absent_face_tags_leave_the_request_unchanged() {
         let opts = parse_options(&fields(&[("existing_keywords", r#"["beach"]"#)]));
-        let req = build_metadata_request(&opts, &PhotoOverrides::default(), &[], "p1", None, None);
+        let req = build_metadata_request(
+            &opts,
+            &PhotoOverrides::default(),
+            opts.metadata_request.requested_fields(),
+            &[],
+            "p1",
+            None,
+            None,
+        );
         assert_eq!(req.existing_keywords, Some(vec!["beach".to_string()]));
         assert_eq!(req.existing_face_tags, None);
     }
@@ -4229,7 +4397,8 @@ mod sharp_s_tests {
             ("alt_text", "Große Straße"),
             ("flattened_keywords", "Straße, Fußweg"),
         ]);
-        replace_sharp_s(&mut m);
+        let generated = TextFields::from_names(["title", "caption", "alt_text", "keywords"]);
+        replace_sharp_s(&mut m, generated);
 
         assert_eq!(m["title"], json!("Strasse bei Nacht"));
         assert_eq!(m["caption"], json!("Ein Fussgänger auf der Strasse"));
@@ -4237,11 +4406,26 @@ mod sharp_s_tests {
         assert_eq!(m["flattened_keywords"], json!("Strasse, Fussweg"));
     }
 
+    /// Text the photo had before this run is the user's, not the model's.
+    #[test]
+    fn text_this_run_did_not_generate_is_left_alone() {
+        let mut m = meta(&[
+            ("title", "Straße bei Nacht"),
+            ("caption", "Große Straße"),
+            ("flattened_keywords", "Straße"),
+        ]);
+        replace_sharp_s(&mut m, TextFields::from_names(["title"]));
+        assert_eq!(m["title"], json!("Strasse bei Nacht"));
+        assert_eq!(m["caption"], json!("Große Straße"));
+        assert_eq!(m["flattened_keywords"], json!("Straße"));
+    }
+
     #[test]
     fn the_keyword_tree_stays_valid_json() {
         let tree = json!({"Orte": ["Straße", "Fußweg"]}).to_string();
         let mut m = meta(&[("keywords", tree.as_str())]);
-        replace_sharp_s(&mut m);
+        let generated = TextFields::stored_in(&m);
+        replace_sharp_s(&mut m, generated);
 
         let parsed: Value = serde_json::from_str(m["keywords"].as_str().unwrap())
             .expect("substitution must not break the serialized tree");
@@ -4254,7 +4438,8 @@ mod sharp_s_tests {
         // stored filename too, so a photo called `Straße.jpg` was recorded
         // under a name no file on disk has.
         let mut m = meta(&[("filename", "Straße.jpg"), ("title", "Straße")]);
-        replace_sharp_s(&mut m);
+        let generated = TextFields::stored_in(&m);
+        replace_sharp_s(&mut m, generated);
 
         assert_eq!(m["filename"], json!("Straße.jpg"));
         assert_eq!(m["title"], json!("Strasse"));
@@ -4263,7 +4448,8 @@ mod sharp_s_tests {
     #[test]
     fn text_without_the_character_is_untouched() {
         let mut m = meta(&[("title", "Bridge at night")]);
-        replace_sharp_s(&mut m);
+        let generated = TextFields::stored_in(&m);
+        replace_sharp_s(&mut m, generated);
         assert_eq!(m["title"], json!("Bridge at night"));
     }
 }

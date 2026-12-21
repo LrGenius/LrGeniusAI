@@ -16,6 +16,7 @@ use serde_json::{json, Map, Value};
 use lrg_store::{cleanup, meta, StoreRecord, FACE_TABLE, IMAGE_TABLE};
 
 use crate::state::AppState;
+use crate::text_fields::TextFields;
 
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
@@ -32,6 +33,14 @@ pub fn router() -> Router<Arc<AppState>> {
 
 /// Port of `get_photo_ids_needing_processing` + the option subset that
 /// matters for the delta check (tasks, regenerate_metadata, catalog_id).
+///
+/// With `text_fields` (the text the run would generate), the answer also has
+/// `text_gaps`: the photos that have some text but not all of those fields, and
+/// which ones they lack. They are reported apart from `photo_ids` because
+/// filling them is the user's call: each costs a model request, for a photo an
+/// ordinary run leaves alone. `no_text` lists the photos with no text at all;
+/// the plugin needs it to foresee which of them will have some once it imports
+/// Lightroom's metadata, which it does before the run when asked to.
 async fn check_unprocessed(
     State(state): State<Arc<AppState>>,
     body: Option<Json<Value>>,
@@ -49,7 +58,8 @@ async fn check_unprocessed(
         })
         .unwrap_or_default();
     if photo_ids.is_empty() {
-        return Json(json!({"photo_ids": [], "uuids": []})).into_response();
+        return Json(json!({"photo_ids": [], "uuids": [], "text_gaps": {}, "no_text": []}))
+            .into_response();
     }
 
     // tasks: JSON array, comma string, or list; default ["embeddings"].
@@ -100,6 +110,12 @@ async fn check_unprocessed(
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty());
+    let wanted_text = data
+        .get("text_fields")
+        .and_then(Value::as_array)
+        .filter(|_| compute_metadata && !regenerate_metadata)
+        .map(|names| TextFields::from_names(names.iter().filter_map(Value::as_str)))
+        .unwrap_or_default();
 
     // Which taxonomy head is on disk right now. `None` until BioCLIP has
     // loaded once this process, in which case there is nothing to compare
@@ -135,17 +151,38 @@ async fn check_unprocessed(
 
     let Some(store) = state.store() else {
         // No store bound: everything needs processing (matches empty existing).
-        return Json(json!({"photo_ids": photo_ids, "uuids": photo_ids})).into_response();
+        let no_text: &[String] = if wanted_text.is_empty() {
+            &[]
+        } else {
+            &photo_ids
+        };
+        return Json(json!({
+            "photo_ids": photo_ids, "uuids": photo_ids, "text_gaps": {}, "no_text": no_text,
+        }))
+        .into_response();
     };
 
-    let result: Result<Vec<String>, String> = async {
+    let result: Result<_, String> = async {
         // Single batch query replaces N individual gets (get_images_batch).
         let mut existing: Map<String, Value> = Map::new();
+        let mut text_gaps: Map<String, Value> = Map::new();
+        let mut with_text: std::collections::HashSet<String> = Default::default();
         for (id, m) in store
             .get_meta(IMAGE_TABLE, &photo_ids)
             .await
             .map_err(|e| e.to_string())?
         {
+            // Before the catalog filter: the indexing routes look at the row
+            // whichever catalogs it is in, so a photo this catalog does not
+            // have yet is filled, not generated from scratch.
+            let stored_text = TextFields::stored_in(&m);
+            let missing = wanted_text.without(stored_text);
+            if !stored_text.is_empty() {
+                with_text.insert(id.clone());
+                if !missing.is_empty() {
+                    text_gaps.insert(id.clone(), json!(missing.names()));
+                }
+            }
             if let Some(cat) = catalog_id {
                 if !meta::parse_catalog_ids(&m).contains(cat) {
                     continue;
@@ -246,11 +283,8 @@ async fn check_unprocessed(
                     && has_flag("has_embedding")
                     && embedding_model_current
                     && !genre_current;
-                let has_any_metadata = has_flag("title")
-                    || has_flag("caption")
-                    || has_flag("alt_text")
-                    || has_flag("keywords");
-                let needs_metadata = compute_metadata && (regenerate_metadata || !has_any_metadata);
+                let needs_metadata = compute_metadata
+                    && (regenerate_metadata || TextFields::stored_in(&m).is_empty());
                 // A photo with faces whose readings are missing or from an older
                 // analysis goes through the face pass again once the model is on
                 // disk. Person assignments carry over, and this is how a catalog
@@ -347,18 +381,27 @@ async fn check_unprocessed(
             })
             .cloned()
             .collect();
-        Ok(needing)
+        let no_text: Vec<String> = photo_ids
+            .iter()
+            .filter(|id| !wanted_text.is_empty() && !with_text.contains(*id))
+            .cloned()
+            .collect();
+        Ok((needing, text_gaps, no_text))
     }
     .await;
 
     match result {
-        Ok(needing) => {
+        Ok((needing, text_gaps, no_text)) => {
             log::info!(
-                "check-unprocessed: {} of {} photos need processing",
+                "check-unprocessed: {} of {} photos need processing, {} lack some text",
                 needing.len(),
-                photo_ids.len()
+                photo_ids.len(),
+                text_gaps.len()
             );
-            Json(json!({"photo_ids": needing, "uuids": needing})).into_response()
+            Json(json!({
+                "photo_ids": needing, "uuids": needing, "text_gaps": text_gaps, "no_text": no_text,
+            }))
+            .into_response()
         }
         Err(e) => {
             log::error!("check-unprocessed failed: {e}");
@@ -896,6 +939,26 @@ async fn remove_image(State(state): State<Arc<AppState>>, body: Option<Json<Valu
     }
 }
 
+/// The stored keys behind the `fields` of `/v1/photos/metadata/remove`.
+fn keys_of_fields(fields: &Value) -> Result<Vec<&'static str>, String> {
+    const ALLOWED: &str = "title, caption, alt_text, keywords, species";
+    let names = fields
+        .as_array()
+        .ok_or_else(|| format!("fields must be a list of: {ALLOWED}"))?;
+    let mut keys = Vec::new();
+    for name in names {
+        match name.as_str() {
+            Some("title") => keys.push("title"),
+            Some("caption") => keys.push("caption"),
+            Some("alt_text") => keys.push("alt_text"),
+            Some("keywords") => keys.extend(["keywords", "flattened_keywords"]),
+            Some("species") => keys.extend(super::index_upload::SPECIES_TASK_FIELDS),
+            _ => return Err(format!("unknown field {name}; use: {ALLOWED}")),
+        }
+    }
+    Ok(keys)
+}
+
 async fn remove_metadata(
     State(state): State<Arc<AppState>>,
     body: Option<Json<Value>>,
@@ -920,10 +983,29 @@ async fn remove_metadata(
         return not_found();
     };
 
+    // `fields` narrows the removal to what the user turned down, so text the
+    // photo had before this run survives a discard.
+    let keys = match body.as_ref().and_then(|Json(v)| v.get("fields")) {
+        None | Some(Value::Null) => meta::AI_METADATA_KEYS.to_vec(),
+        Some(fields) => match keys_of_fields(fields) {
+            Ok(keys) => keys,
+            Err(e) => {
+                return (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response();
+            }
+        },
+    };
+
     let clear_table = |record: StoreRecord| {
         let mut metadata = record.metadata;
-        for key in meta::AI_METADATA_KEYS {
-            metadata.remove(key);
+        let generated = TextFields::generated_in(&metadata);
+        for key in &keys {
+            metadata.remove(*key);
+        }
+        // Narrowed, not dropped: another photo on the same row (a virtual
+        // copy) may still be waiting for its review.
+        if metadata.contains_key(meta::GENERATED_FIELDS_FIELD) {
+            let left = generated.without(TextFields::from_names(&keys));
+            metadata.insert(meta::GENERATED_FIELDS_FIELD.into(), json!(left.names()));
         }
         meta::ensure_photo_metadata(&record.id, &mut metadata);
         StoreRecord {
@@ -1134,6 +1216,10 @@ async fn get_photo_data(State(state): State<Arc<AppState>>, body: Option<Json<Va
         "photo_id": photo_id,
         "uuid": photo_id,
         "metadata": metadata_fields,
+        "generated_fields": metadata_dict
+            .get(meta::GENERATED_FIELDS_FIELD)
+            .cloned()
+            .unwrap_or(Value::Null),
         "species": species,
         "aesthetic": aesthetic,
         "edit": edit_recipe,

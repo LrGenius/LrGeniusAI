@@ -54,6 +54,7 @@ fn image_overrides(item: &Value) -> PhotoOverrides {
             Some(Value::Number(n)) => Some(n.to_string()),
             _ => None,
         }),
+        filled_fields: string_array(item, "filled_fields"),
     }
 }
 

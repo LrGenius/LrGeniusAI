@@ -168,7 +168,7 @@ Local AI models can take significantly longer than cloud APIs, especially withou
 - **Symptom:** Analysis completes without errors but no keywords/title/caption appear in Lightroom.
 - **Resolution:**
   1. In the Analyze & Index dialog, confirm **Generate AI metadata** is enabled.
-  2. If **Regenerate all data** is disabled, photos that already have metadata in the backend won't be re-generated. Enable regeneration to force a fresh run.
+  2. With **Keep existing AI data** selected, text a photo already has is not generated again. If a photo has only some of the text, the run asks whether to fill in the empty fields; choose **Fill in empty fields**. Select **Regenerate all** to force a fresh run.
   3. Check that **Apply to Lightroom catalog** (or equivalent write option) is enabled — without it, metadata is generated on the backend but never written to Lightroom.
   4. After generation, you can always use *Retrieve Metadata from Backend* to pull generated data back into Lightroom manually.
 

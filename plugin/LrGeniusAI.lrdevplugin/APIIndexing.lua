@@ -238,6 +238,9 @@ function SearchIndexAPI.analyzeAndIndexPhotoByReference(photoId, filePath, optio
 		-- Ollama and LM Studio are always reached at their default address.
 		server_url = options.server_url,
 		regenerate_metadata = tostring(options.regenerate_metadata ~= false),
+		fill_missing_fields = tostring(options.fill_missing_fields or false),
+		filled_fields = options.filled_fields and JSON:encode(options.filled_fields) or nil,
+		run_id = options.run_id,
 		-- Local-engine tuning. Ignored by every remote provider; changing one
 		-- makes the server reload the local model, so these are settings the
 		-- user adjusts in Plug-in Manager, not per photo.
@@ -322,6 +325,7 @@ function SearchIndexAPI.analyzeAndIndexPhotosByReference(entries, options)
 			folder_names = po.folder_names,
 			exposure_bias = po.exposure_bias,
 			is_raw = po.is_raw,
+			filled_fields = po.filled_fields,
 			location_sublocation = po.location_sublocation,
 			location_city = po.location_city,
 			location_state = po.location_state,
@@ -372,6 +376,8 @@ function SearchIndexAPI.analyzeAndIndexPhotosByReference(entries, options)
 		-- Ollama and LM Studio are always reached at their default address.
 		server_url = options.server_url,
 		regenerate_metadata = tostring(options.regenerate_metadata ~= false),
+		fill_missing_fields = tostring(options.fill_missing_fields or false),
+		run_id = options.run_id,
 		-- Only meaningful when the LLM runs, and only correct when the group
 		-- exists *because* of the LLM. A non-LLM group is sized for decode
 		-- throughput, and forcing that number on the provider would override
@@ -568,8 +574,16 @@ function SearchIndexAPI.analyzeAndIndexPhoto(photoId, filepath, options)
 		table.insert(mimeChunks, { name = "server_url", value = options.server_url })
 	end
 
-	-- Regeneration control: if false, server will only fill missing fields
+	-- Regeneration control: if false, the server skips what a photo already
+	-- has, and with fill_missing_fields generates the text fields it lacks.
 	table.insert(mimeChunks, { name = "regenerate_metadata", value = tostring(options.regenerate_metadata ~= false) })
+	table.insert(mimeChunks, { name = "fill_missing_fields", value = tostring(options.fill_missing_fields or false) })
+	if options.run_id then
+		table.insert(mimeChunks, { name = "run_id", value = options.run_id })
+	end
+	if options.filled_fields then
+		table.insert(mimeChunks, { name = "filled_fields", value = JSON:encode(options.filled_fields) })
+	end
 	SearchIndexAPI._appendLocalEngineChunks(mimeChunks)
 
 	-- Add file. Originals may be RAW/HEIC/etc. — the backend converts them
@@ -681,6 +695,11 @@ local function buildPhotoOptions(photo, photoId, options)
 	local isRaw = Util.isRawPhoto(photo)
 	if isRaw ~= nil then
 		photoOptions.is_raw = isRaw
+	end
+	-- Text the index may not know about: a run that fills gaps must not
+	-- generate over it.
+	if options.fill_missing_fields then
+		photoOptions.filled_fields = TextGaps.inLightroom(photo)
 	end
 	photoOptions.user_context = photo:getPropertyForPlugin(_PLUGIN, "photoContext") or ""
 	photoOptions.photo_id = photoId

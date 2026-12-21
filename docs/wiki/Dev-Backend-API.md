@@ -166,6 +166,9 @@ Indexes a batch of photos sent as multipart file uploads. Generates embeddings a
 | `create_embeddings` | bool | Create SigLIP2 semantic embeddings. Also scores the photo's aesthetic and names its genre (see the `aesthetic` task below) |
 | `detect_faces` | bool | Run face detection on the photo |
 | `regenerate` | bool | Re-process even if data already exists |
+| `fill_missing_fields` | bool | With `regenerate_metadata=false`: also generate the requested text fields (title, caption, alt text, keywords) that are empty on a photo that has some text already. Default false: such a photo is skipped. See *Filling missing text* below |
+| `filled_fields` | string[] | The text fields (`title`, `caption`, `alt_text`) the photo has in Lightroom. A run that fills gaps does not generate them, even when the index does not know the text |
+| `run_id` | string | Names the caller's run. Photos that share an index row (a virtual copy and its master) come by twice in one run; the same `run_id` keeps `generated_fields` complete |
 | `replace_ss` | bool | Rewrite `ß` as `ss` in the generated title, caption, alt text and keywords. Applied after the model answers, and only to those fields — never to the filename |
 | `exposure_bias` | float | Exposure compensation in EV. Stored, and the decisive signal for culling's bracket detection. Omit when the camera did not record it; never default it to 0 |
 | `is_raw` | bool | Whether the original is raw. Stored on the photo so later work (style training above all) can keep raw and rendered originals apart. Omit when unknown |
@@ -185,8 +188,23 @@ naming the people in a private photo to a cloud provider are different
 decisions, and each is expressible without the other.
 
 `/v1/index/photos/by-path` carries `exposure_bias`, `is_raw`, `existing_keywords`,
-`existing_face_tags` and the seven location fields per image inside the `images`
+`existing_face_tags`, `filled_fields` and the seven location fields per image inside the `images`
 array instead, since they are properties of the individual photo.
+
+**Filling missing text.** What a run with the `metadata` task generates for a photo
+(`lrg-api/src/text_fields.rs`, the same rule `/v1/index/unprocessed` reports by):
+
+| The photo | Generated |
+|---|---|
+| any, with `regenerate_metadata=true` | every requested field |
+| no title, caption, alt text or keywords in the index | every requested field |
+| some text in the index, `fill_missing_fields=true` | the requested fields that are empty in the index and not in `filled_fields`; none left means no model request |
+| some text in the index otherwise | nothing |
+
+Text that was not requested from the model is never replaced, even when the model returns it, and
+`replace_ss` leaves it alone too. The run stores the fields it generated as `generated_fields` (an
+empty list when it left the photo's text alone), which `POST /v1/photos/lookup` returns. A second
+request for the same row with the same `run_id` adds to the list instead of replacing it.
 
 **Where the location comes from, in order.** The catalog fields above win,
 because they are the most current — a city corrected in Lightroom is never
@@ -397,6 +415,11 @@ is from another export than this build's, so not comparable with current ones), 
 id), `genre_label` and `genre_confidence`. It is `null` for a photo with neither. It is a block of
 its own, not part of `metadata`, which is text the plug-in lets the user edit.
 
+`metadata` holds all the text the index has for the photo. `generated_fields` lists which of `title`,
+`caption`, `alt_text` and `keywords` the last run with the `metadata` task generated; `null` when no
+such run recorded it. The plug-in uses it after a run that keeps existing data, to leave alone what the
+user has typed into Lightroom since.
+
 ### `GET /v1/photos/thumbnail`
 The photo's stored search-page preview (see *Search-page preview* under
 `POST /v1/index/photos`), `?photo_id=<id>`, as `image/jpeg` with
@@ -475,7 +498,19 @@ producer this build uses*, not merely present:
 
 `regenerate_metadata` overrides all of them.
 
-It redoes only the tasks of that request. Fields written by a task that is *not* in the request — the
+A photo with some text is done for `metadata`, whatever it lacks. To learn what that is, send
+`text_fields`, a list of the fields the run would generate (`title`, `caption`, `alt_text`, `keywords`).
+With the `metadata` task and `regenerate_metadata=false`, the answer then also has
+
+- `text_gaps`: `{"<photo_id>": ["title", ...]}`, the photos that have some text but lack some of those
+  fields, and which ones. They are not in `photo_ids` for that reason, because filling them costs a model
+  request each: the plug-in shows the user how many there are, and sends `fill_missing_fields` only on a
+  yes.
+- `no_text`: the photos with no text at all.
+
+Both are empty without `text_fields`.
+
+`regenerate_metadata` redoes only the tasks of that request. Fields written by a task that is *not* in the request — the
 stored embedding, the species, the AI title, caption and keywords, the catalog membership — are kept: redoing
 `cull` alone does not remove a photo from search.
 
@@ -499,6 +534,10 @@ Removes all data (embeddings, metadata, face data, the search-page preview) for 
 
 ### `POST /v1/photos/metadata/remove`
 Removes only the AI-generated metadata fields for a given `photo_id`, leaving embeddings intact.
+
+`fields` (optional) narrows it to some of `title`, `caption`, `alt_text`, `keywords` and `species`; an
+unknown name or anything but a list is a 400. The plug-in sends it when the user discards a photo in the
+review, so text the photo had before the run stays. `generated_fields` loses the removed names.
 
 ### `POST /v1/photos/catalogs/cleanup`
 The index cleanup: takes photos deleted from a catalog out of its index. The
