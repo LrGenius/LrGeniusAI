@@ -291,6 +291,14 @@ what keeps those cases at a coarse rank instead of a confidently wrong species.
 
 One checkbox each for **Keywords**, **Title**, **Caption**, **Alt Text**.
 
+**Caption** and **Alt Text** are two separate texts, each written into its own
+Lightroom field (*Caption* and *Alt Text* in the Metadata panel). The caption
+is what someone reads next to the photo. The alt text stands in for the photo
+for someone who cannot see it: it describes what is in the frame, where things
+are and how they relate. A screen reader reads both, so with both boxes ticked
+the model is asked not to repeat the caption in the alt text. Each one costs
+the model its own text, so leave the alt text off if you do not need it.
+
 ### Hierarchy & Language
 
 - **Keyword Hierarchy → Enable** — produces category-based keywords instead of

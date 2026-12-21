@@ -336,8 +336,8 @@ async fn a_photo_without_any_text_still_gets_every_field() {
         json!({"fill_missing_fields": true}),
     )
     .await;
-    // Alt text is copied from the caption when both are wanted.
-    assert_eq!(fx.asked(), [["caption", "keywords", "title"]]);
+    // Alt text is asked for in its own right next to the caption (#518).
+    assert_eq!(fx.asked(), [["alt_text", "caption", "keywords", "title"]]);
     assert_eq!(
         fx.photo("p1").await["generated_fields"],
         json!(["title", "caption", "alt_text", "keywords"])

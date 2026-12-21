@@ -292,7 +292,7 @@ impl OpenAiProvider {
         } else {
             None
         };
-        let alt_text = alt_text_from(&parsed, request.generate_alt_text, caption.as_ref());
+        let alt_text = alt_text_from(&parsed, request.generate_alt_text);
         let title = if request.generate_title {
             parsed
                 .get("title")

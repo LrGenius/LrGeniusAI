@@ -128,7 +128,7 @@ impl LocalProvider {
                 .flatten()
         };
         let caption = field("caption", request.generate_caption);
-        let alt_text = alt_text_from(&parsed, request.generate_alt_text, caption.as_ref());
+        let alt_text = alt_text_from(&parsed, request.generate_alt_text);
         let title = field("title", request.generate_title);
         // A requested field the model did not return is a degraded
         // success, not a success: see `missing_field_warning`. This matters

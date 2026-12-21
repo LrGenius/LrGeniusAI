@@ -924,7 +924,7 @@ impl AnthropicProvider {
         };
         let caption = text_field(request.generate_caption, "caption");
         let title = text_field(request.generate_title, "title");
-        let alt_text = alt_text_from(&parsed, request.generate_alt_text, caption.as_ref());
+        let alt_text = alt_text_from(&parsed, request.generate_alt_text);
         // A requested field the model did not return is a degraded success,
         // not a success: see `missing_field_warning`.
         let warning = join_warnings(

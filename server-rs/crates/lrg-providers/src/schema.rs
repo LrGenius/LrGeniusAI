@@ -92,12 +92,16 @@ pub fn prepare_response_structure(request: &MetadataGenerationRequest) -> Value 
         properties.insert("caption".into(), json!({"type": "string"}));
         required.push("caption");
     }
-    // Alt text and caption are near-identical prose for the same photo, and
-    // prose is the most expensive thing the model emits. When both are asked
-    // for, generate the caption once and copy it into `alt_text` after
-    // parsing (see the providers' response assembly). Alt text only gets its
-    // own field when there is no caption to derive it from.
-    if request.generate_alt_text && !request.generate_caption {
+    // Alt text always has a field of its own, even next to a caption. The two
+    // do different jobs: a caption is read beside the photo by someone who
+    // sees it, alt text stands in for the photo for someone who does not, and
+    // a screen reader reads both — so a copy of the caption is heard twice
+    // and adds nothing. It once was derived from the caption to save output
+    // tokens (#246); discussion #518 showed that it also made an alt text the
+    // user asked for in their own prompt impossible, since the schema had no
+    // slot for it. It comes after the caption so the model has written the
+    // caption before it writes what the caption does not say.
+    if request.generate_alt_text {
         properties.insert("alt_text".into(), json!({"type": "string"}));
         required.push("alt_text");
     }
@@ -129,7 +133,7 @@ pub fn prepare_response_structure(request: &MetadataGenerationRequest) -> Value 
 pub const TITLE_MAX_CHARS: u64 = 200;
 /// Longest caption: several paragraphs, far beyond what a prompt asks for.
 pub const CAPTION_MAX_CHARS: u64 = 2000;
-/// Longest alt text, when it is generated on its own rather than copied.
+/// Longest alt text.
 pub const ALT_TEXT_MAX_CHARS: u64 = 1000;
 /// Longest single keyword, alias or translation.
 pub const KEYWORD_MAX_CHARS: u64 = 100;
@@ -368,22 +372,59 @@ mod tests {
     }
 
     #[test]
-    fn alt_text_is_derived_from_caption_when_both_are_requested() {
+    fn caption_and_alt_text_are_separate_fields_when_both_are_requested() {
+        // Discussion #518: with alt text copied from the caption, the two
+        // Lightroom fields always held the same text, whatever the prompt said.
         let mut req = base_request();
         req.generate_caption = true;
         req.generate_alt_text = true;
         let schema = prepare_response_structure(&req);
-        assert_eq!(schema["required"], json!(["caption"]));
-        assert!(schema["properties"].get("alt_text").is_none());
+        assert_eq!(schema["required"], json!(["caption", "alt_text"]));
+        assert_eq!(schema["properties"]["alt_text"]["type"], "string");
     }
 
     #[test]
-    fn alt_text_keeps_its_own_field_without_a_caption() {
+    fn caption_and_alt_text_each_appear_exactly_when_requested() {
+        for (caption, alt_text) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut req = base_request();
+            req.generate_title = true;
+            req.generate_caption = caption;
+            req.generate_alt_text = alt_text;
+            let schema = prepare_response_structure(&req);
+            let mut expected = vec!["title"];
+            if caption {
+                expected.push("caption");
+            }
+            if alt_text {
+                expected.push("alt_text");
+            }
+            assert_eq!(
+                schema["required"],
+                json!(expected),
+                "caption={caption} alt_text={alt_text}"
+            );
+            assert_eq!(
+                schema["properties"].get("caption").is_some(),
+                caption,
+                "caption={caption} alt_text={alt_text}"
+            );
+            assert_eq!(
+                schema["properties"].get("alt_text").is_some(),
+                alt_text,
+                "caption={caption} alt_text={alt_text}"
+            );
+        }
+    }
+
+    #[test]
+    fn strict_openai_schema_keeps_alt_text_next_to_the_caption() {
+        // OpenAI's strict mode is the one that cannot return a field the
+        // schema lacks, so this is where the slot matters most.
         let mut req = base_request();
-        req.generate_title = true;
+        req.generate_caption = true;
         req.generate_alt_text = true;
-        let schema = prepare_response_structure(&req);
-        assert_eq!(schema["required"], json!(["title", "alt_text"]));
-        assert!(schema["properties"].get("caption").is_none());
+        let strict = crate::schema_strict::make_schema_strict(&prepare_response_structure(&req));
+        assert_eq!(strict["required"], json!(["caption", "alt_text"]));
+        assert_eq!(strict["additionalProperties"], json!(false));
     }
 }

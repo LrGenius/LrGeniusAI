@@ -70,8 +70,8 @@ pub fn prepare_gemini_response_schema(request: &MetadataGenerationRequest) -> Va
         properties.insert("caption".into(), json!({"type": "STRING"}));
         required.push("caption");
     }
-    // Derived from `caption` when both are requested — see `schema.rs`.
-    if request.generate_alt_text && !request.generate_caption {
+    // Its own field even next to a caption — see `schema.rs` for why.
+    if request.generate_alt_text {
         properties.insert("alt_text".into(), json!({"type": "STRING"}));
         required.push("alt_text");
     }
@@ -125,6 +125,8 @@ mod tests {
         // part of it (see the module comment for why it matters on Gemini).
         for (title, caption, alt_text, keywords) in [
             (true, true, true, true),
+            (false, true, true, false),
+            (true, true, false, false),
             (true, false, true, false),
             (false, false, false, true),
             (false, false, false, false),
@@ -213,12 +215,12 @@ mod tests {
     }
 
     #[test]
-    fn alt_text_is_derived_from_caption_when_both_are_requested() {
+    fn caption_and_alt_text_are_separate_fields_when_both_are_requested() {
         let mut req = base_request();
         req.generate_caption = true;
         req.generate_alt_text = true;
         let schema = prepare_gemini_response_schema(&req);
-        assert!(schema["properties"].get("caption").is_some());
-        assert!(schema["properties"].get("alt_text").is_none());
+        assert_eq!(schema["required"], json!(["caption", "alt_text"]));
+        assert_eq!(schema["properties"]["alt_text"]["type"], "STRING");
     }
 }

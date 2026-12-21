@@ -24,6 +24,9 @@ struct Fake {
     reject_schema: bool,
     /// Refuse requests without this bearer key.
     require_key: Option<&'static str>,
+    /// The alt text the model answers with, when the schema asks for one;
+    /// `None` is a model that leaves it out.
+    alt_text: Option<&'static str>,
 }
 
 impl Fake {
@@ -61,12 +64,16 @@ async fn chat(
             Json(json!({"error": {"message": "response_format json_schema is not supported"}})),
         );
     }
-    let answer = json!({
+    let mut answer = json!({
         "keywords": ["harbour", "boats"],
         "caption": "Boats in a harbour",
         "title": "Harbour",
-    })
-    .to_string();
+    });
+    let schema = &body["response_format"]["json_schema"]["schema"];
+    if let (Some(alt), Some(_)) = (fake.alt_text, schema["properties"].get("alt_text")) {
+        answer["alt_text"] = json!(alt);
+    }
+    let answer = answer.to_string();
     // Without a schema to hold it to, a model wraps its answer in prose.
     let content = if format == "json_schema" {
         answer
@@ -163,6 +170,67 @@ async fn the_photo_goes_as_a_data_uri_with_the_schema() {
         .as_str()
         .unwrap();
     assert!(image.starts_with("data:image/jpeg;base64,"), "{image}");
+}
+
+/// Discussion #518: with caption and alt text both requested, the schema had
+/// no `alt_text`, the prompt called the caption "also used as alt text", and
+/// both Lightroom fields got the caption.
+#[tokio::test]
+async fn caption_and_alt_text_are_asked_for_and_kept_apart() {
+    let fake = Fake {
+        alt_text: Some("Five small boats moored side by side along a stone quay"),
+        ..Default::default()
+    };
+    let address = serve(fake.clone()).await;
+    let provider = OpenAiCompatibleProvider::custom(&address, None).unwrap();
+    let request = MetadataGenerationRequest {
+        generate_alt_text: true,
+        ..photo_request("m-alt")
+    };
+
+    let response = provider.generate_metadata(&request).await;
+    assert!(response.success, "{:?}", response.error);
+    assert_eq!(response.caption.as_deref(), Some("Boats in a harbour"));
+    assert_eq!(
+        response.alt_text.as_deref(),
+        Some("Five small boats moored side by side along a stone quay")
+    );
+    assert!(response.warning.is_none(), "{:?}", response.warning);
+
+    let (_, body) = &fake.requests()[0];
+    let schema = &body["response_format"]["json_schema"]["schema"];
+    let required: Vec<&str> = schema["required"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        required.contains(&"caption") && required.contains(&"alt_text"),
+        "{required:?}"
+    );
+    let prompt = body.to_string();
+    assert!(!prompt.contains("also used as alt text"), "{prompt}");
+}
+
+/// A model that skips the alt text leaves it empty and says so — it is not
+/// quietly filled with the caption.
+#[tokio::test]
+async fn a_missing_alt_text_is_reported_not_copied_from_the_caption() {
+    let fake = Fake::default();
+    let address = serve(fake).await;
+    let provider = OpenAiCompatibleProvider::custom(&address, None).unwrap();
+    let request = MetadataGenerationRequest {
+        generate_alt_text: true,
+        ..photo_request("m-alt-missing")
+    };
+
+    let response = provider.generate_metadata(&request).await;
+    assert!(response.success, "{:?}", response.error);
+    assert_eq!(response.caption.as_deref(), Some("Boats in a harbour"));
+    assert_eq!(response.alt_text, None);
+    let warning = response.warning.unwrap_or_default();
+    assert!(warning.contains("alt text"), "{warning}");
 }
 
 /// A server that rejects `json_schema` is asked again with a looser format,
