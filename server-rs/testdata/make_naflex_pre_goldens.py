@@ -7,8 +7,9 @@ Needs no model weights and no network — only `transformers`, `numpy`,
 
     uv run --project server-rs/scripts python server-rs/testdata/make_naflex_pre_goldens.py
 
-Pillow is pinned below 13 in the export project (see its pyproject.toml): the
-resize pass order, and with it the 8-bit output, changed in Pillow 13.
+Pillow 13 changed the resize pass order, and with it the 8-bit output of
+tall images; `scripts/pillow_resize_order.py` puts back the order of Pillow
+<= 12, which `lrg-imaging`'s resize follows.
 
 Uses `Siglip2ImageProcessorPil` on purpose: the Rust port mirrors Pillow's
 8-bit resize bit for bit, and the torchvision backend resizes differently.
@@ -17,12 +18,18 @@ grid, checksums over the real patches, and a few raw rows.
 """
 
 import json
+import sys
 from pathlib import Path
 
 import numpy as np
 import torch
 import torch.nn.functional as F
 from transformers.models.siglip2.image_processing_pil_siglip2 import Siglip2ImageProcessorPil
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import pillow_resize_order  # noqa: E402
+
+pillow_resize_order.install()
 
 MAX_NUM_PATCHES = 576  # naflex_pre::MAX_NUM_PATCHES
 POSITION_GRID = 16  # naflex_pre::POSITION_GRID

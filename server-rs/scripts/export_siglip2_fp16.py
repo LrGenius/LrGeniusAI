@@ -59,6 +59,11 @@ import numpy as np
 
 from naflex_towers import MASK_FILL, PATCH_DIM, POSITION_GRID, encode_vision, example_inputs, interp_matrix  # noqa: F401
 
+import pillow_resize_order
+
+# The goldens follow lrg-imaging's resize, which keeps Pillow <= 12's pass order.
+pillow_resize_order.install()
+
 # A bare SIGSEGV with no traceback is otherwise all CI gives us for a native
 # crash in torch/onnxruntime.
 faulthandler.enable()

@@ -49,6 +49,11 @@ import numpy as np
 
 from naflex_towers import POSITION_GRID, encode_vision, example_inputs, interp_matrix
 
+import pillow_resize_order
+
+# The goldens follow lrg-imaging's resize, which keeps Pillow <= 12's pass order.
+pillow_resize_order.install()
+
 faulthandler.enable()
 sys.stdout.reconfigure(line_buffering=True)
 
