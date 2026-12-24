@@ -415,6 +415,28 @@ describe("MetadataManager.getPhotoKeywordHierarchy", function()
 		assert.are.equal("Berlin", hierarchy.Places[1])
 	end)
 
+	-- A shirt number as a keyword stopped a run: each keyword was in the table
+	-- under its name and as a list entry, and "1" is both.
+	it("can be sent as JSON when keywords are numbers", function()
+		local json = require("JSON")
+		local numbers = lrKeyword("Player number", lrKeyword("LrGeniusAI"))
+		local hierarchy = MetadataManager.getPhotoKeywordHierarchy(
+			photoWith({ lrKeyword("1", numbers), lrKeyword("10", numbers), lrKeyword("2") })
+		)
+		assert.are.same({ "1", "10" }, hierarchy["Player number"])
+		assert.has_no.errors(function()
+			json:encode(hierarchy)
+		end)
+
+		-- Even where a number has keywords of its own under it.
+		hierarchy = MetadataManager.getPhotoKeywordHierarchy(
+			photoWith({ lrKeyword("Berlin"), lrKeyword("Goal", lrKeyword("1")) })
+		)
+		local sent = json:decode(json:encode(hierarchy))
+		assert.are.same({ "Goal" }, sent["1"])
+		assert.are.equal("Berlin", sent["2"])
+	end)
+
 	it("returns an empty table for a photo without keywords", function()
 		assert.are.same({}, MetadataManager.getPhotoKeywordHierarchy(photoWith({})))
 		assert.are.same({}, MetadataManager.getPhotoKeywordHierarchy(photoWith(nil)))

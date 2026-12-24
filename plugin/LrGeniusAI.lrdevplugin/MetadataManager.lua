@@ -1598,44 +1598,40 @@ function MetadataManager.getPhotoKeywordHierarchy(photo)
 	local processedKeywords = {}
 	local access = lrKeywordAccess()
 
-	-- Helper function to insert a keyword into the hierarchy following its path
-	local function insertKeywordIntoHierarchy(path)
-		local currentLevel = hierarchy
-		for i, keywordName in ipairs(path) do
-			if i == #path then
-				-- Last level: add keyword name as string in numeric array
-				if currentLevel[keywordName] == nil then
-					currentLevel[keywordName] = {}
-				end
-				-- Only add if it doesn't already exist in the array
-				local alreadyExists = false
-				for _, existingKeyword in ipairs(currentLevel) do
-					if existingKeyword == keywordName then
-						alreadyExists = true
-						break
-					end
-				end
-				if not alreadyExists then
-					table.insert(currentLevel, keywordName)
-				end
-			else
-				-- Intermediate level: create nested table
-				if currentLevel[keywordName] == nil then
-					currentLevel[keywordName] = {}
-				end
-				currentLevel = currentLevel[keywordName]
-			end
-		end
-	end
-
-	-- Process each keyword and build the hierarchy
+	local paths = {}
 	for _, keyword in ipairs(keywords) do
 		local keywordName = keyword:getName()
-
 		-- Only process each keyword once
 		if not processedKeywords[keywordName] then
 			processedKeywords[keywordName] = true
-			insertKeywordIntoHierarchy(MetadataManager.keywordPath(keyword, access))
+			table.insert(paths, MetadataManager.keywordPath(keyword, access))
+		end
+	end
+
+	-- The table the last name of a path goes into, with its parents created.
+	local function levelOf(path)
+		local level = hierarchy
+		for i = 1, #path - 1 do
+			level[path[i]] = level[path[i]] or {}
+			level = level[path[i]]
+		end
+		return level
+	end
+
+	-- All parents first, then the keywords themselves as list entries. A list
+	-- index next to a parent of the same digits ("7") cannot be sent as JSON,
+	-- so those indexes are left out.
+	for _, path in ipairs(paths) do
+		levelOf(path)
+	end
+	for _, path in ipairs(paths) do
+		if #path > 0 then
+			local level = levelOf(path)
+			local index = 1
+			while level[index] ~= nil or level[tostring(index)] ~= nil do
+				index = index + 1
+			end
+			level[index] = path[#path]
 		end
 	end
 
