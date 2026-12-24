@@ -1341,6 +1341,13 @@ isCustomFieldParent = function(keyword, access)
 	return false
 end
 
+-- Whether a keyword is the "Unsorted" category the backend files keywords under
+-- that fit no other one. Asked where categories are filed: at the root and
+-- directly in a plugin container.
+local function isUnsortedCategory(keyword, access)
+	return Util.trim(access.getName(keyword) or ""):lower() == Defaults.unsortedKeywordCategory:lower()
+end
+
 -- Photo counts per keyword, keyed by catalog path. Counting means one catalog
 -- query per keyword, so it is done once per Lightroom session. Staleness is
 -- wanted here: keywords the plugin itself creates mid-run must not change the
@@ -1351,7 +1358,7 @@ local keywordUsageCache = {}
 ---
 -- What the catalog vocabulary leaves out of a root keyword.
 --
--- Three roots are not vocabulary, though they can carry more photos than any
+-- Four roots are not vocabulary, though they can carry more photos than any
 -- keyword of the user's own:
 --   * the taxonomy branch the species model writes (`Defaults.defaultSpeciesKeyword`),
 --     with everything under it. An identified photo carries one keyword per
@@ -1364,6 +1371,8 @@ local keywordUsageCache = {}
 --   * the parent of a custom field's answers, with everything under it: the
 --     field asks for those itself, and a player's number or a "Street" is not
 --     a term for other photos. One inside a container is left out as well.
+--   * the "Unsorted" category, itself only: the name describes no photo, the
+--     keywords in it do. The same inside a container.
 --
 -- Only roots are asked: they are created at the top of the keyword list, so
 -- the same name further down is one the user made.
@@ -1379,7 +1388,7 @@ function MetadataManager.vocabularyRootExclusion(keyword, access)
 	local name = Util.trim(access.getName(keyword) or ""):lower()
 	if name == Defaults.defaultSpeciesKeyword:lower() or isCustomFieldParent(keyword, access) then
 		return "subtree"
-	elseif isTopLevelContainer(keyword, access) then
+	elseif isTopLevelContainer(keyword, access) or isUnsortedCategory(keyword, access) then
 		return "self"
 	end
 	return nil
@@ -1400,6 +1409,10 @@ end
 -- species taxonomy is no category for the LLM either; naming species is the
 -- species model's job.
 --
+-- "Unsorted" is not sent either, with everything under it: the backend adds
+-- that category to every list itself, and one that has grown categories inside
+-- would stop being a place for keywords.
+--
 -- Pure apart from `access`: see `plugin/spec/metadata_manager_spec.lua`.
 --
 -- @param roots table The root keywords (catalog:getKeywords()).
@@ -1411,7 +1424,9 @@ function MetadataManager.catalogKeywordHierarchy(roots, access)
 
 	-- `level` is "root", "container" (directly inside a lifted container) or nil.
 	local function exclusionOf(keyword, level)
-		if level == "root" then
+		if level and isUnsortedCategory(keyword, access) then
+			return "subtree"
+		elseif level == "root" then
 			return MetadataManager.vocabularyRootExclusion(keyword, access)
 		elseif level == "container" and isTopLevelContainer(keyword, access) then
 			return "self"
@@ -1491,7 +1506,10 @@ local function collectKeywordUsage(catalog)
 			if level then
 				local okExclusion, result = LrTasks.pcall(function()
 					if level == "container" then
-						return isCustomFieldParent(keyword, access) and "subtree" or nil
+						if isCustomFieldParent(keyword, access) then
+							return "subtree"
+						end
+						return isUnsortedCategory(keyword, access) and "self" or nil
 					end
 					return MetadataManager.vocabularyRootExclusion(keyword, access)
 				end)
@@ -1525,7 +1543,9 @@ local function collectKeywordUsage(catalog)
 					return keyword:getChildren()
 				end)
 				if okChildren and type(children) == "table" and #children > 0 then
-					traverse(children, exclusion == "self" and "container" or nil)
+					-- "Unsorted" is left out itself as well, but holds no categories.
+					local isContainer = exclusion == "self" and not isUnsortedCategory(keyword, access)
+					traverse(children, isContainer and "container" or nil)
 				end
 			end
 		end

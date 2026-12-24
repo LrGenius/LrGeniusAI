@@ -278,6 +278,10 @@ describe("MetadataManager.vocabularyRootExclusion", function()
 		assert.are.equal("self", exclusion(kw("My AI", { Defaults.topLevelKeywordSynonym }), access))
 	end)
 
+	it("leaves out the Unsorted category but not the keywords in it", function()
+		assert.are.equal("self", exclusion(kw("Unsorted"), access))
+	end)
+
 	it("keeps a root keyword of the user's own", function()
 		assert.is_nil(exclusion(kw("Places"), access))
 		assert.is_nil(exclusion(kw("Speciesism"), access))
@@ -352,6 +356,20 @@ describe("MetadataManager.collectCatalogKeywordNames", function()
 		local names = MetadataManager.collectCatalogKeywordNames(10)
 
 		assert.are.same({ "Dirtbike", "Eichenried", "Motocross" }, names)
+	end)
+
+	it("sends the keywords in Unsorted without the category's name", function()
+		local unsorted = lrKeyword("Unsorted", 9, { lrKeyword("Bokeh", 6) })
+		local nested = lrKeyword("Places", 0, { lrKeyword("Unsorted", 3) })
+		_G.LrApplication.activeCatalog = function()
+			return catalogWith("/vocabulary/unsorted.lrcat", { lrKeyword("LrGeniusAI", 0, { unsorted }) })
+		end
+		assert.are.same({ "Bokeh" }, MetadataManager.collectCatalogKeywordNames(10))
+
+		_G.LrApplication.activeCatalog = function()
+			return catalogWith("/vocabulary/unsorted-nested.lrcat", { nested })
+		end
+		assert.are.same({ "Unsorted" }, MetadataManager.collectCatalogKeywordNames(10))
 	end)
 
 	it("keeps a container name further down the tree, which the user made", function()
@@ -476,6 +494,20 @@ describe("MetadataManager.catalogKeywordHierarchy", function()
 		})
 
 		assert.are.same({ Activities = {}, Animals = {} }, hierarchyOf({ container }, access))
+	end)
+
+	it("does not offer Unsorted, nor what has grown inside it, as a category", function()
+		local unsorted = kw("Unsorted", { kw("Bokeh"), kw("Technique", { kw("Panning") }) })
+		local container = kw("LrGeniusAI", { unsorted, kw("Animals", { kw("Dog") }) })
+
+		assert.are.same({ Animals = {} }, hierarchyOf({ container }, access))
+		assert.are.same({}, hierarchyOf({ unsorted }, access))
+	end)
+
+	it("keeps an Unsorted further down, which is the user's own", function()
+		local places = kw("Places", { kw("Unsorted", { kw("Berlin") }) })
+
+		assert.are.same({ Places = { Unsorted = {} } }, hierarchyOf({ places }, access))
 	end)
 
 	it("merges a container's category into the user's root category of the same name", function()

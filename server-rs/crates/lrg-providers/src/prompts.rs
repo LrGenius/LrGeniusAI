@@ -363,6 +363,13 @@ pub fn prepare_user_prompt_split(request: &MetadataGenerationRequest) -> SplitPr
                      ONLY for categories that genuinely apply to this photo — omit every \
                      other category entirely rather than returning it with an empty list."
                 ));
+                if let Some(unsorted) = labels.unsorted_label() {
+                    context_additions.push(format!(
+                        "Give every keyword the category that describes it. Only when a \
+                         keyword belongs to none of the other categories, put it under \
+                         \"{unsorted}\" instead of forcing it into one that is wrong for it."
+                    ));
+                }
             }
         }
     }
@@ -1250,6 +1257,7 @@ mod tests {
             prompt.contains("omit every other category entirely"),
             "the prompt must tell the model that omission is expected"
         );
+        assert!(prompt.contains("put it under \"Unsorted\""));
     }
 
     #[test]
