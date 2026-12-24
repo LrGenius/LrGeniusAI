@@ -324,6 +324,8 @@ local ENDPOINTS = {
 	-- Browser UI: the pages the plugin opens instead of building them in
 	-- LrView, and the queue they hand catalog work back through.
 	UI_PEOPLE = "/v1/ui/people",
+	CUSTOM_FIELDS = "/v1/custom-fields",
+	UI_CUSTOM_FIELDS = "/v1/ui/custom-fields",
 	UI_SEARCH = "/v1/ui/search",
 	UI_SEARCH_CONTEXT = "/v1/ui/search/context",
 	UI_ACTIONS = "/v1/ui/actions",

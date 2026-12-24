@@ -18,6 +18,7 @@
 
 use serde_json::{json, Map, Value};
 
+use crate::custom_fields;
 use crate::keyword_taxonomy::{CategoryLabels, KeywordLeafEncoding};
 use crate::types::MetadataGenerationRequest;
 
@@ -93,6 +94,10 @@ pub fn prepare_gemini_response_schema(request: &MetadataGenerationRequest) -> Va
         };
         properties.insert("keywords".into(), keywords_schema);
         required.push("keywords");
+    }
+    if let Some(fields) = custom_fields::response_schema(&request.custom_fields, true) {
+        properties.insert(custom_fields::RESPONSE_KEY.into(), fields);
+        required.push(custom_fields::RESPONSE_KEY);
     }
 
     json!({"type": "OBJECT", "properties": properties, "required": required})

@@ -5,6 +5,9 @@ MetadataManager = {}
 local createKeywordSafely
 local findKeywordByNameInParent
 local mergeKeywordSynonyms
+local isTopLevelContainer
+local isCustomFieldParent
+local lrKeywordAccess
 
 -- Session cache bucket for nil parent (cannot use nil as table key).
 local KEYWORD_CACHE_ROOT = {}
@@ -540,6 +543,8 @@ end
 -- A synonym claimed by two different keywords is stored as `false` and never
 -- matches, which removes the ambiguous cases cheaply.
 -- @param catalog LrCatalog
+-- The keywords of custom fields are left out: they say what the field's answer
+-- is, so a generated keyword of the same name must not put a photo there.
 -- @param scope LrKeyword|nil If provided, only keywords under this subtree are indexed.
 -- @return table { byName = {...}, bySynonym = {...} }
 function MetadataManager.buildAliasIndex(catalog, scope)
@@ -588,18 +593,28 @@ function MetadataManager.buildAliasIndex(catalog, scope)
 		end
 	end
 
-	local function walk(keywords)
+	local access = lrKeywordAccess()
+	-- `atTop`: at the root of the keyword list or directly in a container.
+	local function walk(keywords, atTop)
 		if type(keywords) ~= "table" then
 			return
 		end
 		for _, kw in ipairs(keywords) do
-			indexKeyword(kw)
-			if type(kw.getChildren) == "function" then
-				local okChildren, children = LrTasks.pcall(function()
-					return kw:getChildren() or {}
-				end)
-				if okChildren then
-					walk(children)
+			local okField, isField = LrTasks.pcall(function()
+				return atTop and isCustomFieldParent(kw, access)
+			end)
+			if not (okField and isField) then
+				indexKeyword(kw)
+				if type(kw.getChildren) == "function" then
+					local okChildren, children = LrTasks.pcall(function()
+						return kw:getChildren() or {}
+					end)
+					if okChildren then
+						local okTop, isTop = LrTasks.pcall(function()
+							return atTop and isTopLevelContainer(kw, access)
+						end)
+						walk(children, okTop and isTop)
+					end
 				end
 			end
 		end
@@ -621,7 +636,7 @@ function MetadataManager.buildAliasIndex(catalog, scope)
 			roots = kws
 		end
 	end
-	walk(roots)
+	walk(roots, true)
 	return index
 end
 
@@ -996,6 +1011,10 @@ function MetadataManager.showValidationDialog(ctx, photo, response, options)
 	propertyTable.saveCaption = mayCaption and caption ~= nil and caption ~= ""
 	propertyTable.saveAltText = mayAltText and altText ~= nil and altText ~= ""
 	propertyTable.saveSpecies = speciesSummary ~= nil
+	-- Read-only like the species: which answers a field may have is decided in
+	-- its definition, and a correction in the keyword list is respected.
+	local customFieldLines = options.customFieldLines or {}
+	propertyTable.saveCustomFields = #customFieldLines > 0
 
 	-- ── Keyword rows ──────────────────────────────────────────────────────
 	local keywordRows = { spacing = 2 }
@@ -1126,6 +1145,27 @@ function MetadataManager.showValidationDialog(ctx, photo, response, options)
 		)
 	end
 
+	if #customFieldLines > 0 then
+		local rows = {}
+		for _, line in ipairs(customFieldLines) do
+			table.insert(rows, f:static_text({ title = line, width = 500, wrap = true }))
+		end
+		table.insert(
+			rightColumn,
+			f:group_box({
+				title = "Custom fields",
+				fill_horizontal = 1,
+				f:row({
+					f:checkbox({
+						value = bind("saveCustomFields"),
+						title = "Save custom fields",
+					}),
+					f:column(rows),
+				}),
+			})
+		)
+	end
+
 	-- ── Dialog layout ─────────────────────────────────────────────────────
 	local dialogView = f:row({
 		bind_to_object = propertyTable,
@@ -1194,6 +1234,7 @@ function MetadataManager.showValidationDialog(ctx, photo, response, options)
 	-- identification to offer, so a caller can simply ask "should I write the
 	-- species?" without re-deriving whether the box was even shown.
 	results.saveSpecies = propertyTable.saveSpecies
+	results.saveCustomFields = propertyTable.saveCustomFields
 	results.skipFromHere = propertyTable.skipFromHere
 
 	return result, results
@@ -1209,7 +1250,7 @@ end
 -- container it creates or reuses, so it also catches one the prefs never saw
 -- (prefs reset, a catalog shared between machines). Names are compared without
 -- case or surrounding spaces, so a container typed as "lrgeniusai" still counts.
-local function isTopLevelContainer(keyword, access)
+isTopLevelContainer = function(keyword, access)
 	local name = Util.trim(access.getName(keyword) or ""):lower()
 	for _, known in ipairs(access.topLevelNames or {}) do
 		if type(known) == "string" and Util.trim(known):lower() == name then
@@ -1262,7 +1303,7 @@ end
 
 -- LrKeyword-backed accessors for MetadataManager.keywordPath and
 -- MetadataManager.vocabularyRootExclusion.
-local function lrKeywordAccess()
+lrKeywordAccess = function()
 	return {
 		getName = function(keyword)
 			return keyword:getName()
@@ -1278,7 +1319,26 @@ local function lrKeywordAccess()
 			return ok and synonyms or nil
 		end,
 		topLevelNames = prefs.knownTopLevelKeywords,
+		customFieldNames = prefs.knownCustomFieldKeywords,
 	}
+end
+
+---
+-- Whether a keyword holds the answers of a custom field. Only asked of
+-- keywords at the root or directly in a plugin container, which is where
+-- MetadataManager.applyCustomFields files them.
+--
+-- By name (`prefs.knownCustomFieldKeywords`) and not by a synonym like the
+-- container's: the user can choose a keyword of their own as the parent, and
+-- a synonym on it could end up in exported files.
+isCustomFieldParent = function(keyword, access)
+	local name = Util.trim(access.getName(keyword) or ""):lower()
+	for _, known in ipairs(access.customFieldNames or {}) do
+		if type(known) == "string" and Util.trim(known):lower() == name then
+			return true
+		end
+	end
+	return false
 end
 
 -- Photo counts per keyword, keyed by catalog path. Counting means one catalog
@@ -1291,7 +1351,7 @@ local keywordUsageCache = {}
 ---
 -- What the catalog vocabulary leaves out of a root keyword.
 --
--- Two roots are not vocabulary, though both can carry more photos than any
+-- Three roots are not vocabulary, though they can carry more photos than any
 -- keyword of the user's own:
 --   * the taxonomy branch the species model writes (`Defaults.defaultSpeciesKeyword`),
 --     with everything under it. An identified photo carries one keyword per
@@ -1301,8 +1361,11 @@ local keywordUsageCache = {}
 --   * a plugin container ("LrGeniusAI", ...), itself only: its name describes
 --     no photo (see MetadataManager.keywordPath), but the generated keywords
 --     under it are the vocabulary.
+--   * the parent of a custom field's answers, with everything under it: the
+--     field asks for those itself, and a player's number or a "Street" is not
+--     a term for other photos. One inside a container is left out as well.
 --
--- Only roots are asked: both are created at the top of the keyword list, so
+-- Only roots are asked: they are created at the top of the keyword list, so
 -- the same name further down is one the user made.
 --
 -- Exposed for the headless tests in `plugin/spec`; not part of the module's
@@ -1314,7 +1377,7 @@ local keywordUsageCache = {}
 --   "self" to leave out the root but keep its children, nil to keep both.
 function MetadataManager.vocabularyRootExclusion(keyword, access)
 	local name = Util.trim(access.getName(keyword) or ""):lower()
-	if name == Defaults.defaultSpeciesKeyword:lower() then
+	if name == Defaults.defaultSpeciesKeyword:lower() or isCustomFieldParent(keyword, access) then
 		return "subtree"
 	elseif isTopLevelContainer(keyword, access) then
 		return "self"
@@ -1352,6 +1415,8 @@ function MetadataManager.catalogKeywordHierarchy(roots, access)
 			return MetadataManager.vocabularyRootExclusion(keyword, access)
 		elseif level == "container" and isTopLevelContainer(keyword, access) then
 			return "self"
+		elseif level == "container" and isCustomFieldParent(keyword, access) then
+			return "subtree"
 		end
 		return nil
 	end
@@ -1418,12 +1483,16 @@ local function collectKeywordUsage(catalog)
 	local visited = 0
 	local access = lrKeywordAccess()
 
-	local function traverse(keywords, atRoot)
+	-- `level` is "root", "container" (directly inside a plugin container) or nil.
+	local function traverse(keywords, level)
 		for _, keyword in ipairs(keywords) do
 			-- A root that cannot be read is kept: the filter only saves slots.
 			local exclusion
-			if atRoot then
+			if level then
 				local okExclusion, result = LrTasks.pcall(function()
+					if level == "container" then
+						return isCustomFieldParent(keyword, access) and "subtree" or nil
+					end
 					return MetadataManager.vocabularyRootExclusion(keyword, access)
 				end)
 				exclusion = okExclusion and result or nil
@@ -1456,7 +1525,7 @@ local function collectKeywordUsage(catalog)
 					return keyword:getChildren()
 				end)
 				if okChildren and type(children) == "table" and #children > 0 then
-					traverse(children, false)
+					traverse(children, exclusion == "self" and "container" or nil)
 				end
 			end
 		end
@@ -1466,7 +1535,7 @@ local function collectKeywordUsage(catalog)
 		return catalog:getKeywords()
 	end)
 	if okTop and type(topKeywords) == "table" then
-		traverse(topKeywords, true)
+		traverse(topKeywords, "root")
 	end
 	return entries
 end
@@ -1529,44 +1598,40 @@ function MetadataManager.getPhotoKeywordHierarchy(photo)
 	local processedKeywords = {}
 	local access = lrKeywordAccess()
 
-	-- Helper function to insert a keyword into the hierarchy following its path
-	local function insertKeywordIntoHierarchy(path)
-		local currentLevel = hierarchy
-		for i, keywordName in ipairs(path) do
-			if i == #path then
-				-- Last level: add keyword name as string in numeric array
-				if currentLevel[keywordName] == nil then
-					currentLevel[keywordName] = {}
-				end
-				-- Only add if it doesn't already exist in the array
-				local alreadyExists = false
-				for _, existingKeyword in ipairs(currentLevel) do
-					if existingKeyword == keywordName then
-						alreadyExists = true
-						break
-					end
-				end
-				if not alreadyExists then
-					table.insert(currentLevel, keywordName)
-				end
-			else
-				-- Intermediate level: create nested table
-				if currentLevel[keywordName] == nil then
-					currentLevel[keywordName] = {}
-				end
-				currentLevel = currentLevel[keywordName]
-			end
-		end
-	end
-
-	-- Process each keyword and build the hierarchy
+	local paths = {}
 	for _, keyword in ipairs(keywords) do
 		local keywordName = keyword:getName()
-
 		-- Only process each keyword once
 		if not processedKeywords[keywordName] then
 			processedKeywords[keywordName] = true
-			insertKeywordIntoHierarchy(MetadataManager.keywordPath(keyword, access))
+			table.insert(paths, MetadataManager.keywordPath(keyword, access))
+		end
+	end
+
+	-- The table the last name of a path goes into, with its parents created.
+	local function levelOf(path)
+		local level = hierarchy
+		for i = 1, #path - 1 do
+			level[path[i]] = level[path[i]] or {}
+			level = level[path[i]]
+		end
+		return level
+	end
+
+	-- All parents first, then the keywords themselves as list entries. A list
+	-- index next to a parent of the same digits ("7") cannot be sent as JSON,
+	-- so those indexes are left out.
+	for _, path in ipairs(paths) do
+		levelOf(path)
+	end
+	for _, path in ipairs(paths) do
+		if #path > 0 then
+			local level = levelOf(path)
+			local index = 1
+			while level[index] ~= nil or level[tostring(index)] ~= nil do
+				index = index + 1
+			end
+			level[index] = path[#path]
 		end
 	end
 
@@ -1815,6 +1880,132 @@ function MetadataManager.applySpecies(photo, species, options)
 		)
 	end
 
+	return warnings
+end
+
+---
+-- What a photo's custom field answers would change about its keywords.
+--
+-- @param photo LrPhoto
+-- @param answers table|nil `custom_fields` of the photo data
+-- @param options table `fields`, `runId` or `force` (see CustomFields.plan),
+--   `useTopLevelKeyword`, `topLevelKeyword`
+-- @return table The plan of CustomFields.plan
+-- @return table The photo's keywords by lowercase parent name: arrays of
+--   { name, keyword }
+function MetadataManager.planCustomFields(photo, answers, options)
+	local topName = options.useTopLevelKeyword and Util.trim(options.topLevelKeyword or "LrGeniusAI"):lower() or nil
+	local byParent = {}
+	for _, keyword in ipairs(photo:getRawMetadata("keywords") or {}) do
+		local parent = keyword:getParent()
+		local top = parent and parent:getParent()
+		local filedHere
+		if topName then
+			filedHere = top and not top:getParent() and Util.trim(top:getName()):lower() == topName
+		else
+			filedHere = parent and not top
+		end
+		if filedHere then
+			local parentKey = Util.trim(parent:getName()):lower()
+			byParent[parentKey] = byParent[parentKey] or {}
+			table.insert(byParent[parentKey], { name = keyword:getName(), keyword = keyword })
+		end
+	end
+	local plan = CustomFields.plan(options.fields, answers, function(parentName)
+		local names = {}
+		for _, entry in ipairs(byParent[parentName:lower()] or {}) do
+			table.insert(names, entry.name)
+		end
+		return names
+	end, options)
+	return plan, byParent
+end
+
+---
+-- Writes a photo's custom field answers as keywords, `<container> > <parent of
+-- the field> > <value>`, and takes the ones they replace off the photo.
+--
+-- Not through addKeywordRecursively: the answer is a value the user chose, so
+-- it is never folded into a similar keyword elsewhere.
+--
+-- @param photo LrPhoto
+-- @param answers table|nil `custom_fields` of the photo data
+-- @param options table As for planCustomFields, plus `keywordSessionCache`
+-- @return table List of warnings for the user
+function MetadataManager.applyCustomFields(photo, answers, options)
+	local warnings = {}
+	if type(answers) ~= "table" or #(options.fields or {}) == 0 then
+		return warnings
+	end
+	local plan, byParent = MetadataManager.planCustomFields(photo, answers, options)
+	if not CustomFields.hasChanges(plan) then
+		return warnings
+	end
+
+	local sessionCache = options.keywordSessionCache
+	local catalog = LrApplication.activeCatalog()
+	local function warn(what, name)
+		table.insert(warnings, "Custom fields: " .. what .. ' "' .. tostring(name) .. '".')
+	end
+
+	local function add(entry)
+		local top = nil
+		if options.useTopLevelKeyword then
+			local topName = options.topLevelKeyword or "LrGeniusAI"
+			top = createKeywordSafely(catalog, topName, { Defaults.topLevelKeywordSynonym }, false, nil, sessionCache)
+			if not top then
+				-- Without the container the answers would land at the root.
+				warn("could not create the keyword", topName)
+				return
+			end
+			mergeKeywordSynonyms(top, { Defaults.topLevelKeywordSynonym })
+			Util.appendToPrefsList(prefs, "knownTopLevelKeywords", topName)
+		end
+		local parent = createKeywordSafely(catalog, entry.parent, {}, false, top, sessionCache)
+		if not parent then
+			warn("could not create the keyword", entry.parent)
+			return
+		end
+		Util.appendToPrefsList(prefs, "knownCustomFieldKeywords", entry.parent)
+		for _, value in ipairs(entry.add) do
+			local keyword = createKeywordSafely(catalog, value, {}, true, parent, sessionCache)
+			local ok, err = keyword ~= nil, nil
+			if keyword then
+				ok, err = LrTasks.pcall(function()
+					photo:addKeyword(keyword)
+				end)
+			end
+			if not ok then
+				log:error("Could not add custom field keyword: " .. tostring(err))
+				warn("could not add the keyword", entry.parent .. " > " .. value)
+			end
+		end
+	end
+
+	local write = catalog:withWriteAccessDo("Save custom fields", function()
+		for _, entry in ipairs(plan) do
+			for _, name in ipairs(entry.remove) do
+				for _, present in ipairs(byParent[entry.parent:lower()] or {}) do
+					if present.name == name then
+						local ok, err = LrTasks.pcall(function()
+							photo:removeKeyword(present.keyword)
+						end)
+						if not ok then
+							log:error("Could not remove custom field keyword: " .. tostring(err))
+							warn("could not remove the earlier keyword", entry.parent .. " > " .. name)
+						end
+					end
+				end
+			end
+			if #entry.add > 0 then
+				add(entry)
+			end
+		end
+	end, Defaults.catalogWriteAccessOptions)
+	if write == "aborted" then
+		log:error("Saving the custom fields was aborted: the catalog was busy")
+		table.insert(warnings, "The custom fields were not saved: " .. catalogBusy() .. RETRIEVE_HINT)
+	end
 	return warnings
 end
 

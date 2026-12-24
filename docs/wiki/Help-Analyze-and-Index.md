@@ -299,6 +299,46 @@ are and how they relate. A screen reader reads both, so with both boxes ticked
 the model is asked not to repeat the caption in the alt text. Each one costs
 the model its own text, so leave the alt text off if you do not need it.
 
+### Custom fields
+
+A custom field is a question of your own about every photo, with the answers
+you allow: which of nine genres it belongs to, which team is playing, the
+number on a player's shirt, the kind of room. The answer is written as a
+keyword, so you can filter and build smart collections on it.
+
+**Set the fields up.** Click *Edit...* next to **Custom fields**, or choose
+*Library → Plug-in Extras → Custom Fields...*. The page opens in your browser.
+Fields are kept in sets, such as one for travel and one for sports; start from
+a template or from an empty set, and press **Save**. Each field has:
+
+- **A name and an instruction**: what the AI should look at.
+- **The kind of answer**: *one value of a list*, *several values of a list*, or
+  *short text or number*, for things that are read off the photo.
+- **The values**, each with an optional explanation of when it applies. Two
+  values that are easily confused, such as "People" and "Portraits", need one.
+  You can paste a list, one value per line. Untick **Keyword** for an answer
+  you do not want on your photos, such as "Nobody".
+- **May stay empty**: the AI may say that nothing fits. Without it, it has to
+  pick a value for every photo, even where none is right.
+- **Keywords under**: the parent keyword. Empty means the name of the field.
+
+**Use them.** Choose the set next to **Custom fields** and start the run. If
+you added a set while the dialog was open, press *Reload* first. To ask only
+your own questions, untick Keywords, Title, Caption and Alt Text. Photos that
+already have text are included; a photo is asked again only when it has no
+valid answer yet, or with *Regenerate all*.
+
+**What is written.** The answer goes to *parent keyword > value*, under the
+top-level keyword if you use one. A new answer replaces the one LrGeniusAI
+wrote before. If you replaced it with another value of the list yourself, yours
+stays, and a field with one value then writes nothing beside it. An answer that is not on your list is
+never written: the run reports it and the earlier keyword stays. When you
+rename the parent keyword, keywords already written stay where they are.
+
+The AI sees a reduced version of the photo, so small numbers far away may be
+unreadable. Try a set on a few photos before a large run. Each field and value
+also makes the request longer; a set can have 20 fields, a list 100 values.
+
 ### Hierarchy & Language
 
 - **Keyword Hierarchy → Enable** — produces category-based keywords instead of

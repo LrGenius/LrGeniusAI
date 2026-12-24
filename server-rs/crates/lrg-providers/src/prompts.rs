@@ -312,6 +312,9 @@ pub fn prepare_user_prompt_split(request: &MetadataGenerationRequest) -> SplitPr
             if request.generate_keywords {
                 p.push_str("* Keywords\n");
             }
+            if !request.custom_fields.is_empty() {
+                p.push_str("* Answers to the questions below\n");
+            }
             p
         }
     };
@@ -439,6 +442,8 @@ pub fn prepare_user_prompt_split(request: &MetadataGenerationRequest) -> SplitPr
                 .to_string(),
         );
     }
+
+    context_additions.extend(crate::custom_fields::prompt_text(&request.custom_fields));
 
     // --- per-photo context: everything below changes from photo to photo ---
 

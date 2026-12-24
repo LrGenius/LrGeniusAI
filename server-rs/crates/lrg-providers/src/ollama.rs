@@ -7,10 +7,11 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use crate::custom_fields::read_answers;
 use crate::edit_recipe::{normalize_edit_recipe, openai_edit_recipe_schema};
 use crate::image_encode::image_to_base64;
 use crate::keyword_taxonomy::KeywordLeafEncoding;
-use crate::normalize::{alt_text_from, missing_field_warning, normalize_keywords};
+use crate::normalize::{alt_text_from, join_warnings, missing_field_warning, normalize_keywords};
 use crate::prompts::{
     prepare_edit_system_prompt, prepare_edit_user_prompt, prepare_system_prompt,
     prepare_user_prompt,
@@ -315,6 +316,7 @@ fn build_success(
         None
     };
     let alt_text = alt_text_from(parsed, request.generate_alt_text);
+    let (custom_fields, custom_fields_warning) = read_answers(&request.custom_fields, parsed);
     let title = if request.generate_title {
         parsed
             .get("title")
@@ -339,9 +341,10 @@ fn build_success(
         caption,
         title,
         alt_text,
+        custom_fields,
         input_tokens: 0,
         output_tokens: 0,
         error: None,
-        warning,
+        warning: join_warnings(warning, custom_fields_warning),
     }
 }

@@ -63,6 +63,10 @@ return {
 			file = "TaskChat.lua",
 		},
 		{
+			title = "Custom Fields...",
+			file = "TaskCustomFields.lua",
+		},
+		{
 			title = LOC("$$$/LrGeniusAI/Menu/FindSimilarFaces=Find Similar Faces..."),
 			file = "TaskFindSimilarFaces.lua",
 		},
@@ -108,6 +112,10 @@ return {
 		{
 			title = "Chat with Your Catalog...",
 			file = "TaskChat.lua",
+		},
+		{
+			title = "Custom Fields...",
+			file = "TaskCustomFields.lua",
 		},
 		{
 			title = LOC("$$$/LrGeniusAI/Menu/FindSimilarFaces=Find Similar Faces..."),

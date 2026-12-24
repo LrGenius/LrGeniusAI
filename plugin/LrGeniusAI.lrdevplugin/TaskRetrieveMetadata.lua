@@ -22,6 +22,7 @@ local function showRetrieveMetadataDialog(ctx)
 	props.applyTitle = prefs.applyTitle ~= false -- default true
 	props.applyCaption = prefs.applyCaption ~= false -- default true
 	props.applyAltText = prefs.applyAltText ~= false -- default true
+	props.applyCustomFields = prefs.applyCustomFields ~= false -- default true
 	props.useTopLevelKeyword = prefs.useTopLevelKeyword ~= false -- default true
 	props.topLevelKeyword = prefs.topLevelKeyword or "LrGeniusAI"
 
@@ -77,6 +78,10 @@ local function showRetrieveMetadataDialog(ctx)
 				f:checkbox({
 					value = bind("applyAltText"),
 					title = LOC("$$$/LrGeniusAI/RetrieveMetadata/AltText=Alt Text"),
+				}),
+				f:checkbox({
+					value = bind("applyCustomFields"),
+					title = "Custom fields",
 				}),
 			}),
 		}),
@@ -138,6 +143,7 @@ local function showRetrieveMetadataDialog(ctx)
 		prefs.applyTitle = props.applyTitle
 		prefs.applyCaption = props.applyCaption
 		prefs.applyAltText = props.applyAltText
+		prefs.applyCustomFields = props.applyCustomFields
 		prefs.retrieveEnableValidation = props.enableValidation
 		prefs.retrieveAppendMetadata = props.appendMetadata
 		prefs.useTopLevelKeyword = props.useTopLevelKeyword
@@ -153,6 +159,7 @@ local function showRetrieveMetadataDialog(ctx)
 			applyTitle = props.applyTitle,
 			applyCaption = props.applyCaption,
 			applyAltText = props.applyAltText,
+			applyCustomFields = props.applyCustomFields,
 			enableValidation = props.enableValidation,
 			appendMetadata = props.appendMetadata,
 			useTopLevelKeyword = props.useTopLevelKeyword,
@@ -180,6 +187,23 @@ LrTasks.startAsyncTask(function()
 			log:info("Retrieve metadata task canceled by user")
 			return
 		end
+
+		-- Read whether or not the answers are to be written: the photos' stored
+		-- keywords contain the fields' keywords too, and those must not come
+		-- back from there.
+		local sets, setsErr = SearchIndexAPI.getCustomFieldSets()
+		if not sets then
+			ErrorHandler.handleError("The custom fields could not be loaded", setsErr)
+			return
+		end
+		local customFieldOptions = {
+			fields = CustomFields.allFields(sets),
+			-- Retrieving writes what the index has, whichever run it is from.
+			force = true,
+			useTopLevelKeyword = options.useTopLevelKeyword,
+			topLevelKeyword = options.topLevelKeyword,
+			keywordSessionCache = {},
+		}
 
 		-- Created before the scope is resolved, not after. Collecting the "all"
 		-- scope walks the whole catalog, and with the scope created afterwards
@@ -262,11 +286,28 @@ LrTasks.startAsyncTask(function()
 					if retrievedData.warning then
 						table.insert(backendWarnings, fileName .. ": " .. tostring(retrievedData.warning))
 					end
+					if retrievedData.metadata then
+						retrievedData.metadata.keywords = CustomFields.withoutFieldKeywords(
+							retrievedData.metadata.keywords,
+							customFieldOptions.fields
+						)
+					end
 					-- Validate if requested and not skipped
 					local shouldApply = true
 					local validatedData = nil
 					local result = nil
 					if options.enableValidation and not skipValidation then
+						if options.applyCustomFields then
+							options.customFieldLines = CustomFields.lines(
+								(
+									MetadataManager.planCustomFields(
+										photo,
+										retrievedData.custom_fields,
+										customFieldOptions
+									)
+								)
+							)
+						end
 						result, validatedData = MetadataManager.showValidationDialog(ctx, photo, retrievedData, options)
 
 						if result == "ok" then
@@ -278,7 +319,11 @@ LrTasks.startAsyncTask(function()
 							shouldApply = false
 							validatedData = nil
 							-- Clear only metadata so the photo stays in the index and can be regenerated later
-							SearchIndexAPI.removePhotoMetadata(photoId)
+							local hasAnswers = next(retrievedData.custom_fields or {}) ~= nil
+							SearchIndexAPI.removePhotoMetadata(
+								photoId,
+								TextGaps.discarded(retrievedData, true, true, hasAnswers)
+							)
 							local rejected, rejectErr =
 								Util.addPhotoToRejectedDescriptionsCollection(photo, Defaults.catalogWriteAccessOptions)
 							if not rejected then
@@ -303,6 +348,16 @@ LrTasks.startAsyncTask(function()
 							MetadataManager.applyMetadata(photo, retrievedData, validatedData, options)
 						for _, warning in ipairs(metadataWarnings or {}) do
 							table.insert(backendWarnings, fileName .. ": " .. warning)
+						end
+						if options.applyCustomFields and (validatedData == nil or validatedData.saveCustomFields) then
+							local fieldWarnings = MetadataManager.applyCustomFields(
+								photo,
+								retrievedData.custom_fields,
+								customFieldOptions
+							)
+							for _, warning in ipairs(fieldWarnings) do
+								table.insert(backendWarnings, fileName .. ": " .. warning)
+							end
 						end
 						-- Species rides along, but only into the metadata
 						-- fields: this is the path that backfills photos

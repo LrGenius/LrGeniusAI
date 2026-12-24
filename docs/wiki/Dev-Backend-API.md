@@ -31,8 +31,8 @@ the MCP tools and the chat call in-process.
 - **Without the token:** `GET /ping`, `GET /version` and `POST /version/check`
   (a plugin must learn what it is talking to, and that it is too old, before
   it can get in), `/mcp` and `/v1/chat/*` (they check their own tokens), and
-  the HTML of `GET /v1/ui/people`, `GET /v1/ui/search` and `GET /v1/ui/chat`
-  (a browser cannot add a header when it opens an address; the page holds no
+  the HTML of `GET /v1/ui/people`, `GET /v1/ui/search`,
+  `GET /v1/ui/custom-fields` and `GET /v1/ui/chat` (a browser cannot add a header when it opens an address; the page holds no
   data, takes the token from the `#fragment` and sends it itself). Only the
   HTML: what the search page shows — the context the plugin posts, the
   results, the previews of `GET /v1/photos/thumbnail` — needs the token like
@@ -169,6 +169,7 @@ Indexes a batch of photos sent as multipart file uploads. Generates embeddings a
 | `fill_missing_fields` | bool | With `regenerate_metadata=false`: also generate the requested text fields (title, caption, alt text, keywords) that are empty on a photo that has some text already. Default false: such a photo is skipped. See *Filling missing text* below |
 | `filled_fields` | string[] | The text fields (`title`, `caption`, `alt_text`) the photo has in Lightroom. A run that fills gaps does not generate them, even when the index does not know the text |
 | `run_id` | string | Names the caller's run. Photos that share an index row (a virtual copy and its master) come by twice in one run; the same `run_id` keeps `generated_fields` complete |
+| `custom_fields` | JSON list | The user's own questions for the `metadata` task, see *Custom fields*. An unusable definition is a 400 that names the field |
 | `replace_ss` | bool | Rewrite `ß` as `ss` in the generated title, caption, alt text and keywords. Applied after the model answers, and only to those fields — never to the filename |
 | `exposure_bias` | float | Exposure compensation in EV. Stored, and the decisive signal for culling's bracket detection. Omit when the camera did not record it; never default it to 0 |
 | `is_raw` | bool | Whether the original is raw. Stored on the photo so later work (style training above all) can keep raw and rendered originals apart. Omit when unknown |
@@ -205,6 +206,28 @@ Text that was not requested from the model is never replaced, even when the mode
 `replace_ss` leaves it alone too. The run stores the fields it generated as `generated_fields` (an
 empty list when it left the photo's text alone), which `POST /v1/photos/lookup` returns. A second
 request for the same row with the same `run_id` adds to the list instead of replacing it.
+
+**Custom fields.** Questions of the user's own, each with the answers the user allows
+(`lrg-providers/src/custom_fields.rs`). Each entry of `custom_fields`:
+
+| Key | Meaning |
+|---|---|
+| `id` | Stays the same when the field is renamed; answers are stored under it |
+| `name`, `instruction` | What the model is asked |
+| `kind` | `one_of` (one value of the list), `many_of` (any number of them) or `text` (short answers read off the photo) |
+| `values` | For the two lists: `[{"name": …, "definition": …}]`, at most 100; `definition` is optional |
+| `allow_empty` | Whether "nothing" is an answer, default true. With `false` the model has to pick something |
+| `digits_only`, `max_length` | For `text`: what counts as an answer |
+| `parent_keyword`, `values[].keyword` | For the plugin only: the keyword the answers are filed under (empty: the field's name), and whether a value is written as one (default true) |
+
+A run can have 20 fields. The answers come in a `fields` object of the response schema, apart from the
+keywords, and are checked again whatever the provider enforced: an answer that is not allowed is not
+stored, the field keeps its earlier one, and the response's `warnings` say so.
+
+A field is asked for when the photo has no stored answer to it, or one that is no longer on the list,
+or with `regenerate_metadata=true`. `fill_missing_fields` does not matter here: a photo that has all its
+text still gets the fields picked for the run. With all `generate_*` text switches off, the fields are
+all the model is asked.
 
 **Where the location comes from, in order.** The catalog fields above win,
 because they are the most current — a city corrected in Lightroom is never
@@ -420,6 +443,10 @@ its own, not part of `metadata`, which is text the plug-in lets the user edit.
 such run recorded it. The plug-in uses it after a run that keeps existing data, to leave alone what the
 user has typed into Lightroom since.
 
+`custom_fields` holds the answers to the user's custom fields by field id: `name`, `values` (empty when
+nothing applied), `previous` (the answer this one replaced, so a client can tell its own old keyword from
+one the user corrected) and `run` (the `run_id` that gave it). An empty object without any.
+
 ### `GET /v1/photos/thumbnail`
 The photo's stored search-page preview (see *Search-page preview* under
 `POST /v1/index/photos`), `?photo_id=<id>`, as `image/jpeg` with
@@ -510,6 +537,10 @@ With the `metadata` task and `regenerate_metadata=false`, the answer then also h
 
 Both are empty without `text_fields`.
 
+`custom_fields` (optional, as for indexing) also reports photos that lack a valid answer to one of the
+fields. Send `text_fields: []` with it for a run without text, or photos without any text count as
+unprocessed too.
+
 `regenerate_metadata` redoes only the tasks of that request. Fields written by a task that is *not* in the request — the
 stored embedding, the species, the AI title, caption and keywords, the catalog membership — are kept: redoing
 `cull` alone does not remove a photo from search.
@@ -535,8 +566,10 @@ Removes all data (embeddings, metadata, face data, the search-page preview) for 
 ### `POST /v1/photos/metadata/remove`
 Removes only the AI-generated metadata fields for a given `photo_id`, leaving embeddings intact.
 
-`fields` (optional) narrows it to some of `title`, `caption`, `alt_text`, `keywords` and `species`; an
-unknown name or anything but a list is a 400. The plug-in sends it when the user discards a photo in the
+`fields` (optional) narrows it to some of `title`, `caption`, `alt_text`, `keywords`, `species` and
+`custom_fields`; an unknown name or anything but a list is a 400. `custom_fields` takes back the answers
+of the photo's last run: the ones they replaced (`previous`) apply again, and a field without any is asked
+again next time. The plug-in sends it when the user discards a photo in the
 review, so text the photo had before the run stays. `generated_fields` loses the removed names.
 
 ### `POST /v1/photos/catalogs/cleanup`
@@ -834,6 +867,19 @@ again straight away if the request loaded it. So each prompt is embedded once pe
 database, and in normal use only a free-text search or keyword clustering loads the text tower.
 Only the prompts the request needs: on a CPU without fast fp16 one text-tower pass can take many
 seconds, and a first cull must stay inside the plugin's request timeout.
+
+### `GET /v1/custom-fields`
+The user's custom fields as one document, `{revision, sets: [{id, name, fields}]}`; a field has the keys
+listed under *Custom fields* above. Kept in `custom_fields.json` next to the database, so it belongs to
+the backend, not to a catalog. A damaged file is a 500 that names it, never an empty list. The plugin
+picks one set per Analyze & Index run and sends its `fields` as `custom_fields`.
+
+### `PUT /v1/custom-fields`
+Replaces the document and answers with what was stored, `revision` raised by one. The request carries the
+`revision` it started from; if another window has saved since, the answer is a **409** and nothing
+changes. A definition that cannot be used is a **400** whose `error` names the set and the field: at most
+50 sets, 20 fields in a set and 100 values in a field, no two sets of the same name, and field ids that
+are unique over all sets, since answers are stored under them.
 
 ### `POST /v1/cull/taste`
 Learns the photographer's culling style from their own decisions (`lrg_analysis::taste`). Body:
@@ -1450,6 +1496,12 @@ Sent like the chat page, with a `Content-Security-Policy` (`default-src 'none'`,
 `Cache-Control: no-store` and `Referrer-Policy: no-referrer`: unlike the People
 page it shows pictures from the catalog and keeps the access token in
 `sessionStorage`.
+
+### `GET /v1/ui/custom-fields`
+Serves the editor for custom fields (`src/ui/custom_fields.html`, opened by `TaskCustomFields.lua` and by
+*Edit...* in Analyze & Index): sets, their fields and values, and templates to start from, which are part
+of the page. It reads and saves through `/v1/custom-fields` and queues nothing for the plugin. Sent with
+the same headers as the search page.
 
 ### `GET /v1/ui/search/context`
 ### `POST /v1/ui/search/context`

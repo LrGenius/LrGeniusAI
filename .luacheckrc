@@ -29,6 +29,7 @@ globals = {
     "PhotoContextData",
     "PhotoSelector",
     "TextGaps",
+    "CustomFields",
     "PluginInfoDialogSections",
     "PromptConfigProvider",
     "SearchIndexAPI",

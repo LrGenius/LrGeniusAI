@@ -24,11 +24,12 @@
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
+use crate::custom_fields::read_answers;
 use crate::edit_recipe::{normalize_edit_recipe, openai_edit_recipe_schema};
 use crate::image_encode::image_to_rgb;
 use crate::keyword_taxonomy::KeywordLeafEncoding;
 use crate::local::{FinishReason, LocalImage, LocalRequest, LocalResponse, SharedLocalEngine};
-use crate::normalize::{alt_text_from, missing_field_warning, normalize_keywords};
+use crate::normalize::{alt_text_from, join_warnings, missing_field_warning, normalize_keywords};
 use crate::prompts::{
     prepare_edit_system_prompt, prepare_edit_user_prompt_split, prepare_system_prompt,
     prepare_user_prompt_split,
@@ -129,6 +130,7 @@ impl LocalProvider {
         };
         let caption = field("caption", request.generate_caption);
         let alt_text = alt_text_from(&parsed, request.generate_alt_text);
+        let (custom_fields, custom_fields_warning) = read_answers(&request.custom_fields, &parsed);
         let title = field("title", request.generate_title);
         // A requested field the model did not return is a degraded
         // success, not a success: see `missing_field_warning`. This matters
@@ -148,10 +150,11 @@ impl LocalProvider {
             caption,
             title,
             alt_text,
+            custom_fields,
             input_tokens: prompt_tokens,
             output_tokens: completion_tokens,
             error: None,
-            warning,
+            warning: join_warnings(warning, custom_fields_warning),
         }
     }
 }

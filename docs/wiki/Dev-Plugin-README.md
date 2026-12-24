@@ -41,6 +41,9 @@ The plugin is designed to work with local and cloud providers, while keeping Lig
 - A run that keeps existing data can fill in the text fields (title, caption, alt text, keywords)
   that are still empty on photos with some text, after asking (`TextGaps.lua`), and writes to
   Lightroom only what it generated or what is empty there
+- Custom fields: the user's own questions with fixed answers, written as keywords. The sets are edited
+  on a browser page (`TaskCustomFields.lua`); `CustomFields.lua` works out which keywords an answer
+  adds and replaces
 - Optional face detection and clustering
 - Optional species identification (BioCLIP 2, on-device)
 - Every processed photo also gets a small preview (256 px, ~13 KB, stored by the backend beside

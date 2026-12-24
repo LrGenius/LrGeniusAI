@@ -3,6 +3,7 @@
 
 pub mod agent_bridge;
 pub mod api_auth;
+mod custom_answers;
 pub mod edit_budget;
 pub mod edit_loop;
 #[cfg(test)]
@@ -45,6 +46,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
     let v1 = Router::new()
         .merge(routes::server::router())
         .merge(routes::cull_taste::router())
+        .merge(routes::custom_fields::router())
         .merge(routes::index::router())
         .merge(routes::db::router())
         .merge(routes::clip::router())

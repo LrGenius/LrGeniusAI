@@ -4,6 +4,7 @@ pub mod bioclip;
 pub mod bootstrap;
 pub mod clip;
 pub mod cull_taste;
+pub mod custom_fields;
 pub mod db;
 pub mod edit;
 pub mod edit_session;

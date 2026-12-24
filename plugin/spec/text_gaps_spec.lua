@@ -346,6 +346,13 @@ describe("TextGaps", function()
 		assert.same({ "title", "species" }, TextGaps.discarded(response, false, true))
 		assert.is_nil(TextGaps.discarded(response, true, true))
 		assert.is_nil(TextGaps.discarded({}, false, true))
+		-- With custom fields never nil: that would also forget which keywords
+		-- of earlier runs are the plug-in's.
+		assert.same({ "title", "custom_fields" }, TextGaps.discarded(response, false, false, true))
+		assert.same(
+			{ "title", "caption", "alt_text", "keywords", "species", "custom_fields" },
+			TextGaps.discarded(response, true, true, true)
+		)
 
 		assert.is_true(SearchIndexAPI.removePhotoMetadata("a", { "title" }))
 		assert.same({ photo_id = "a", fields = { "title" } }, requests[1])

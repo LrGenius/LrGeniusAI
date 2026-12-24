@@ -21,10 +21,12 @@ use lrg_imaging::cull_config::{FaceMetricsConfig, ImageMetricsConfig};
 use lrg_imaging::location::LocationTags;
 use lrg_imaging::metrics::{culling_metrics, fine_noise, perceptual_hash, RgbImage};
 use lrg_ml::faces::FacePass;
+use lrg_providers::custom_fields::{parse_fields, CustomField};
 use lrg_providers::provider::{build_provider, ProviderSelection};
 use lrg_providers::types::{KeywordCategories, KeywordTree, ReasoningEffort};
 use lrg_store::{meta, StoreRecord, FACE_TABLE, IMAGE_TABLE, SPECIES_TABLE};
 
+use crate::custom_answers;
 use crate::routes::route_util::{parse_multipart, reasoning_effort_field};
 use crate::state::AppState;
 use crate::text_fields::{to_generate, TextFields};
@@ -192,6 +194,8 @@ struct MetadataOptions {
     keyword_secondary_language: Option<String>,
     generate_aliases: bool,
     catalog_keywords: Option<Vec<String>>,
+    /// The user's own questions for this run.
+    custom_fields: Vec<CustomField>,
     ollama_base_url: Option<String>,
     lmstudio_base_url: Option<String>,
     /// The "Other AI server" address, for provider `openai_compatible`.
@@ -311,6 +315,11 @@ fn bool_field(fields: &HashMap<String, String>, key: &str, default: bool) -> boo
         .get(key)
         .map(|v| v.to_lowercase() == "true")
         .unwrap_or(default)
+}
+
+/// The run's custom field definitions (`custom_fields`, a JSON list).
+fn custom_fields_field(fields: &HashMap<String, String>) -> Result<Vec<CustomField>, String> {
+    parse_fields(fields.get("custom_fields").map_or("", String::as_str))
 }
 
 /// The name of the photo's original file, when the uploader sends it.
@@ -521,6 +530,8 @@ pub(crate) fn parse_options(fields: &HashMap<String, String>) -> ParsedOptions {
             catalog_keywords: fields
                 .get("catalog_keywords")
                 .and_then(|s| parse_string_list(s)),
+            // Invalid definitions are answered with a 400 in `process_batch`.
+            custom_fields: custom_fields_field(fields).unwrap_or_default(),
             ollama_base_url: fields.get("ollama_base_url").cloned(),
             lmstudio_base_url: fields.get("lmstudio_base_url").cloned(),
             server_url: fields.get("server_url").cloned(),
@@ -835,7 +846,9 @@ pub(crate) async fn process_batch(
     let _awake = state.keep_awake.hold();
     let options = parse_options(&fields);
     let original_filename = original_filename_field(&fields, photo_ids.len());
-    if let Err(e) = reasoning_effort_field(fields.get("reasoning_effort").map(String::as_str)) {
+    let checked = reasoning_effort_field(fields.get("reasoning_effort").map(String::as_str))
+        .and(custom_fields_field(&fields).map(|_| ()));
+    if let Err(e) = checked {
         return (
             axum::http::StatusCode::BAD_REQUEST,
             Json(json!({"error": e})),
@@ -1921,8 +1934,13 @@ async fn prepare_one(
         // (and therefore skipped here) still gets to correct this run's
         // prompt.
         let detected_species = species_for_prompt(&main_metadata);
-        (!fields.is_empty()).then(|| {
-            build_metadata_request(
+        let custom_fields = custom_answers::unanswered(
+            &options.metadata_request.custom_fields,
+            existing.as_ref().map(|r| &r.metadata),
+            options.regenerate_metadata,
+        );
+        (!fields.is_empty() || !custom_fields.is_empty()).then(|| {
+            let mut request = build_metadata_request(
                 options,
                 overrides,
                 fields,
@@ -1930,7 +1948,9 @@ async fn prepare_one(
                 photo_id,
                 file_location,
                 detected_species,
-            )
+            );
+            request.custom_fields = custom_fields;
+            request
         })
     } else {
         None
@@ -2212,6 +2232,12 @@ async fn finish_one(
                 );
             }
         }
+        custom_answers::store(
+            &mut main_metadata,
+            &request.custom_fields,
+            response.custom_fields,
+            options.run_id.as_deref(),
+        );
         main_metadata.insert(
             "provider".into(),
             json!(options.provider.clone().unwrap_or_default()),
@@ -3570,6 +3596,8 @@ fn build_metadata_request(
         keyword_secondary_language: mo.keyword_secondary_language.clone(),
         generate_aliases: mo.generate_aliases,
         catalog_keywords: mo.catalog_keywords.clone(),
+        // What this photo still lacks of them; see `prepare_one`.
+        custom_fields: Vec::new(),
         ollama_base_url: mo.ollama_base_url.clone(),
         lmstudio_base_url: mo.lmstudio_base_url.clone(),
     }

@@ -257,8 +257,13 @@ end
 --- generated, not text the photo had before.
 --- @return table|nil field names for SearchIndexAPI.removePhotoMetadata; nil
 ---   for everything, as after a run that regenerated it all
-function TextGaps.discarded(response, regenerate, withSpecies)
-	if regenerate or type(response.generated_fields) ~= "table" then
+function TextGaps.discarded(response, regenerate, withSpecies, withCustomFields)
+	if withCustomFields and (regenerate or type(response.generated_fields) ~= "table") then
+		-- Named one by one: removing everything would also forget which
+		-- keywords of earlier runs are the plug-in's own, and it would never
+		-- replace them again.
+		response = { generated_fields = { "title", "caption", "alt_text", "keywords" } }
+	elseif regenerate or type(response.generated_fields) ~= "table" then
 		return nil
 	end
 	local fields = {}
@@ -267,6 +272,9 @@ function TextGaps.discarded(response, regenerate, withSpecies)
 	end
 	if withSpecies then
 		table.insert(fields, "species")
+	end
+	if withCustomFields then
+		table.insert(fields, "custom_fields")
 	end
 	return fields
 end

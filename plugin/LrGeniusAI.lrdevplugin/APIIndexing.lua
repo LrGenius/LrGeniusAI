@@ -207,6 +207,7 @@ function SearchIndexAPI.analyzeAndIndexPhotoByReference(photoId, filePath, optio
 		-- inert for a long time and the location context reached the model
 		-- regardless, so a caller that does not mention it must not now lose it.
 		submit_gps = tostring(options.submit_gps ~= false),
+		custom_fields = options.custom_fields and JSON:encode(options.custom_fields) or nil,
 		submit_keywords = tostring(options.submit_keywords or false),
 		submit_face_tags = tostring(SearchIndexAPI.wantsFaceNames(options)),
 		submit_folder_names = tostring(options.submit_folder_names or false),
@@ -360,6 +361,7 @@ function SearchIndexAPI.analyzeAndIndexPhotosByReference(entries, options)
 		-- inert for a long time and the location context reached the model
 		-- regardless, so a caller that does not mention it must not now lose it.
 		submit_gps = tostring(options.submit_gps ~= false),
+		custom_fields = options.custom_fields and JSON:encode(options.custom_fields) or nil,
 		submit_keywords = tostring(options.submit_keywords or false),
 		submit_face_tags = tostring(SearchIndexAPI.wantsFaceNames(options)),
 		submit_folder_names = tostring(options.submit_folder_names or false),
@@ -523,6 +525,9 @@ function SearchIndexAPI.analyzeAndIndexPhoto(photoId, filepath, options)
 	if options.existing_keywords then
 		table.insert(mimeChunks, { name = "existing_keywords", value = JSON:encode(options.existing_keywords) })
 	end
+	if options.custom_fields then
+		table.insert(mimeChunks, { name = "custom_fields", value = JSON:encode(options.custom_fields) })
+	end
 	if options.existing_face_tags then
 		table.insert(mimeChunks, { name = "existing_face_tags", value = JSON:encode(options.existing_face_tags) })
 	end
@@ -614,6 +619,20 @@ function SearchIndexAPI.analyzeAndIndexPhoto(photoId, filepath, options)
 	local response, err = SearchIndexAPI._requestMultipart(url, mimeChunks, 720)
 
 	return SearchIndexAPI.interpretIndexResponse(response, err, filename)
+end
+
+---
+-- The user's custom fields, in the sets edited on the /v1/ui/custom-fields page.
+-- @return table|nil Array of { id, name, fields }, nil when they could not be read
+-- @return string|nil error
+function SearchIndexAPI.getCustomFieldSets()
+	local result, err = SearchIndexAPI._request("GET", SearchIndexAPI.url("CUSTOM_FIELDS"), nil, 30)
+	if err or type(result) ~= "table" or type(result.sets) ~= "table" then
+		err = err or "the backend gave no answer"
+		log:error("getCustomFieldSets failed: " .. tostring(err))
+		return nil, tostring(err)
+	end
+	return result.sets
 end
 
 -- Build per-photo analysis options by merging shared options with catalog-derived
