@@ -133,12 +133,35 @@ Restarts the backend process. Note: this endpoint is known to be unreliable on W
 Unloads heavy ML models from memory without shutting the server down (useful to reclaim VRAM/RAM between sessions).
 
 ### `POST /update/apply`
-Triggers an in-place backend self-update from the latest GitHub release.
-Loopback-only. The caller supplies the manifest, so its checksums say nothing
-about where the files come from: a binary URL other than
-`https://github.com/LrGenius/LrGeniusAI/releases/download/…` is a **403**, a
-plugin file from anywhere but `https://raw.githubusercontent.com/LrGenius/LrGeniusAI/…`
-or with a path that leaves the plugin folder is skipped with a warning.
+Installs a release over a local installation: downloads the plugin zip and the
+backend binary for this platform, verifies both, replaces them and restarts the
+backend. Answers once everything is in place, so an error in the response is
+the whole story. Loopback-only.
+
+**Request:** `manifest` (the release's `update-manifest-vX.Y.Z.json`, written by
+`scripts/generate_update_manifest.py`) and `plugin_path` (the plugin folder
+Lightroom has loaded; its name does not matter).
+
+| Manifest key | Meaning |
+|---|---|
+| `installer_required` | anything but `false`: only the full installer can install this release |
+| `platforms.<macos-arm64\|windows-x64>` | `url`, `sha256`, `size` of the binary, and `companions` |
+| `companions` | what the installer puts beside that binary: the MLX sidecar on macOS, the llama.cpp DLLs on Windows (`scripts/companion_id.py`). An update does not replace those, so the value has to equal the running backend's `LRG_BACKEND_COMPANIONS` |
+| `plugin` | `url`, `sha256`, `size` of the plugin zip |
+| `breaking_changes` | always `true`; only versions up to 3.7.6 read it, whose updater cannot install any release |
+
+| Status | When |
+|---|---|
+| **403** | a URL other than `https://github.com/LrGenius/LrGeniusAI/releases/download/…`: the caller supplies the manifest, so its checksums say nothing about where the files come from |
+| **409** with `installer_required: true` and `release_url` | this installation needs the full installer: flagged release, no binary for this platform, other companions, or a backend that is not a release build |
+| **409** | another update is being installed |
+| **500** | download, checksum, or replacing the files failed; `error` says what was left in which state |
+
+The installers put the backend where only an administrator can write
+(`/Applications/LrGeniusAI/Server`, `Program Files`). There the backend asks
+through the system's own prompt (`osascript` on macOS, UAC on Windows). On
+macOS the LaunchAgent's `KeepAlive` restarts it, elsewhere it starts its
+successor itself.
 
 ---
 

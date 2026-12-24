@@ -863,9 +863,12 @@ function SearchIndexAPI.getRemoteLogs()
 	return response
 end
 
---- Sends the update manifest and plugin path to the backend to perform a code-only update.
+--- Has the backend install a release: it downloads the plugin and its own new
+--- binary, replaces both and restarts. Answers once that is done.
 --- @param manifest table
---- @return boolean success, string|table responseOrError
+--- @return boolean success, table|string responseOrError, table|nil errorBody
+---   errorBody.installer_required is set (with release_url) when only the full
+---   installer can install this release.
 function SearchIndexAPI.applyUpdate(manifest)
 	local url = SearchIndexAPI.url("UPDATE_APPLY")
 	local body = {
@@ -873,14 +876,15 @@ function SearchIndexAPI.applyUpdate(manifest)
 		plugin_path = _PLUGIN.path,
 	}
 
-	log:info("APISearchIndex: Requesting backend to apply code update...")
-	local response, err = SearchIndexAPI._request("POST", url, body, 300) -- Long timeout for many files
+	log:info("APISearchIndex: Requesting backend to install the update...")
+	-- Longer than the backend's own limits for its two downloads, plus the
+	-- time a user may take to answer the administrator prompt.
+	local response, err, _, errorBody = SearchIndexAPI._request("POST", url, body, 3600)
 	if not response then
-		return false, err or "Unknown error"
+		return false, err or "Unknown error", errorBody
 	end
 	if response.status == "success" then
 		return true, response
-	else
-		return false, response.error or "Update failed"
 	end
+	return false, response.error or "Update failed", response
 end

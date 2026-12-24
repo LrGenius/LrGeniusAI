@@ -24,7 +24,7 @@ Since LrGeniusAI installers are not currently code-signed, your OS may block the
 Using a newer plugin with an older backend (or vice versa) causes API errors.
 
 - **Symptom:** Errors like "Failed to initialize database", "API request failed", or unexpected 500 errors immediately after an update.
-- **Resolution:** Make sure **both** the plugin (`.lrdevplugin`) and the backend server are updated to the same release version. Download both from the same GitHub release. If you updated the plugin only, re-run the backend installer from the same release.
+- **Resolution:** Make sure **both** the plugin (`.lrplugin`) and the backend server are updated to the same release version. Download both from the same GitHub release. If you updated the plugin only, re-run the backend installer from the same release.
 
 ---
 

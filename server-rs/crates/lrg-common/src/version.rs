@@ -21,6 +21,14 @@ pub fn backend_build() -> i64 {
     }
 }
 
+/// Identifies what the installer put beside this binary (MLX sidecar or
+/// llama.cpp DLLs), as `scripts/companion_id.py` computes it. The self-updater
+/// replaces the binary alone, so it only accepts one with the same companions.
+/// `None` in a build that did not come from the release workflow.
+pub fn backend_companions() -> Option<&'static str> {
+    option_env!("LRG_BACKEND_COMPANIONS")
+}
+
 #[derive(Serialize)]
 pub struct BackendVersionInfo {
     pub backend_version: &'static str,

@@ -421,13 +421,13 @@ def build_summary(changes):
     return "\n\n".join(parts)
 
 
-def read_breaking_flag(manifest_path):
+def read_installer_required(manifest_path):
     """Whether this release needs the full installer, per the update manifest."""
     if not manifest_path or not os.path.exists(manifest_path):
         return None
     try:
         with open(manifest_path, encoding="utf-8") as handle:
-            return bool(json.load(handle).get("breaking_changes"))
+            return bool(json.load(handle).get("installer_required"))
     except (OSError, ValueError) as error:
         log(f"WARNING: could not read {manifest_path}: {error}")
         return None
@@ -456,7 +456,9 @@ def download_section(tag, breaking):
         lines += [
             "**Already have LrGeniusAI installed?** You do not need the installer. "
             "LrGeniusAI offers this update inside Lightroom — choose **Update Now** "
-            "when it appears, then restart Lightroom.",
+            "when it appears, then restart Lightroom. Version 3.7.6 and older "
+            "cannot update themselves: install this version once with the "
+            "installer above.",
         ]
     else:
         lines += [
@@ -578,7 +580,7 @@ def main():
             "identified; falling back to the technical changelog."
         )
 
-    notes = assemble(summary, generated_body, args.tag, read_breaking_flag(args.manifest))
+    notes = assemble(summary, generated_body, args.tag, read_installer_required(args.manifest))
 
     if args.output == "-":
         sys.stdout.write(notes)

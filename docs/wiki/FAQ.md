@@ -39,7 +39,7 @@ Yes. The installers are not code-signed (cost and complexity for an open-source 
 
 ### The backend server won't start
 
-1. Check that you completed the installer for the backend (separate from the plugin `.lrdevplugin`).
+1. Check that you completed the installer for the backend (separate from the plugin `.lrplugin`).
 2. On macOS, make sure you allowed the binary in *System Settings → Privacy & Security*.
 3. Try starting the server manually: `lrgenius-server/lrgenius-server` (macOS) or `lrgenius-server/lrgenius-server.cmd` (Windows).
 4. Check the **Plugin Manager → Backend Server** section — it shows the server status and URL.
