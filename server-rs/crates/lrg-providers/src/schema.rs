@@ -14,6 +14,13 @@
 //!   An optional field listed as required cannot be omitted, which turns
 //!   "omit this when it does not apply" prompt guidance into a dead letter.
 //!
+//! The keyword list and every group's `items` take at least one entry. A
+//! grammar that accepts `[]` lets a model decline the keywords with a single
+//! token and still give a complete, valid answer: in issue #528 Gemma 4 12B
+//! did so for 73 of 90 photos it had just described in detail. An empty list
+//! is never a useful answer here, because keywords are only in the schema when
+//! the user asked for them.
+//!
 //! Note that `openai.rs` runs the result through
 //! [`crate::schema_strict::make_schema_strict`], which forces *every*
 //! property back into `required` because OpenAI's strict mode demands it.
@@ -68,11 +75,16 @@ fn keyword_groups_schema(labels: &CategoryLabels, encoding: KeywordLeafEncoding)
     let categories: Vec<&str> = labels.labels().collect();
     json!({
         "type": "array",
+        "minItems": 1,
         "items": {
             "type": "object",
             "properties": {
                 "category": {"type": "string", "enum": categories},
-                "items": {"type": "array", "items": keyword_leaf_item_schema(encoding)},
+                "items": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": keyword_leaf_item_schema(encoding),
+                },
             },
             "required": ["category", "items"],
             "additionalProperties": false,
@@ -108,7 +120,11 @@ pub fn prepare_response_structure(request: &MetadataGenerationRequest) -> Value 
     if request.generate_keywords {
         let encoding =
             KeywordLeafEncoding::for_request(request.bilingual_keywords, request.generate_aliases);
-        let flat_list = || json!({"type": "array", "items": keyword_leaf_item_schema(encoding)});
+        let flat_list = || {
+            json!({
+                "type": "array", "minItems": 1, "items": keyword_leaf_item_schema(encoding)
+            })
+        };
         let keywords_schema = match &request.keyword_categories {
             Some(categories) => {
                 let labels = CategoryLabels::from_categories(categories);
@@ -151,6 +167,10 @@ pub const LIST_MAX_ITEMS: u64 = 100;
 /// bound the schema already sets (a translation pair's two items) is kept.
 /// Strings with an `enum` (keyword categories) need none.
 ///
+/// Keyword strings also get a lower bound of one character, so that `[""]`
+/// cannot stand in for the empty list the schema rules out: `normalize` drops
+/// blank keywords, and the photo would end up without any.
+///
 /// Not for the cloud providers: OpenAI's strict mode rejects some of these
 /// keywords outright (see `schema_strict`), and none of them decodes against
 /// the schema token by token.
@@ -159,19 +179,19 @@ pub fn bounded_for_constrained_decoding(schema: &Value) -> Value {
     let mut schema = schema.clone();
     if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
         for (name, property) in properties.iter_mut() {
-            let max_chars = match name.as_str() {
-                "title" => TITLE_MAX_CHARS,
-                "caption" => CAPTION_MAX_CHARS,
-                "alt_text" => ALT_TEXT_MAX_CHARS,
-                _ => KEYWORD_MAX_CHARS,
+            let (min_chars, max_chars) = match name.as_str() {
+                "title" => (None, TITLE_MAX_CHARS),
+                "caption" => (None, CAPTION_MAX_CHARS),
+                "alt_text" => (None, ALT_TEXT_MAX_CHARS),
+                _ => (Some(1), KEYWORD_MAX_CHARS),
             };
-            bound_node(property, max_chars);
+            bound_node(property, min_chars, max_chars);
         }
     }
     schema
 }
 
-fn bound_node(node: &mut Value, max_chars: u64) {
+fn bound_node(node: &mut Value, min_chars: Option<u64>, max_chars: u64) {
     let Some(object) = node.as_object_mut() else {
         return;
     };
@@ -180,6 +200,11 @@ fn bound_node(node: &mut Value, max_chars: u64) {
             object
                 .entry("maxLength")
                 .or_insert_with(|| json!(max_chars));
+            if let Some(min_chars) = min_chars {
+                object
+                    .entry("minLength")
+                    .or_insert_with(|| json!(min_chars));
+            }
         }
         Some("array") => {
             object
@@ -189,11 +214,11 @@ fn bound_node(node: &mut Value, max_chars: u64) {
         _ => {}
     }
     if let Some(items) = object.get_mut("items") {
-        bound_node(items, max_chars);
+        bound_node(items, min_chars, max_chars);
     }
     if let Some(properties) = object.get_mut("properties").and_then(Value::as_object_mut) {
         for property in properties.values_mut() {
-            bound_node(property, max_chars);
+            bound_node(property, min_chars, max_chars);
         }
     }
 }
@@ -252,6 +277,39 @@ mod tests {
         // The schema the cloud providers get is untouched.
         let plain = prepare_response_structure(&req);
         assert!(plain["properties"]["alt_text"].get("maxLength").is_none());
+    }
+
+    /// Issue #528: the grammar accepted `"keywords": []`, and a model that
+    /// opened the list that way left the photo without keywords.
+    #[test]
+    fn requested_keywords_cannot_come_back_as_an_empty_list() {
+        for (bilingual, aliases) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut req = base_request();
+            req.generate_caption = true;
+            req.generate_keywords = true;
+            req.bilingual_keywords = bilingual;
+            req.generate_aliases = aliases;
+            let flat = prepare_response_structure(&req);
+            assert_eq!(flat["properties"]["keywords"]["minItems"], json!(1));
+
+            req.keyword_categories = Some(KeywordCategories::Flat(vec!["People".into()]));
+            let grouped = prepare_response_structure(&req);
+            let groups = &grouped["properties"]["keywords"];
+            assert_eq!(groups["minItems"], json!(1));
+            // Nor as a group that names a category and leaves it empty.
+            assert_eq!(groups["items"]["properties"]["items"]["minItems"], json!(1));
+        }
+    }
+
+    #[test]
+    fn constrained_decoding_rules_out_blank_keywords_only() {
+        let mut req = base_request();
+        req.generate_caption = true;
+        req.generate_keywords = true;
+        let bounded = bounded_for_constrained_decoding(&prepare_response_structure(&req));
+        let props = &bounded["properties"];
+        assert_eq!(props["keywords"]["items"]["minLength"], json!(1));
+        assert!(props["caption"].get("minLength").is_none());
     }
 
     fn base_request() -> MetadataGenerationRequest {
