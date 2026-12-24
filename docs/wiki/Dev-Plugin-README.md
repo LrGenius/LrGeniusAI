@@ -176,7 +176,8 @@ The plugin is designed to work with local and cloud providers, while keeping Lig
 
 1. Build or download the plugin package.
 2. In Lightroom Classic, open `File -> Plug-in Manager`.
-3. Click `Add` and select the `LrGeniusAI.lrdevplugin` folder.
+3. Click `Add` and select the `LrGeniusAI.lrplugin` folder (in a checkout of
+   this repository: `plugin/LrGeniusAI.lrdevplugin`).
 4. Configure server URL and provider settings in plugin preferences.
 
 ---

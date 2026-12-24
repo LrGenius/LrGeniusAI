@@ -43,6 +43,9 @@ if [ -n "${MACOS_SIGN_IDENTITY:-}" ]; then
     --sign "$MACOS_SIGN_IDENTITY" \
     "$ROOT_DIR/Applications/LrGeniusAI/Server/lrgenius-server"
   codesign --verify --verbose "$ROOT_DIR/Applications/LrGeniusAI/Server/lrgenius-server"
+  # The self-updater downloads this binary as a release asset of its own, so
+  # that one has to be the signed one too.
+  cp "$ROOT_DIR/Applications/LrGeniusAI/Server/lrgenius-server" "build/lrgenius-server/lrgenius-server"
 else
   echo "MACOS_SIGN_IDENTITY not set — building unsigned binary (dev build)."
 fi

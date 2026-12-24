@@ -70,12 +70,13 @@ writes the real one on the runner. Leave it alone.
 
 - `vMAJOR.MINOR.PATCH`; a suffix with `-` (`v2.21.0-beta.1`) makes a
   prerelease.
-- **Breaking** (the self-updater refuses the update and sends users to the
-  full installer) is detected
-  from changes to `server-rs/Cargo.toml` / `Cargo.lock` since the previous tag
-  (`scripts/generate_update_manifest.py`). If that guess is wrong, say so
-  before tagging: `release.yml` can be started by hand with the
-  `breaking_changes` input instead.
+- **Update inside Lightroom or full installer** is decided on each computer: an
+  update replaces the plugin and the backend binary, so users whose installed
+  MLX sidecar (macOS) or llama.cpp DLLs (Windows) differ from the release's are
+  sent to the installer (`scripts/companion_id.py`). If a release changes
+  anything else the installer places (the LaunchAgent, `run_hidden.vbs`), say so
+  before tagging: `release.yml` can be started by hand on the tag with the
+  `breaking_changes` input, which sends everyone to the installer.
 - With the maintainer's go-ahead:
 
 ```bash
@@ -91,7 +92,7 @@ git tag vX.Y.Z && git push origin vX.Y.Z
 |---|---|
 | `validate-tag` | the checks from step 1 |
 | `build-and-release` | Windows x64 (`--features llamacpp`, Rust 1.99) and macOS arm64 (MLX only, no llamacpp) installers |
-| `build-plugin-only` | the plugin zip for a Docker backend |
+| `build-plugin-only` | the plugin zip (`LrGeniusAI.lrplugin`), for a Docker backend and for updates |
 | `build-docker-images` | the images, through `docker-images.yml` |
 | `create-release` | the update manifest, the notes, a **draft** release with the assets |
 | `publish-docker-manifest` | `vX.Y.Z` and `latest` (plus `-vulkan`, `-cuda`) once the release exists |
@@ -106,10 +107,10 @@ Open the draft (`gh release view vX.Y.Z`) and check, then report to the
 maintainer:
 
 - the assets: the macOS `.pkg`, the Windows `.exe`, the Docker-backend plugin
-  zip, the raw self-update binaries (`update-assets/`) and
+  zip, one `lrgenius-server-<platform>` binary each for macOS and Windows, and
   `update-manifest-vX.Y.Z.json`;
-- the manifest: `version`, `breaking_changes`, both `platforms` with a sha256
-  each, and `plugin_files` — the self-updater (`POST /update/apply`,
+- the manifest: `version`, `installer_required`, both `platforms` with a sha256
+  and `companions` each, and `plugin` — the self-updater (`POST /update/apply`,
   `routes/update.rs`) reads exactly these keys;
 - the notes: every user-facing PR under **New**, **Improved** or **Fixed**,
   written for a photographer, and the highlights in full at the top.

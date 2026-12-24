@@ -211,8 +211,18 @@ fn main() {
 /// restart). On Windows this goes through `run_hidden.vbs` next to the
 /// exe (installer-placed) to avoid a console flash; falls back to a
 /// direct spawn if that wrapper isn't present (dev/manual runs).
+///
+/// Under the installer's LaunchAgent there is nothing to spawn: its
+/// `KeepAlive` starts the new binary once this process is gone, and a second
+/// one would fight it for the port.
 fn spawn_relaunch(exe_path: &std::path::Path) -> std::io::Result<()> {
     use std::process::Stdio;
+
+    // launchd sets this to the job's label (installers/macos/com.lrgenius.server.plist).
+    if std::env::var("XPC_SERVICE_NAME").is_ok_and(|label| label == "com.lrgenius.server") {
+        log::info!("Leaving the restart to launchd");
+        return Ok(());
+    }
 
     #[cfg(windows)]
     {

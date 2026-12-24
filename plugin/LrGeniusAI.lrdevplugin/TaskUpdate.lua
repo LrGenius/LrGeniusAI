@@ -4,15 +4,15 @@
 --[[
 TaskUpdate.lua
 
-Handles the code-only in-place update flow for LrGeniusAI.
-Delegates the actual file operations to the Backend server and the external Updater GUI.
+Updates LrGeniusAI from inside Lightroom. The backend does the work: it
+downloads the plugin and its own new binary, replaces both and restarts.
 
 Flow:
   1. Guard: local backend only
   2. Fetch and validate the update manifest
   3. Show a confirmation dialog
-  4. Send update request to backend (triggers the external Updater GUI)
-  5. Inform user to close Lightroom — no public SDK API exists to quit Lightroom.
+  4. Have the backend install the update; it answers when it is done
+  5. Close Lightroom, so it loads the new plugin at the next start
 --]]
 
 require("UpdateCheck")
@@ -25,6 +25,21 @@ local function formatSize(bytes)
 		return string.format("%.1f MB", bytes / (1024 * 1024))
 	end
 	return string.format("%.0f KB", bytes / 1024)
+end
+
+--- Says why the update needs the full installer and offers its page.
+local function offerInstaller(version, releaseUrl)
+	local btn = LrDialogs.confirm(
+		"Full Installer Required",
+		"Version "
+			.. version
+			.. " replaces parts that cannot be updated from inside Lightroom. Please download the installer for your computer from the releases page. Your catalog, settings and everything already analysed stay as they are.",
+		"Download now",
+		"Cancel"
+	)
+	if btn == "ok" then
+		LrHttp.openUrlInBrowser(releaseUrl or "https://github.com/LrGenius/LrGeniusAI/releases/latest")
+	end
 end
 
 --- Main entry point. Accepts the release info table from UpdateCheck.getLatestReleaseInfo().
@@ -68,36 +83,22 @@ function TaskUpdate.runUpdate(releaseInfo)
 			return
 		end
 
-		-- Step 2b: Breaking-changes guard — full installer required
-		if manifest.breaking_changes then
-			local version = manifest.version or releaseInfo.tag_name or "?"
-			local releaseUrl = manifest.release_url
-			local btn = LrDialogs.confirm(
-				LOC("$$$/LrGeniusAI/TaskUpdate/BreakingChangesTitle=Full Installer Required"),
-				LOC(
-					"$$$/LrGeniusAI/TaskUpdate/BreakingChangesRequired=Version ^1 requires a full reinstall because it includes changes to the backend dependencies. Please download the installer for your platform from the releases page.",
-					version
-				),
-				LOC("$$$/LrGeniusAI/PluginInfo/DownloadNow=Download now"),
-				LOC("$$$/LrGeniusAI/common/Cancel=Cancel")
-			)
-			if btn == "ok" and releaseUrl then
-				LrHttp.openUrlInBrowser(releaseUrl)
-			end
+		local version = manifest.version or releaseInfo.tag_name or "?"
+
+		-- Step 2b: the release as a whole needs the installer. Whether this
+		-- installation does, only the backend can tell (step 4).
+		if manifest.installer_required ~= false then
+			offerInstaller(version, manifest.release_url)
 			return
 		end
 
-		local version = manifest.version or releaseInfo.tag_name or "?"
-		local totalSize = manifest.total_size_bytes or 0
-		local pluginCount = (manifest.file_counts or {}).plugin or 0
-		local backendCount = (manifest.file_counts or {}).backend_src or 0
+		local platform = (manifest.platforms or {})[MAC_ENV and "macos-arm64" or "windows-x64"] or {}
+		local totalSize = (platform.size or 0) + ((manifest.plugin or {}).size or 0)
 
 		-- Step 3: Confirmation dialog
-		local detail = LOC(
-			"$$$/LrGeniusAI/TaskUpdate/ConfirmMsgBackend=The backend will download and replace the code files. You should close Lightroom once the process finishes."
-		) .. "\n\n" .. LOC("$$$/LrGeniusAI/TaskUpdate/PluginFiles=Plugin files:") .. " " .. tostring(pluginCount) .. "   " .. LOC(
-			"$$$/LrGeniusAI/TaskUpdate/BackendFiles=Backend files:"
-		) .. " " .. tostring(backendCount) .. "   (" .. formatSize(totalSize) .. ")"
+		local detail = "The plugin and the backend will be downloaded ("
+			.. formatSize(totalSize)
+			.. ") and replaced. Your computer may ask for an administrator password. Lightroom closes when the update is done."
 
 		local btn = LrDialogs.confirm(
 			LOC("$$$/LrGeniusAI/TaskUpdate/ConfirmTitle=Install Update ^1?", version),
@@ -110,32 +111,53 @@ function TaskUpdate.runUpdate(releaseInfo)
 			return
 		end
 
-		-- Step 4: Apply update via backend (triggers the external GUI)
-		local ok, result = SearchIndexAPI.applyUpdate(manifest)
+		-- Step 4: the backend installs the update
+		local progress = LrProgressScope({ title = "Updating LrGeniusAI to " .. version })
+		progress:setIndeterminate()
+		progress:setCancelable(false)
+		local called, ok, result, errorBody = LrTasks.pcall(SearchIndexAPI.applyUpdate, manifest)
+		progress:done()
+		if not called then
+			ok, result, errorBody = false, ok, nil
+		end
+
+		if not ok and type(errorBody) == "table" and errorBody.installer_required then
+			offerInstaller(version, errorBody.release_url)
+			return
+		end
 
 		if not ok then
-			log:error("TaskUpdate: backend update failed to start: " .. tostring(result))
+			log:error("TaskUpdate: update failed: " .. tostring(result))
 			LrDialogs.message(
 				LOC("$$$/LrGeniusAI/TaskUpdate/ErrorTitle=Update Error"),
-				LOC(
-					"$$$/LrGeniusAI/TaskUpdate/UpdateFailed=The update could not be started:\n\n^1",
-					Util.userFacingError(tostring(result or LOC("$$$/LrGeniusAI/common/UnknownError=Unknown error")))
-				),
+				"The update was not installed completely:\n\n"
+					.. Util.userFacingError(
+						tostring((type(errorBody) == "table" and errorBody.error) or result or "Unknown error")
+					),
 				"critical"
 			)
 			return
 		end
 
-		-- Step 5: Brief heads-up before Lightroom shuts down automatically.
-		log:info("TaskUpdate: update to " .. version .. " triggered successfully")
-		LrDialogs.message(
-			LOC("$$$/LrGeniusAI/TaskUpdate/SuccessTitle=Update Starting"),
-			LOC(
-				"$$$/LrGeniusAI/TaskUpdate/ExternalUpdaterMsg=Lightroom will now close to allow the update to complete. Restart it once the updater window shows 'Finished'."
-			),
-			"info"
-		)
-		LrApplication.shutdown()
+		-- Step 5: Lightroom still runs the old plugin code until it restarts.
+		log:info("TaskUpdate: updated to " .. version)
+		-- LrApplication.shutdown exists since Lightroom 14.3.
+		if LrApplication.shutdown then
+			LrDialogs.message(
+				"Update Installed",
+				"LrGeniusAI "
+					.. version
+					.. " is installed. Lightroom will now close; start it again to use the new version.",
+				"info"
+			)
+			LrApplication.shutdown()
+		else
+			LrDialogs.message(
+				"Update Installed",
+				"LrGeniusAI " .. version .. " is installed. Please restart Lightroom now to use the new version.",
+				"info"
+			)
+		end
 	end)
 end
 

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       breaking_changes:
-        description: 'Mark release as requiring full installer (dependency changes)'
+        description: 'Send every user to the full installer instead of the update inside Lightroom'
         type: boolean
         default: false
 
@@ -212,10 +212,13 @@ jobs:
             VERSION="0.0.0-dev"
           fi
           BUILD_DATE=$(date +%Y%m%d)
+          # What the self-updater compares before it swaps the binary alone.
+          COMPANIONS=$(python3 scripts/companion_id.py "${{ matrix.os_name }}-${{ matrix.arch }}" | tr -d '\r')
           {
             echo "LRG_BACKEND_VERSION=${VERSION}"
             echo "LRG_BACKEND_RELEASE_TAG=v${VERSION}"
             echo "LRG_BACKEND_BUILD=${BUILD_DATE}"
+            echo "LRG_BACKEND_COMPANIONS=${COMPANIONS}"
           } >> "$GITHUB_ENV"
           echo "Backend version env: version=${VERSION} tag=v${VERSION} build=${BUILD_DATE}"
 
@@ -666,29 +669,26 @@ jobs:
 
           curl -sf -X POST -H "Authorization: Bearer $LRG_API_TOKEN" "http://127.0.0.1:19819/shutdown" || true
 
-      - name: Pack artifact payload
+      # What this platform publishes: the installer, and the backend binary the
+      # self-updater swaps in. All in one folder, because upload-artifact keeps
+      # the folder structure below the paths' common parent.
+      - name: Collect release assets
         shell: bash
         run: |
           set -euo pipefail
-          ARTIFACT_DIR="artifact-payload"
-          ARTIFACT_TAR="lrgenius-ai-${{ matrix.os_name }}-${{ matrix.arch }}.tar"
-          mkdir -p "$ARTIFACT_DIR"
-          tar -C build -cf "$ARTIFACT_DIR/$ARTIFACT_TAR" .
+          mkdir -p release-assets
+          mv LrGeniusAI-${{ matrix.os_name }}-${{ matrix.arch }}-*.* release-assets/
+          cp "build/lrgenius-server/lrgenius-server${{ matrix.bin_ext }}" \
+            "release-assets/lrgenius-server-${{ matrix.os_name }}-${{ matrix.arch }}${{ matrix.bin_ext }}"
+          ls -lh release-assets
 
       - name: Upload artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lrgenius-ai-${{ matrix.os_name }}-${{ matrix.arch }}
-          path: |
-            artifact-payload/lrgenius-ai-${{ matrix.os_name }}-${{ matrix.arch }}.tar
-            *.pkg
-            *.exe
-          # 7 days, not 1: create-release consumes these, and every consumer
-          # step there is existence-guarded (`if [ -d ]` / `[ -f ] &&`) while
-          # action-gh-release sets no fail_on_unmatched_files. So a re-run
-          # after these expire does not fail -- it publishes a draft missing a
-          # platform's installer, and an update manifest listing only the
-          # surviving platform, which the self-updater then serves.
+          path: release-assets/
+          if-no-files-found: error
+          # 7 days, not 1, so that create-release can be re-run on its own.
           retention-days: 7
           compression-level: 9
 
@@ -712,30 +712,27 @@ jobs:
         # the left-hand side too, so every release shipped Info.BUILD = nil.
         run: bash scripts/set_plugin_version.sh "${{ github.ref_name }}" "$(date +%Y%m%d)"
 
-      - name: Prepare plugin-only files
-        shell: bash
-        run: |
-          BUILD_DIR="build-plugin-only"
-          mkdir -p "$BUILD_DIR"
-          cp -r plugin/LrGeniusAI.lrdevplugin "$BUILD_DIR/"
-          # AGPL-3.0 §4, as in the matrix build above.
-          cp LICENSE "$BUILD_DIR/LrGeniusAI.lrdevplugin/"
-
-      - name: Pack plugin-only artifact payload
+      # The plugin for a backend on another computer, and the plugin half of an
+      # update inside Lightroom. `.lrplugin`, like the installers: Lightroom
+      # treats `.lrdevplugin` as a plugin under development.
+      - name: Build plugin zip
         shell: bash
         run: |
           set -euo pipefail
-          ARTIFACT_DIR="artifact-payload"
-          ARTIFACT_TAR="lrgenius-ai-plugin-docker-backend.tar"
-          mkdir -p "$ARTIFACT_DIR"
-          tar -C build-plugin-only -cf "$ARTIFACT_DIR/$ARTIFACT_TAR" .
+          mkdir -p build release-assets
+          cp -r plugin/LrGeniusAI.lrdevplugin build/LrGeniusAI.lrplugin
+          # AGPL-3.0 §4, as in the matrix build above.
+          cp LICENSE build/LrGeniusAI.lrplugin/
+          cd build
+          zip -r "../release-assets/LrGeniusAI-plugin-docker-backend-${{ github.ref_name }}.zip" LrGeniusAI.lrplugin
 
       - name: Upload plugin-only artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lrgenius-ai-plugin-docker-backend
-          path: artifact-payload/lrgenius-ai-plugin-docker-backend.tar
-          # 7 days, for the same reason as the matrix payload above.
+          path: release-assets/
+          if-no-files-found: error
+          # 7 days, for the same reason as the platform assets above.
           retention-days: 7
 
   # The images themselves are built by docker-images.yml, which pull requests
@@ -837,48 +834,8 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: lrgenius-ai-*
-          path: artifacts
-
-      - name: Zip artifacts
-        run: |
-          VERSION=${{ github.ref_name }}
-
-          cd artifacts
-
-          for ARTIFACT_DIR in lrgenius-ai-windows-x64 lrgenius-ai-macos-arm64 lrgenius-ai-plugin-docker-backend; do
-            if [ -d "$ARTIFACT_DIR" ]; then
-              TAR_PATH="$(echo "$ARTIFACT_DIR"/*.tar)"
-              if [ -f "$TAR_PATH" ]; then
-                tar -xf "$TAR_PATH" -C "$ARTIFACT_DIR"
-                rm -f "$TAR_PATH"
-              fi
-            fi
-          done
-
-          # actions/download-artifact normalizes permissions, so restore the executable bit before zipping.
-          if [ -d "lrgenius-ai-macos-arm64" ]; then
-            chmod +x lrgenius-ai-macos-arm64/lrgenius-server/lrgenius-server || true
-          fi
-
-          if [ -d "lrgenius-ai-windows-x64" ]; then
-            cd lrgenius-ai-windows-x64
-            zip -r ../LrGeniusAI-windows-x64-${VERSION}.zip .
-            cd ..
-          fi
-
-          if [ -d "lrgenius-ai-macos-arm64" ]; then
-            cd lrgenius-ai-macos-arm64
-            zip -r ../LrGeniusAI-macos-arm64-${VERSION}.zip .
-            cd ..
-          fi
-
-          if [ -d "lrgenius-ai-plugin-docker-backend" ]; then
-            cd lrgenius-ai-plugin-docker-backend
-            zip -r ../LrGeniusAI-plugin-docker-backend-${VERSION}.zip .
-            cd ..
-          fi
-
-          cd ..
+          path: release-assets
+          merge-multiple: true
 
       - name: Set release metadata
         id: release-meta
@@ -886,42 +843,25 @@ jobs:
           VERSION="${{ github.ref_name }}"
           echo "release_name=Release ${VERSION}" >> $GITHUB_OUTPUT
 
-      # The self-updater swaps the raw binary in place — it must NOT run
-      # the full installer (UAC prompts / GUI wizard / plugin re-copy).
-      # These are published as their own release assets, distinct from
-      # the .pkg/.exe installers used for fresh installs.
-      - name: Stage raw binaries for self-update manifest
-        run: |
-          set -euo pipefail
-          mkdir -p update-assets
-          if [ -f artifacts/lrgenius-ai-macos-arm64/lrgenius-server/lrgenius-server ]; then
-            cp artifacts/lrgenius-ai-macos-arm64/lrgenius-server/lrgenius-server update-assets/lrgenius-server-macos-arm64
-            chmod +x update-assets/lrgenius-server-macos-arm64
-          fi
-          if [ -f artifacts/lrgenius-ai-windows-x64/lrgenius-server/lrgenius-server.exe ]; then
-            cp artifacts/lrgenius-ai-windows-x64/lrgenius-server/lrgenius-server.exe update-assets/lrgenius-server-windows-x64.exe
-          fi
-          echo "=== Staged self-update binaries ==="
-          ls -la update-assets/
-
+      # Fails when a file is missing: a manifest without its binaries looks
+      # like a release and leaves every installation unable to update.
       - name: Generate update manifest
         run: |
+          set -euo pipefail
           VERSION="${{ github.ref_name }}"
-          BREAKING_FLAG=""
+          ls -lh release-assets
+          FLAGS=()
           if [[ "${{ github.event.inputs.breaking_changes }}" == "true" ]]; then
-            BREAKING_FLAG="--breaking"
+            FLAGS+=(--installer-required)
           fi
-          BINARY_ARGS=()
-          [ -f update-assets/lrgenius-server-macos-arm64 ] && BINARY_ARGS+=(--binary "macos-arm64=update-assets/lrgenius-server-macos-arm64")
-          [ -f update-assets/lrgenius-server-windows-x64.exe ] && BINARY_ARGS+=(--binary "windows-x64=update-assets/lrgenius-server-windows-x64.exe")
           python3 scripts/generate_update_manifest.py \
             --version "${VERSION}" \
             --repo "${{ github.repository }}" \
+            --plugin "release-assets/LrGeniusAI-plugin-docker-backend-${VERSION}.zip" \
+            --binary "macos-arm64=release-assets/lrgenius-server-macos-arm64" \
+            --binary "windows-x64=release-assets/lrgenius-server-windows-x64.exe" \
             --output "update-manifest-${VERSION}.json" \
-            "${BINARY_ARGS[@]}" \
-            ${BREAKING_FLAG}
-          echo "Generated update-manifest-${VERSION}.json"
-          cat "update-manifest-${VERSION}.json" | python3 -c "import sys,json; m=json.load(sys.stdin); print(f'Manifest: {len(m[\"platforms\"])} platform binaries, {len(m[\"plugin_files\"])} plugin files, breaking={m[\"breaking_changes\"]}')"
+            "${FLAGS[@]}"
 
       # Rewrites the changelog for the people who actually install this: the
       # release body becomes highlights and New/Improved/Fixed sections, worded by
@@ -952,11 +892,10 @@ jobs:
           name: ${{ steps.release-meta.outputs.release_name }}
           body_path: release_notes.md
           files: |
-            artifacts/LrGeniusAI-plugin-docker-backend-${{ github.ref_name }}.zip
-            artifacts/lrgenius-ai-macos-arm64/*.pkg
-            artifacts/lrgenius-ai-windows-x64/*.exe
-            update-assets/*
+            release-assets/LrGeniusAI-*
+            release-assets/lrgenius-server-*
             update-manifest-${{ github.ref_name }}.json
+          fail_on_unmatched_files: true
           draft: true
           prerelease: ${{ contains(github.ref_name, '-') }}
         env:
