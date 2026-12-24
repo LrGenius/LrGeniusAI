@@ -222,12 +222,13 @@ pub fn resize_plane(
     assert_eq!(input.len(), in_w * in_h);
     // Horizontal pass first, then vertical.
     //
-    // This is Pillow <= 12 (12.3.0 is what `scripts/uv.lock` pins, and what the
-    // goldens are made with). Pillow 13.0 changed it: it runs the vertical pass
-    // first when the height shrinks by more than twice what the width does
+    // This is Pillow <= 12's order. Pillow 13.0 changed it: it runs the vertical
+    // pass first when the height shrinks by more than twice what the width does
     // (`horizontal_first` in `ImagingResampleInner`, Resample.c). The 8-bit path
     // rounds after every pass, so the two orders differ by one level on a few
-    // percent of the pixels of such images.
+    // percent of the pixels of such images. The export project runs Pillow 13
+    // for its security fixes, and the scripts that make the goldens put the old
+    // order back (`scripts/pillow_resize_order.py`).
     //
     // Deliberately not following 13: everything this has to agree with was made
     // with the older order — pHashes already stored in catalogs, and the
