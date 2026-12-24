@@ -24,9 +24,9 @@ jobs:
       - uses: actions/stale@4391f3da665fdf50b6810c1a66712fb9ba21aa93 # v11.0.0
         with:
           # Number of days of inactivity before an issue/PR is marked stale
-          days-before-stale: 14
+          days-before-stale: 31
           # Number of days of inactivity after being marked stale before closing
-          days-before-close: 31
+          days-before-close: 93
           
           # Messages to post
           stale-issue-message: 'This issue has been automatically marked as stale because it has not had recent activity. It will be closed if no further activity occurs. Thank you for your contributions!'
