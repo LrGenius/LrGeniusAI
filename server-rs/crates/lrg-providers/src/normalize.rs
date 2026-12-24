@@ -413,12 +413,14 @@ pub fn missing_field_warning(
     if missing.is_empty() {
         return None;
     }
-    // Phrased as something to act on rather than as an internal state: the
-    // two fixes that actually work are a different model and a longer token
-    // budget, so the message names them.
+    // Phrased as something to act on rather than as an internal state. Max
+    // Tokens is deliberately not named: this is only reached with an answer
+    // that parsed as complete JSON, so the model stopped on its own and more
+    // room changes nothing (issue #528). An answer that ran out of room is an
+    // error of its own in every provider.
     Some(format!(
         "the model returned no {} for this photo — the rest was kept. \
-         A stronger model, or a higher Max Tokens setting, usually fixes this.",
+         Try this photo again with another model.",
         join_human(&missing)
     ))
 }
@@ -762,6 +764,8 @@ mod tests {
             )
             .unwrap_or_else(|| panic!("{empty} should count as missing keywords"));
             assert!(got.contains("keywords"), "{got}");
+            // The answer was complete, so more room is not the advice.
+            assert!(!got.contains("Max Tokens"), "{got}");
         }
     }
 

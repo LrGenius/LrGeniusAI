@@ -1900,6 +1900,48 @@ mod tests {
         ));
     }
 
+    /// Issue #528: what `lrg_providers::schema` relies on to keep a model from
+    /// answering a request for keywords with none.
+    #[test]
+    fn the_grammar_enforces_lower_bounds() {
+        let schema = serde_json::json!({
+            "type": "object",
+            "properties": {
+                "keywords": {
+                    "type": "array", "minItems": 1, "maxItems": 100,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "category": {"type": "string", "enum": ["People", "Plants"]},
+                            "items": {
+                                "type": "array", "minItems": 1, "maxItems": 100,
+                                "items": {
+                                    "type": "array", "minItems": 1, "maxItems": 100,
+                                    "items": {"type": "string", "minLength": 1, "maxLength": 100},
+                                },
+                            },
+                        },
+                        "required": ["category", "items"],
+                        "additionalProperties": false,
+                    },
+                },
+            },
+            "required": ["keywords"],
+        });
+        assert!(grammar_accepts(
+            &schema,
+            r#"{"keywords": [{"category": "Plants", "items": [["Tree"]]}]}"#
+        ));
+        for empty in [
+            r#"{"keywords": []}"#,
+            r#"{"keywords": [{"category": "Plants", "items": []}]}"#,
+            r#"{"keywords": [{"category": "Plants", "items": [[]]}]}"#,
+            r#"{"keywords": [{"category": "Plants", "items": [[""]]}]}"#,
+        ] {
+            assert!(!grammar_accepts(&schema, empty), "{empty}");
+        }
+    }
+
     /// A schema that brings its own layout keeps it.
     #[test]
     fn a_schema_with_its_own_layout_keeps_it() {
