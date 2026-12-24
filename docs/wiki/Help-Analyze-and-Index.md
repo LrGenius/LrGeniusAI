@@ -342,12 +342,15 @@ also makes the request longer; a set can have 20 fields, a list 100 values.
 ### Hierarchy & Language
 
 - **Keyword Hierarchy → Enable** — produces category-based keywords instead of
-  a flat list. *Edit categories* opens the category editor.
+  a flat list. *Edit categories* opens the category editor. A keyword that
+  belongs to none of the categories goes under **Unsorted**, which is always
+  offered next to your own categories. If a lot collects there, a category is
+  missing from the list.
 - **Use existing catalog structure** — takes the categories from the keyword
   hierarchy already in your catalog rather than the built-in list. Be careful
   with large or messy hierarchies: everything you have gets offered to the
-  model. Two branches are not offered: the *Species* branch the species model
-  writes, and the top-level keywords LrGeniusAI files its keywords under —
+  model. Three branches are not offered: the *Species* branch the species model
+  writes, *Unsorted*, and the top-level keywords LrGeniusAI files its keywords under —
   the categories inside those are offered as categories of their own, so new
   keywords land next to the existing ones instead of in a second
   "LrGeniusAI" inside the first.

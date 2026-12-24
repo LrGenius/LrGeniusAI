@@ -214,7 +214,7 @@ mod tests {
         assert_eq!(kw["type"], "ARRAY");
         assert_eq!(
             kw["items"]["properties"]["category"]["enum"],
-            json!(["Family"])
+            json!(["Family", "Unsorted"])
         );
         assert!(kw.get("properties").is_none());
     }

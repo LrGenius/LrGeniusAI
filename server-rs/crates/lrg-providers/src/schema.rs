@@ -392,7 +392,7 @@ mod tests {
         assert_eq!(kw["type"], "array");
         assert_eq!(
             kw["items"]["properties"]["category"]["enum"],
-            json!(["People", "Places"])
+            json!(["People", "Places", "Unsorted"])
         );
         assert_eq!(kw["items"]["required"], json!(["category", "items"]));
     }
@@ -412,7 +412,7 @@ mod tests {
         assert_eq!(kw["type"], "array");
         assert_eq!(
             kw["items"]["properties"]["category"]["enum"],
-            json!(["Family"])
+            json!(["Family", "Unsorted"])
         );
     }
 

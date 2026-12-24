@@ -124,6 +124,12 @@ Defaults.defaultKeywordCategories = {
 	LOC("$$$/lrc-ai-assistant/Defaults/ResponseStructure/keywords/Vehicles=Vehicles"),
 }
 
+-- The category the backend offers next to the user's own, for keywords none of
+-- them fits (UNSORTED_CATEGORY in lrg-providers/src/keyword_taxonomy.rs). Not a
+-- default category: it is always there, and removing it from the list above
+-- would not remove it.
+Defaults.unsortedKeywordCategory = "Unsorted"
+
 Defaults.exportSizes = {
 	"512",
 	"1024",

@@ -25,6 +25,16 @@ use crate::types::{KeywordCategories, KeywordTree};
 /// lookups in [`CategoryLabels::path_for`] more forgiving.
 pub const PATH_SEPARATOR: &str = "/";
 
+/// The category for keywords none of the user's categories fits (#531).
+///
+/// The schema makes the model name a category for every keyword, so without
+/// this one a keyword that belongs nowhere is filed under a category that is
+/// wrong for it. It is part of the taxonomy the backend offers, not of the
+/// user's list. `Defaults.unsortedKeywordCategory` in the plugin is the same
+/// name: it keeps the keyword this creates out of "Use existing catalog
+/// structure" and out of the vocabulary.
+pub const UNSORTED_CATEGORY: &str = "Unsorted";
+
 /// How one keyword is encoded in the model's answer.
 ///
 /// Named field are readable but expensive: a keyword with a translation and
@@ -81,6 +91,10 @@ pub struct CategoryLabels {
 impl CategoryLabels {
     /// Build labels for `categories`. A flat category list is treated as a
     /// tree of depth one, which is exactly what it is.
+    ///
+    /// [`UNSORTED_CATEGORY`] is added as the last label, unless the user has a
+    /// top-level category of that name, which then does the job itself. An
+    /// empty taxonomy stays empty: without categories nothing is sorted.
     pub fn from_categories(categories: &KeywordCategories) -> Self {
         let mut paths: Vec<Vec<String>> = Vec::new();
         match categories {
@@ -93,6 +107,11 @@ impl CategoryLabels {
                 }
             }
             KeywordCategories::Nested(tree) => collect_leaves(tree, &mut Vec::new(), &mut paths),
+        }
+
+        let has_unsorted = paths.iter().any(|path| is_unsorted(&path[0]));
+        if !paths.is_empty() && !has_unsorted {
+            paths.push(vec![UNSORTED_CATEGORY.to_string()]);
         }
 
         // A bare leaf name is only usable when nothing else in the taxonomy
@@ -154,6 +173,16 @@ impl CategoryLabels {
         self.entries.iter().map(|(label, _)| label.as_str())
     }
 
+    /// The label of the category for keywords no other category fits. `None`
+    /// for an empty taxonomy, and when the user's own top-level "Unsorted" has
+    /// categories inside it: it is a branch then, not a place for keywords.
+    pub fn unsorted_label(&self) -> Option<&str> {
+        self.entries
+            .iter()
+            .find(|(_, path)| path.len() == 1 && is_unsorted(&path[0]))
+            .map(|(label, _)| label.as_str())
+    }
+
     /// Resolve whatever the model emitted back to a full category path.
     ///
     /// Accepts the hybrid label, the full path, and either with stray
@@ -174,6 +203,10 @@ impl CategoryLabels {
             .get(&normalized.to_lowercase())
             .map(|idx| self.entries[*idx].1.as_slice())
     }
+}
+
+fn is_unsorted(name: &str) -> bool {
+    name.eq_ignore_ascii_case(UNSORTED_CATEGORY)
 }
 
 /// Depth-first walk collecting the path to every leaf (a node with no
@@ -234,7 +267,13 @@ mod tests {
         let got: Vec<&str> = labels.labels().collect();
         assert_eq!(
             got,
-            vec!["Natur/Landschaft", "Wasser", "Reise/Landschaft", "Menschen"]
+            vec![
+                "Natur/Landschaft",
+                "Wasser",
+                "Reise/Landschaft",
+                "Menschen",
+                "Unsorted"
+            ]
         );
     }
 
@@ -259,7 +298,7 @@ mod tests {
         let categories = KeywordCategories::Flat(vec!["People".to_string(), "Places".to_string()]);
         let labels = CategoryLabels::from_categories(&categories);
         let got: Vec<&str> = labels.labels().collect();
-        assert_eq!(got, vec!["People", "Places"]);
+        assert_eq!(got, vec!["People", "Places", "Unsorted"]);
         assert_eq!(labels.path_for("places").unwrap(), &["Places"]);
     }
 
@@ -272,13 +311,62 @@ mod tests {
         ]);
         let labels = CategoryLabels::from_categories(&categories);
         let got: Vec<&str> = labels.labels().collect();
-        assert_eq!(got, vec!["People", "Places"]);
+        assert_eq!(got, vec!["People", "Places", "Unsorted"]);
     }
 
     #[test]
     fn empty_and_blank_names_are_skipped() {
         let categories = KeywordCategories::Flat(vec!["  ".to_string(), "Real".to_string()]);
         let labels = CategoryLabels::from_categories(&categories);
-        assert_eq!(labels.labels().collect::<Vec<_>>(), vec!["Real"]);
+        assert_eq!(
+            labels.labels().collect::<Vec<_>>(),
+            vec!["Real", "Unsorted"]
+        );
+    }
+
+    #[test]
+    fn an_empty_taxonomy_gets_no_unsorted_category() {
+        let labels = CategoryLabels::from_categories(&KeywordCategories::Flat(vec![" ".into()]));
+        assert!(labels.is_empty());
+        assert_eq!(labels.unsorted_label(), None);
+    }
+
+    #[test]
+    fn the_users_own_unsorted_category_is_used_not_doubled() {
+        let categories = KeywordCategories::Flat(vec!["unsorted".into(), "People".into()]);
+        let labels = CategoryLabels::from_categories(&categories);
+        assert_eq!(
+            labels.labels().collect::<Vec<_>>(),
+            vec!["unsorted", "People"]
+        );
+        assert_eq!(labels.unsorted_label(), Some("unsorted"));
+    }
+
+    /// "Unsorted" somewhere inside a branch means "unsorted within that
+    /// branch", so it does not replace the one for everything.
+    #[test]
+    fn a_nested_unsorted_category_does_not_replace_the_top_level_one() {
+        let categories = KeywordCategories::Nested(KeywordTree(vec![(
+            "Natur".to_string(),
+            KeywordTree(vec![("Unsorted".to_string(), KeywordTree(vec![]))]),
+        )]));
+        let labels = CategoryLabels::from_categories(&categories);
+        assert_eq!(
+            labels.labels().collect::<Vec<_>>(),
+            vec!["Natur/Unsorted", "Unsorted"]
+        );
+        assert_eq!(labels.unsorted_label(), Some("Unsorted"));
+        assert_eq!(labels.path_for("Unsorted").unwrap(), &["Unsorted"]);
+    }
+
+    #[test]
+    fn an_unsorted_branch_of_the_users_own_is_left_alone() {
+        let categories = KeywordCategories::Nested(KeywordTree(vec![(
+            "Unsorted".to_string(),
+            KeywordTree(vec![("Later".to_string(), KeywordTree(vec![]))]),
+        )]));
+        let labels = CategoryLabels::from_categories(&categories);
+        assert_eq!(labels.labels().collect::<Vec<_>>(), vec!["Later"]);
+        assert_eq!(labels.unsorted_label(), None);
     }
 }
