@@ -330,8 +330,8 @@ valid answer yet, or with *Regenerate all*.
 
 **What is written.** The answer goes to *parent keyword > value*, under the
 top-level keyword if you use one. A new answer replaces the one LrGeniusAI
-wrote before. If you replaced a value yourself, it stays, and a field with one
-value then writes nothing beside it. An answer that is not on your list is
+wrote before. If you replaced it with another value of the list yourself, yours
+stays, and a field with one value then writes nothing beside it. An answer that is not on your list is
 never written: the run reports it and the earlier keyword stays. When you
 rename the parent keyword, keywords already written stay where they are.
 

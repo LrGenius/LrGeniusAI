@@ -42,9 +42,11 @@ describe("CustomFields.plan", function()
 		assert.are.same({ "Culture" }, entry.remove)
 	end)
 
-	it("respects a value outside the list that took the earlier answer's place", function()
-		local entry = plan(GENRE, { values = { "Street" }, previous = { "Culture" }, run = "r2" }, { "Travel" })
-		assert.are.same({}, entry.add)
+	it("writes an answer an interrupted run left behind, next to generated keywords", function()
+		local answer = { values = { "Street" }, previous = { "Street" }, run = "r2" }
+		assert.are.same({ "Street" }, plan(GENRE, answer, { "Close-up" }).add)
+		answer.run = "r1"
+		assert.are.same({ "Street" }, plan(GENRE, answer, { "Close-up" }).add)
 	end)
 
 	it("adds to the user's own values when a field may have several", function()

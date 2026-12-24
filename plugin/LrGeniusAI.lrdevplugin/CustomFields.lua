@@ -76,10 +76,12 @@ end
 --
 -- A field owns the keywords it wrote, which are its answer now and the one
 -- before (`previous`). Those are replaced. Any other keyword under the field's
--- parent stays. A field with one value then writes nothing if the user has
--- corrected it: the photo has another of the field's values, or something else
--- in place of the earlier answer. A keyword that merely shares the parent, such
--- as one of a generated category of the same name, does not count.
+-- parent stays. If it is one of the field's own values, the user put it there:
+-- a field with one value then writes nothing beside it. Anything else only
+-- shares the parent, such as a keyword of a generated category of the same
+-- name, and does not hold the field up. (An off-list keyword in place of an
+-- earlier answer looks the same as an answer that was never written, because a
+-- review was cancelled; a missing answer nobody hears of is the worse mistake.)
 --
 -- An answer that is not from this run is written only when the photo has no
 -- keyword of the field yet: the index has it, but writing it again would undo
@@ -156,23 +158,17 @@ function CustomFields.plan(fields, answers, keywordsUnder, options)
 				end
 			end
 
-			local corrected = false
-			if field.kind == "one_of" and #entry.kept > 0 then
-				local allowed = {}
-				for _, value in ipairs(field.values or {}) do
-					allowed[key(value.name)] = true
-				end
-				for _, name in ipairs(entry.kept) do
-					corrected = corrected or allowed[key(name)] == true
-				end
-				local written, stillThere = false, false
-				for name in pairs(setOf(entry.previous)) do
-					written = written or not noKeyword[name]
-					stillThere = stillThere or present[name] == true
-				end
-				corrected = corrected or (written and not stillThere)
+			-- Short text has no list, so there every other keyword is the user's.
+			local usersValue = field.kind == "text" and #entry.kept > 0
+			local allowed = {}
+			for _, value in ipairs(field.values or {}) do
+				allowed[key(value.name)] = true
 			end
-			local touched = ownPresent or #entry.kept > 0
+			for _, name in ipairs(entry.kept) do
+				usersValue = usersValue or allowed[key(name)] == true
+			end
+			local corrected = field.kind == "one_of" and usersValue
+			local touched = ownPresent or usersValue
 			if not entry.fresh and touched then
 				entry.remove = {}
 			elseif not corrected then
@@ -212,7 +208,7 @@ function CustomFields.lines(plan)
 				line = line .. "  (replaces " .. table.concat(entry.remove, ", ") .. ")"
 			end
 			if #entry.kept > 0 then
-				line = line .. "  (your own keyword stays: " .. table.concat(entry.kept, ", ") .. ")"
+				line = line .. "  (stays: " .. table.concat(entry.kept, ", ") .. ")"
 			end
 			table.insert(lines, line)
 		end
