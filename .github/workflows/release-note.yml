@@ -1,0 +1,29 @@
+name: "Release note check"
+# The release notes are built from the "## Release note" section of each PR
+# description (scripts/generate_release_notes.py). A workflow of its own because
+# it has to run again when the description is edited, which must not repeat the
+# lint jobs.
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+concurrency:
+  group: release-note-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  release-note:
+    # Dependabot writes its own descriptions, and its PRs are left out of the
+    # user-facing notes by their label.
+    if: github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The description has a release note
+        # Through the environment, never inlined: the text is the author's.
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: printf '%s' "$PR_BODY" | python3 scripts/generate_release_notes.py --check-body -

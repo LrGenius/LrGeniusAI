@@ -924,8 +924,9 @@ jobs:
           cat "update-manifest-${VERSION}.json" | python3 -c "import sys,json; m=json.load(sys.stdin); print(f'Manifest: {len(m[\"platforms\"])} platform binaries, {len(m[\"plugin_files\"])} plugin files, breaking={m[\"breaking_changes\"]}')"
 
       # Rewrites the changelog for the people who actually install this: the
-      # release body becomes New/Improved/Fixed sections sorted from PR labels
-      # and title prefixes, with GitHub's PR-title list kept in a collapsed
+      # release body becomes highlights and New/Improved/Fixed sections, worded by
+      # the "## Release note" section of each PR and sorted from PR labels and
+      # title prefixes, with GitHub's PR-title list kept in a collapsed
       # section underneath. Reads the manifest generated above to say whether
       # the in-Lightroom updater can handle this release or the full installer
       # is required, so this step must run after it. Never fails the release —
