@@ -40,12 +40,28 @@ release yourself** — that is their call after reading it.
 
 The release notes are generated from the PRs since the previous tag
 (`scripts/generate_release_notes.py`; the rules are under *Release notes* in
-`CONTRIBUTING.md`): the PR title becomes the line, and labels or the
-`feat:`/`fix:`/`perf:` prefix decide the section. List the merged PRs since
-the last tag (`gh pr list --state merged --base main --search "merged:>=<date>"`)
-and point out titles that only make sense to a developer, and user-facing PRs
-that a `chore:`/`ci:` prefix or label would hide. Fixing a label on GitHub is
-enough; nothing in the repository changes.
+`CONTRIBUTING.md`): the text is the `## Release note` section of each PR
+description, or the PR title where that is missing; labels or the
+`feat:`/`fix:`/`perf:` prefix decide the section. Preview them with the version
+you are about to tag:
+
+```bash
+GITHUB_TOKEN=$(gh auth token) python3 scripts/generate_release_notes.py \
+  --tag vX.Y.Z --target main --output -
+```
+
+Then, before the tag:
+
+- draft a note for every PR stderr lists as having none, from its diff and
+  description, not from its title alone;
+- name the changes worth a highlight that are not marked as one, and draft the
+  full text. A release with new features should have at least one highlight;
+- point out notes only a developer would understand, notes that promise more
+  than the PR ships, and entries in the wrong section (fix the label).
+
+Show the maintainer the drafts. Once they agree, add them to the PR
+descriptions (`gh pr edit <n> --body-file`, keeping the rest of the description
+as it is) and run the preview again. Nothing in the repository changes.
 
 The tracked `release_notes.md` at the repository root is not this text — CI
 writes the real one on the runner. Leave it alone.
@@ -96,7 +112,7 @@ maintainer:
   each, and `plugin_files` — the self-updater (`POST /update/apply`,
   `routes/update.rs`) reads exactly these keys;
 - the notes: every user-facing PR under **New**, **Improved** or **Fixed**,
-  written for a photographer.
+  written for a photographer, and the highlights in full at the top.
 
 The maintainer edits the text if needed and publishes. Afterwards, the docs
 that name a version (installation steps, the wiki home) may need a follow-up

@@ -175,23 +175,46 @@ how to set it up, in the same PR.
 2. Commit your changes. Ensure pre-commit hooks pass.
 3. Push to your fork and open a Pull Request against the `main` branch.
 4. Provide a clear description of the changes and how you verified them.
-5. Say in one sentence what changes for someone *using* the plugin (or "no user-visible change"). The release notes are generated from PR titles and descriptions — see [Release notes](#-release-notes) below.
+5. Fill in the `## Release note` section of the description: what changes for someone *using* the plugin, or `none`. CI checks that it is there, and the release notes are generated from it — see [Release notes](#-release-notes) below.
 
 ---
 
 ## 📝 Release notes
-Nobody writes the release notes by hand. When a `v*` tag is pushed, the release
-workflow runs `scripts/generate_release_notes.py`, which collects every pull
-request in the release and sorts it into **New**, **Improved** and **Fixed**
-sections for the photographers who install the plugin — with the usual list of
-PR titles kept in a collapsed section below.
+Nobody writes the release notes at release time. When a `v*` tag is pushed, the
+release workflow runs `scripts/generate_release_notes.py`, which collects every
+pull request in the release and sorts it into **New**, **Improved** and
+**Fixed** sections for the photographers who install the plugin — with the usual
+list of PR titles kept in a collapsed section below.
 
-**Your PR title becomes the release-note line, so write it for a photographer.**
-`fix(plugin): apply top-level keyword when hierarchy is disabled` becomes
-"Apply top-level keyword when hierarchy is disabled" under **Fixed** — the
-`type(scope):` prefix is stripped, nothing else is rewritten. A title that only
-makes sense to someone who knows the code produces a note that only makes sense
-to them too.
+**The text comes from the `## Release note` section of your PR description, so
+write it for a photographer.** The PR template has the section; `release-note.yml`
+fails while it is missing or empty (Dependabot is exempt).
+
+| In the section | Result |
+| --- | --- |
+| One or two sentences | The line in its section |
+| `<!-- highlight -->`, a `###` headline and the text | Told in full at the top of the release notes |
+| `none` | Left out — for work a user does not notice |
+
+Make it a highlight when it is a reason to update: something users can do now
+that they could not do before. Say what it does for them, where to find it in
+Lightroom, and any limit or cost they should know. Screenshots are welcome.
+Describe only what this PR ships.
+
+```markdown
+## Release note
+<!-- highlight -->
+### Alt text of its own
+
+Caption and Alt Text used to get the same sentence. Alt text now describes what
+is visible in the photo, for people who use a screen reader.
+
+**Where to find it:** tick **Alt Text** in *Analyze & Index*.
+```
+
+The release reads the section when the tag is built, so it can still be improved
+after the merge by editing the PR description. A PR without the section falls
+back to its title, with the `type(scope):` prefix stripped.
 
 How a PR is sorted:
 
@@ -206,7 +229,7 @@ How a PR is sorted:
 
 Labels win over title prefixes, so a mislabelled prefix can always be corrected
 by labelling the PR. Purely internal work is deliberately left out of the
-user-facing sections — it still appears in the collapsed technical changelog, so
+user-facing sections, unless it has a release note — it still appears in the collapsed technical changelog, so
 there is no need to dress it up.
 
 Releases are created as **drafts**, so the generated text can be read and edited
@@ -216,6 +239,9 @@ before publishing. To preview the notes for an existing tag:
 GITHUB_TOKEN=<a token with repo read access> \
   python3 scripts/generate_release_notes.py --repo LrGenius/LrGeniusAI --tag v2.20.1 --output -
 ```
+
+For the next release, pass a tag that does not exist yet and `--target main`; the
+PRs that still lack a release note are listed on stderr.
 
 ---
 

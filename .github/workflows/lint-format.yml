@@ -54,6 +54,8 @@ jobs:
           set -o pipefail
           python3 scripts/check-docs.py 2>&1 | tee /tmp/check-docs.txt
         continue-on-error: false
+      - name: Release notes generator
+        run: python3 scripts/test_generate_release_notes.py
       - name: Develop fixtures carry no private data
         # server-rs/testdata/develop is derived from the maintainer's own
         # Lightroom edits; the check is stdlib-only Python.

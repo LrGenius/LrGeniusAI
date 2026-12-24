@@ -153,7 +153,7 @@ and for code behind `#[cfg(feature = "llamacpp")]`.
 | `/lrgenius-mcp-full-test` | the full live test inside Lightroom over MCP, ending in a report |
 | `/new-endpoint` | a backend route end to end: router, access token, API doc, plugin wrapper, warnings, tests, curl check |
 | `/new-agent-command` | an agent-bridge command and its MCP tool, with annotations, tests and the contract table |
-| `/release` | pre-flight, tag, watching `release.yml`, reviewing the draft release |
+| `/release` | pre-flight, previewing the release notes and drafting missing ones, tag, watching `release.yml`, reviewing the draft release |
 
 Claude picks the right one by itself, except `/release`: only you can start it
 (`disable-model-invocation`), because a pushed tag is a release.

@@ -8,15 +8,22 @@ API key beyond the workflow's built-in GITHUB_TOKEN:
 
   1. ask GitHub for the auto-generated notes of the tag (which also resolves
      "since which previous tag" for us),
-  2. pull the title and labels of every PR referenced in them,
+  2. pull the title, labels and description of every PR referenced in them,
   3. sort those into New / Improved / Fixed using the PR's labels and its
      conventional-commit prefix, dropping changes with no user-visible effect,
   4. wrap the result in the static download/backup/troubleshooting sections and
      keep the technical list in a collapsed <details> block.
 
 Everything here is deterministic: the same release always produces the same
-notes. The wording of each bullet is the PR title with its `type(scope):`
-prefix stripped — so a clear PR title is what makes a clear release note.
+notes. The wording comes from the `## Release note` section of each PR's
+description (`parse_release_note`), written by whoever made the change:
+
+  - text                      the line in its section, instead of the PR title
+  - text + `<!-- highlight -->`  told in full at the top, under its `###` headline
+  - `none`                    left out: nothing changes for a photographer
+  - no section                the PR title, without its `type(scope):` prefix
+
+`--check-body` checks that section in a single PR (release-note.yml).
 
 Only the standard library is used, so it runs on a bare runner.
 
@@ -29,6 +36,11 @@ Usage (in CI):
 Preview locally (needs a token with read access to the repo):
     GITHUB_TOKEN=... python3 scripts/generate_release_notes.py \
         --repo LrGenius/LrGeniusAI --tag v2.20.1 --output -
+
+Preview the next release (the tag does not exist yet), listing on stderr the
+PRs that still lack a release note:
+    GITHUB_TOKEN=... python3 scripts/generate_release_notes.py \
+        --tag v9.9.9 --target main --output -
 """
 
 import argparse
@@ -43,7 +55,7 @@ import urllib.request
 
 GITHUB_API = "https://api.github.com"
 
-MAX_PRS = 60
+MAX_PRS = 200
 
 # Section order and headings. "other" catches anything that looks user-facing
 # but doesn't classify — better a vague bullet than a silently dropped change.
@@ -124,6 +136,14 @@ VERB_CATEGORY = [
 ]
 
 CONVENTIONAL_PREFIX = re.compile(r"^(?P<type>[a-zA-Z]+)(?:\((?P<scope>[^)]*)\))?!?:\s*")
+# The section of a PR description that holds its release note.
+NOTE_HEADING = re.compile(r"^#{1,6}\s*release notes?\s*:?\s*$", re.IGNORECASE)
+HIGHLIGHT_MARKER = re.compile(r"<!--\s*highlight\s*-->", re.IGNORECASE)
+HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
+NOTE_NONE = re.compile(r"^[`*_]*(none|n/a|no user-visible changes?)[`*_]*\.?$", re.IGNORECASE)
+# What tools append to the end of a description; never part of the note.
+NOTE_FOOTER = re.compile(r"^(🤖 Generated with|Co-Authored-By:|Docs-Reviewed:|---+\s*$)", re.IGNORECASE)
+
 TRAILING_PR_NUMBER = re.compile(r"\s*\(#\d+\)\s*$")
 
 
@@ -178,11 +198,16 @@ def extract_pr_numbers(generated_body):
         number = int(match.group(1))
         if number not in seen:
             seen.append(number)
+    if len(seen) > MAX_PRS:
+        print(
+            f"::warning title=Release notes::{len(seen)} PRs in this release; only the "
+            f"first {MAX_PRS} are in the user-facing notes."
+        )
     return seen[:MAX_PRS]
 
 
 def fetch_changes(repo, numbers, token):
-    """Title + labels for each referenced PR."""
+    """Title, labels and description of each referenced PR."""
     changes = []
     for number in numbers:
         try:
@@ -192,7 +217,9 @@ def fetch_changes(repo, numbers, token):
             continue
         changes.append(
             {
+                "number": number,
                 "title": data.get("title") or "",
+                "body": data.get("body") or "",
                 "labels": [(label.get("name") or "").lower() for label in data.get("labels") or []],
             }
         )
@@ -254,6 +281,79 @@ def clean_title(title):
     return text
 
 
+def parse_release_note(body):
+    """The `## Release note` section of a PR description.
+
+    None when there is no section or it was left empty (the template's comments
+    do not count). Otherwise a dict: `none` (nothing to tell a photographer),
+    `highlight`, `headline` (the text of a leading `###` line, or None), `text`.
+    """
+    section = None
+    level = 0
+    fenced = False
+    # The template's own comments may span lines and hold anything; only the
+    # highlight marker means something, so it is swapped out before they go.
+    marked = HIGHLIGHT_MARKER.sub("\0", (body or "").replace("\r\n", "\n"))
+    for line in HTML_COMMENT.sub("", marked).split("\n"):
+        if line.lstrip().startswith(("```", "~~~")):
+            fenced = not fenced
+        elif not fenced:
+            if section is None:
+                if NOTE_HEADING.match(line):
+                    section = []
+                    level = len(line) - len(line.lstrip("#"))
+                continue
+            heading = re.match(r"^(#{1,6})\s", line)
+            if (heading and len(heading.group(1)) <= level) or NOTE_FOOTER.match(line):
+                break
+        if section is not None:
+            section.append(line)
+    if section is None:
+        return None
+
+    text = "\n".join(section)
+    highlight = "\0" in text
+    text = text.replace("\0", "").strip()
+    if not text:
+        return None
+    note = {"none": False, "highlight": highlight, "headline": None, "text": text}
+    if NOTE_NONE.match(text):
+        note.update(none=True, highlight=False, text="")
+        return note
+    first, _, rest = text.partition("\n")
+    headline = re.match(r"^#{1,6}\s+(.+?)\s*#*$", first)
+    if headline:
+        note.update(headline=headline.group(1), text=rest.strip())
+    return note
+
+
+def note_problem(body):
+    """What is wrong with a PR's release note, or None when it is fine."""
+    note = parse_release_note(body)
+    if note is None:
+        return (
+            'The description has no "## Release note" section, or it is empty. Say in '
+            "one or two sentences what changes for a photographer using the plugin, or "
+            'write "none" if nothing does.'
+        )
+    if note["none"]:
+        return None
+    if not note["text"]:
+        return "The release note has a headline but no text below it."
+    if note["highlight"] and not note["headline"]:
+        return 'A highlight needs a headline: start the release note with a "### ..." line.'
+    return None
+
+
+def as_bullet(change, note):
+    """One list item: the note's text, or the PR title when there is no note."""
+    if note is None or not note["text"]:
+        return (note and note["headline"]) or clean_title(change["title"])
+    text = f"**{note['headline']}** — {note['text']}" if note["headline"] else note["text"]
+    # Further lines are indented so that they stay inside the list item.
+    return "\n".join(f"  {line}" if line and i else line for i, line in enumerate(text.split("\n")))
+
+
 def lead_sentence(counts):
     """One plain sentence counting what is in the release."""
     nouns = {
@@ -280,20 +380,41 @@ def lead_sentence(counts):
 def build_summary(changes):
     """The user-facing section, or None when nothing classified."""
     buckets = {key: [] for key, _ in SECTIONS}
+    counts = {key: 0 for key, _ in SECTIONS}
+    highlights = []
     for change in changes:
+        note = parse_release_note(change.get("body"))
+        if note and note["none"]:
+            continue
         category = classify(change)
         if category is None:
+            if note is None:
+                continue
+            # Somebody wrote a note for photographers, which outweighs a
+            # `chore:` or `refactor:` in the title.
+            category = "other"
+        if note is None and change.get("number"):
+            log(f"No release note, using the title: #{change['number']} {change['title']}")
+        if note and note["highlight"]:
+            headline = note["headline"] or clean_title(change["title"])
+            highlights.append(f"### {headline}\n\n{note['text']}".rstrip())
+            counts[category] += 1
             continue
-        title = clean_title(change["title"])
-        if title and title not in buckets[category]:
-            buckets[category].append(title)
+        item = as_bullet(change, note)
+        if item and item not in buckets[category]:
+            buckets[category].append(item)
+            counts[category] += 1
 
-    counts = {key: len(items) for key, items in buckets.items()}
     lead = lead_sentence(counts)
     if lead is None:
         return None
 
     parts = [lead]
+    if highlights:
+        parts.append("## Highlights")
+        parts.extend(highlights)
+        if any(buckets.values()):
+            parts.append("## Also in this update")
     for key, heading in SECTIONS:
         if buckets[key]:
             parts.append(heading + "\n" + "\n".join(f"- {item}" for item in buckets[key]))
@@ -411,7 +532,25 @@ def main():
     parser.add_argument("--manifest", help="Path to the update manifest, to tell whether the full installer is needed")
     parser.add_argument("--target", help="Commit-ish to generate notes against when the tag does not exist yet")
     parser.add_argument("--output", default="release_notes.md", help='Output file, or "-" for stdout')
+    parser.add_argument(
+        "--check-body",
+        metavar="FILE",
+        help='Only check the "## Release note" section of a PR description ("-" for stdin)',
+    )
     args = parser.parse_args()
+
+    if args.check_body:
+        if args.check_body == "-":
+            body = sys.stdin.read()
+        else:
+            with open(args.check_body, encoding="utf-8") as handle:
+                body = handle.read()
+        problem = note_problem(body)
+        if problem:
+            print(f"::error title=Release note::{problem} See Release notes in CONTRIBUTING.md.")
+            sys.exit(1)
+        print("Release note: ok")
+        return
 
     if not args.tag:
         parser.error("--tag is required (or set GITHUB_REF_NAME)")

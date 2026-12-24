@@ -274,6 +274,11 @@ act on — and that decision belongs in a comment at the point where it is made.
 - `scripts/check-docs.py --for <path>` prints the pages that document a file.
 - **The rule files must not disagree.** Three files state this project's rules. `AGENTS.md` is authoritative and holds every rule that applies to any coding agent. `CLAUDE.md` imports it and adds only what is specific to Claude Code — its hooks, subagents, skills and language-server tools — so a project rule never goes there. `CONTRIBUTING.md` is the short version for human contributors: it may leave details out, but it never contradicts `AGENTS.md`. Adding, changing or dropping a rule that `CONTRIBUTING.md` covers means updating it in the same change. If you find them contradicting each other, don't silently follow one — fix the drift, or raise it if the right answer isn't clear.
 
+### Release notes
+
+- **Every PR description has a `## Release note` section**, written for a photographer: one or two sentences on what changes for them, or `none`. The release notes are built from it, and `release-note.yml` fails without it. `gh pr create --body` skips the PR template, so write the section yourself.
+- A feature worth updating for gets `<!-- highlight -->`, a `###` headline and a fuller text: what it does for the user, where to find it in Lightroom, its limits. Describe only what the PR ships, and only what you checked. Format and example: *Release notes* in `CONTRIBUTING.md`.
+
 ### Editor and agent tooling
 
 - **Claude Code** gets this project's tooling through `CLAUDE.md`: hooks that lint each edited file and guard live tests, language-server plugins, subagents and skills, all under `.claude/`. [Dev-AI-Tooling.md](docs/wiki/Dev-AI-Tooling.md) gives the overview.
