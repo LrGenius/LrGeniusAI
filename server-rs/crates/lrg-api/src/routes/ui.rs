@@ -50,6 +50,7 @@ use crate::ui_bridge::{DEFAULT_PAGE, PAGES};
 /// problem the file size does not justify.
 const PEOPLE_HTML: &str = include_str!("../ui/people.html");
 const SEARCH_HTML: &str = include_str!("../ui/search.html");
+const CUSTOM_FIELDS_HTML: &str = include_str!("../ui/custom_fields.html");
 
 /// Actions the plugin knows how to run, per page. A page from an older build
 /// asking for something this server has never heard of is rejected at the
@@ -66,6 +67,7 @@ pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/ui/people", get(people_page))
         .route("/ui/search", get(search_page))
+        .route("/ui/custom-fields", get(custom_fields_page))
         .route(
             "/ui/search/context",
             get(take_search_context).post(put_search_context),
@@ -106,6 +108,17 @@ async fn people_page(State(state): State<Arc<AppState>>) -> Html<&'static str> {
 /// browser shows with the `db_path` in it — is sent to nobody.
 async fn search_page(State(state): State<Arc<AppState>>) -> Response {
     state.ui_bridge.mark_page_seen("search");
+    locked_down_page(SEARCH_HTML)
+}
+
+/// The editor for the user's custom fields (`/v1/custom-fields`). It needs
+/// nothing from Lightroom, so it has no actions and no heartbeat. Without the
+/// access token for the same reason as the others: the HTML holds no data.
+async fn custom_fields_page() -> Response {
+    locked_down_page(CUSTOM_FIELDS_HTML)
+}
+
+fn locked_down_page(html: &'static str) -> Response {
     (
         [
             (header::CONTENT_TYPE, "text/html; charset=utf-8"),
@@ -117,7 +130,7 @@ async fn search_page(State(state): State<Arc<AppState>>) -> Response {
             ),
             (header::REFERRER_POLICY, "no-referrer"),
         ],
-        SEARCH_HTML,
+        html,
     )
         .into_response()
 }

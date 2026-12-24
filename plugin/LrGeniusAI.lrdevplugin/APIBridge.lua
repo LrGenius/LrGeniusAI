@@ -31,6 +31,10 @@ function SearchIndexAPI.getPeopleUiUrl()
 	return uiPageUrl("UI_PEOPLE")
 end
 
+function SearchIndexAPI.getCustomFieldsUiUrl()
+	return uiPageUrl("UI_CUSTOM_FIELDS")
+end
+
 function SearchIndexAPI.getSearchUiUrl()
 	return uiPageUrl("UI_SEARCH")
 end

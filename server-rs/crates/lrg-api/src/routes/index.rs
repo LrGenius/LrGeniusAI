@@ -13,8 +13,10 @@ use axum::{
 };
 use serde_json::{json, Map, Value};
 
+use lrg_providers::custom_fields::parse_fields;
 use lrg_store::{cleanup, meta, StoreRecord, FACE_TABLE, IMAGE_TABLE};
 
+use crate::custom_answers;
 use crate::state::AppState;
 use crate::text_fields::TextFields;
 
@@ -116,6 +118,23 @@ async fn check_unprocessed(
         .filter(|_| compute_metadata && !regenerate_metadata)
         .map(|names| TextFields::from_names(names.iter().filter_map(Value::as_str)))
         .unwrap_or_default();
+
+    let custom_fields = match data.get("custom_fields") {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::String(s)) => parse_fields(s),
+        Some(other) => parse_fields(&other.to_string()),
+    };
+    let custom_fields = match custom_fields {
+        Ok(fields) => fields,
+        Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
+    };
+    // A run with custom fields only (`text_fields` is there and empty) must
+    // not wait for text it never writes.
+    let wants_text = custom_fields.is_empty()
+        || data
+            .get("text_fields")
+            .and_then(Value::as_array)
+            .is_none_or(|names| !names.is_empty());
 
     // Which taxonomy head is on disk right now. `None` until BioCLIP has
     // loaded once this process, in which case there is nothing to compare
@@ -284,7 +303,9 @@ async fn check_unprocessed(
                     && embedding_model_current
                     && !genre_current;
                 let needs_metadata = compute_metadata
-                    && (regenerate_metadata || TextFields::stored_in(&m).is_empty());
+                    && (regenerate_metadata
+                        || (wants_text && TextFields::stored_in(&m).is_empty())
+                        || !custom_answers::unanswered(&custom_fields, Some(&m), false).is_empty());
                 // A photo with faces whose readings are missing or from an older
                 // analysis goes through the face pass again once the model is on
                 // disk. Person assignments carry over, and this is how a catalog
@@ -941,7 +962,7 @@ async fn remove_image(State(state): State<Arc<AppState>>, body: Option<Json<Valu
 
 /// The stored keys behind the `fields` of `/v1/photos/metadata/remove`.
 fn keys_of_fields(fields: &Value) -> Result<Vec<&'static str>, String> {
-    const ALLOWED: &str = "title, caption, alt_text, keywords, species";
+    const ALLOWED: &str = "title, caption, alt_text, keywords, species, custom_fields";
     let names = fields
         .as_array()
         .ok_or_else(|| format!("fields must be a list of: {ALLOWED}"))?;
@@ -952,6 +973,8 @@ fn keys_of_fields(fields: &Value) -> Result<Vec<&'static str>, String> {
             Some("caption") => keys.push("caption"),
             Some("alt_text") => keys.push("alt_text"),
             Some("keywords") => keys.extend(["keywords", "flattened_keywords"]),
+            // Not removed as a whole: see `custom_answers::discard_last_run`.
+            Some("custom_fields") => {}
             Some("species") => keys.extend(super::index_upload::SPECIES_TASK_FIELDS),
             _ => return Err(format!("unknown field {name}; use: {ALLOWED}")),
         }
@@ -995,9 +1018,18 @@ async fn remove_metadata(
         },
     };
 
+    let discard_answers = body
+        .as_ref()
+        .and_then(|Json(v)| v.get("fields"))
+        .and_then(Value::as_array)
+        .is_some_and(|names| names.iter().any(|n| n == "custom_fields"));
+
     let clear_table = |record: StoreRecord| {
         let mut metadata = record.metadata;
         let generated = TextFields::generated_in(&metadata);
+        if discard_answers {
+            custom_answers::discard_last_run(&mut metadata);
+        }
         for key in &keys {
             metadata.remove(*key);
         }
@@ -1220,6 +1252,7 @@ async fn get_photo_data(State(state): State<Arc<AppState>>, body: Option<Json<Va
             .get(meta::GENERATED_FIELDS_FIELD)
             .cloned()
             .unwrap_or(Value::Null),
+        "custom_fields": custom_answers::stored_in(&metadata_dict),
         "species": species,
         "aesthetic": aesthetic,
         "edit": edit_recipe,

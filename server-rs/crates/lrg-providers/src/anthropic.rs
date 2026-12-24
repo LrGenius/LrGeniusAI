@@ -42,6 +42,7 @@ use reqwest::Method;
 use serde_json::{json, Map, Value};
 use tokio::sync::Mutex;
 
+use crate::custom_fields::read_answers;
 use crate::edit_recipe::{normalize_edit_recipe, openai_edit_recipe_schema};
 use crate::image_encode::image_to_base64;
 use crate::keyword_taxonomy::KeywordLeafEncoding;
@@ -925,6 +926,7 @@ impl AnthropicProvider {
         let caption = text_field(request.generate_caption, "caption");
         let title = text_field(request.generate_title, "title");
         let alt_text = alt_text_from(&parsed, request.generate_alt_text);
+        let (custom_fields, custom_fields_warning) = read_answers(&request.custom_fields, &parsed);
         // A requested field the model did not return is a degraded success,
         // not a success: see `missing_field_warning`.
         let warning = join_warnings(
@@ -944,10 +946,11 @@ impl AnthropicProvider {
             caption,
             title,
             alt_text,
+            custom_fields,
             input_tokens: answer.input_tokens,
             output_tokens: answer.output_tokens,
             error: None,
-            warning,
+            warning: join_warnings(warning, custom_fields_warning),
         }
     }
 

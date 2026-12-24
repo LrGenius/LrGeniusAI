@@ -12,6 +12,7 @@ use regex::Regex;
 use serde_json::{json, Value};
 use tokio::sync::Mutex;
 
+use crate::custom_fields::read_answers;
 use crate::edit_recipe::{gemini_edit_recipe_schema, normalize_edit_recipe};
 use crate::gemini_schema::prepare_gemini_response_schema;
 use crate::image_encode::image_to_base64;
@@ -411,6 +412,7 @@ impl GeminiProvider {
             None
         };
         let alt_text = alt_text_from(&parsed, request.generate_alt_text);
+        let (custom_fields, custom_fields_warning) = read_answers(&request.custom_fields, &parsed);
         let title = if request.generate_title {
             parsed
                 .get("title")
@@ -438,10 +440,11 @@ impl GeminiProvider {
             caption,
             title,
             alt_text,
+            custom_fields,
             input_tokens,
             output_tokens,
             error: None,
-            warning,
+            warning: join_warnings(warning, custom_fields_warning),
         }
     }
 

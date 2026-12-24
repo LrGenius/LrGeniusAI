@@ -124,6 +124,9 @@ pub struct MetadataGenerationRequest {
     pub generate_aliases: bool,
     pub catalog_keywords: Option<Vec<String>>,
 
+    /// The user's own questions to answer for this photo.
+    pub custom_fields: Vec<crate::custom_fields::CustomField>,
+
     pub ollama_base_url: Option<String>,
     pub lmstudio_base_url: Option<String>,
 }
@@ -182,6 +185,8 @@ pub struct MetadataGenerationResponse {
     pub caption: Option<String>,
     pub title: Option<String>,
     pub alt_text: Option<String>,
+    /// Usable answers to the request's `custom_fields`, by field id.
+    pub custom_fields: crate::custom_fields::Answers,
     pub input_tokens: u32,
     pub output_tokens: u32,
     pub error: Option<String>,

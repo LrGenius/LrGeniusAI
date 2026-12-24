@@ -134,7 +134,8 @@ end
 -- When taskOptions is provided, uses backend to check which photos lack the selected tasks' data.
 -- When taskOptions is nil, falls back to legacy behavior: photos not in index (with embeddings).
 -- @param taskOptions table|nil { enableEmbeddings, enableMetadata, enableFaces, enableSpecies, regenerateMetadata,
---        textFields, importFirst }. With textFields, photos that have some text but not all of these fields are
+--        textFields, importFirst, customFields, wantsText }. With customFields, photos that lack a valid answer to one
+--        of them need processing too, and without wantsText only those do. With textFields, photos that have some text but not all of these fields are
 --        looked up as well (see TextGaps.find).
 -- @param lookupProgressScope LrProgressScope|nil Optional progress for "looking up which photos need processing".
 -- @return boolean success, table photosToProcess, table|nil { gaps, photos, noText }: the photos that have only some
@@ -215,6 +216,13 @@ function SearchIndexAPI.getMissingPhotosFromIndex(taskOptions, lookupProgressSco
 			tasks = tasks,
 			regenerate_metadata = taskOptions.regenerateMetadata or false,
 		}
+		if taskOptions.enableMetadata and taskOptions.customFields and #taskOptions.customFields > 0 then
+			body.custom_fields = taskOptions.customFields
+			if not taskOptions.wantsText then
+				-- Empty, not absent: a photo without text is then not unprocessed.
+				body.text_fields = {}
+			end
+		end
 		local checkCid = SearchIndexAPI.catalogIdForRequests()
 		if checkCid then
 			body.catalog_id = checkCid
@@ -322,7 +330,8 @@ end
 --- Removes AI-generated data from the index; the photo stays indexed.
 --- @param photoId string
 --- @param fields table|nil Only these: "title", "caption", "alt_text",
----   "keywords", "species". Nil removes all of it.
+---   "keywords", "species", "custom_fields" (the last run's answers give way to
+---   the ones before). Nil removes all of it.
 --- @return boolean success
 function SearchIndexAPI.removePhotoMetadata(photoId, fields)
 	if fields and #fields == 0 then

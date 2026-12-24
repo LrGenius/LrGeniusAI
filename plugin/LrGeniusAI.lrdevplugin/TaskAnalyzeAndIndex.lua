@@ -125,6 +125,26 @@ local function showAnalyzeAndIndexDialog(ctx)
 	-- Validation
 	props.enableValidation = prefs.enableValidation or false
 
+	-- Custom fields: the sets are edited on a browser page, one is picked here.
+	local function loadCustomFieldSets()
+		local sets, setsErr = SearchIndexAPI.getCustomFieldSets()
+		props.customFieldProblem = setsErr and ("The custom fields could not be loaded: " .. setsErr) or ""
+		if not sets then
+			return
+		end
+		props.customFieldItems = CustomFields.menuItems(sets)
+		-- A value without an entry leaves the menu blank, so a set that was
+		-- deleted on the page turns into "None".
+		if not CustomFields.findSet(sets, props.customFieldSet) then
+			props.customFieldSet = ""
+		end
+		props.customFieldsLoaded = true
+	end
+	props.customFieldSet = prefs.customFieldSet or ""
+	props.customFieldItems = CustomFields.menuItems(nil)
+	props.customFieldsLoaded = false
+	loadCustomFieldSets()
+
 	props.promptTitleMenu = f:popup_menu({
 		items = bind("promptTitles"),
 		value = bind("prompt"),
@@ -424,6 +444,47 @@ local function showAnalyzeAndIndexDialog(ctx)
 						f:checkbox({
 							value = bind("generateAltText"),
 							title = LOC("$$$/lrc-ai-assistant/PluginInfoDialogSections/alttext=Alt Text"),
+						}),
+					}),
+					f:row({
+						f:static_text({
+							title = "Custom fields:",
+							width = share("labelWidth"),
+						}),
+						f:popup_menu({
+							value = bind("customFieldSet"),
+							items = bind("customFieldItems"),
+							enabled = bind("customFieldsLoaded"),
+							width_in_chars = 20,
+							tooltip = "Your own questions about each photo. The answers are written as keywords.",
+						}),
+						f:push_button({
+							title = "Edit...",
+							tooltip = "Opens the page for custom fields in your browser.",
+							action = function()
+								LrHttp.openUrlInBrowser(SearchIndexAPI.getCustomFieldsUiUrl())
+							end,
+						}),
+						f:push_button({
+							title = "Reload",
+							tooltip = "Shows sets you have added in the browser since this dialog opened.",
+							action = function()
+								LrTasks.startAsyncTask(loadCustomFieldSets)
+							end,
+						}),
+					}),
+					f:static_text({
+						title = bind("customFieldProblem"),
+						text_color = LrColor(0.8, 0, 0),
+						size = "small",
+						wrap = true,
+						width = 400,
+						height_in_lines = 2,
+						visible = bind({
+							key = "customFieldProblem",
+							transform = function(value)
+								return value ~= nil and value ~= ""
+							end,
 						}),
 					}),
 				}),
@@ -747,6 +808,9 @@ local function showAnalyzeAndIndexDialog(ctx)
 		prefs.generateCaption = props.generateCaption
 		prefs.generateTitle = props.generateTitle
 		prefs.generateAltText = props.generateAltText
+		if props.customFieldsLoaded then
+			prefs.customFieldSet = props.customFieldSet
+		end
 		-- Persist selected model key and provider for backwards compatibility
 		prefs.modelKey = props.modelKey
 		local chosenProvider = AiProviders.splitModelKey(props.modelKey)
@@ -917,6 +981,27 @@ LrTasks.startAsyncTask(function()
 			end
 		end
 
+		-- Read again here, so what was changed on the page while the dialog was
+		-- open counts. The question is part of what the user asked for, so a
+		-- run without it does not start.
+		local customFields = {}
+		if props.enableMetadata and props.customFieldsLoaded and props.customFieldSet ~= "" then
+			local sets, setsErr = SearchIndexAPI.getCustomFieldSets()
+			if not sets then
+				ErrorHandler.handleError("The custom fields could not be loaded", setsErr)
+				return
+			end
+			local set = CustomFields.findSet(sets, props.customFieldSet)
+			customFields = set and set.fields or {}
+			if #customFields == 0 then
+				LrDialogs.showError(
+					"The selected set of custom fields is empty or was deleted. Choose another one, or none, "
+						.. "and start again."
+				)
+				return
+			end
+		end
+
 		-- Build tasks array
 		local tasks = {}
 		if props.enableEmbeddings then
@@ -993,6 +1078,9 @@ LrTasks.startAsyncTask(function()
 			-- shares its master's index entry, so one run can meet it twice.
 			run_id = string.format("%.3f", LrDate.currentTime()),
 		}
+		if #customFields > 0 then
+			options.custom_fields = customFields
+		end
 		-- The key and server address the chosen provider needs, if any.
 		options.api_key = connection.api_key
 		options.server_url = connection.server_url
@@ -1043,6 +1131,8 @@ LrTasks.startAsyncTask(function()
 					enableSpecies = props.enableSpecies,
 					regenerateMetadata = props.regenerateMetadata,
 					textFields = gapFields,
+					customFields = customFields,
+					wantsText = #textFields > 0,
 					importFirst = props.enableImportBeforeIndex,
 				}
 			or nil
@@ -1201,6 +1291,31 @@ LrTasks.startAsyncTask(function()
 			end
 		end
 
+		local customFieldOptions = {
+			fields = customFields,
+			runId = options.run_id,
+			useTopLevelKeyword = props.useTopLevelKeyword,
+			topLevelKeyword = props.topLevelKeyword,
+			keywordSessionCache = keywordSessionCache,
+		}
+
+		-- Before the index reads the photo's keywords back from the catalog,
+		-- so it learns these as well.
+		local function saveCustomFields(photo, response)
+			if #customFields > 0 and response then
+				collectMetadataWarnings(
+					MetadataManager.applyCustomFields(photo, response.custom_fields, customFieldOptions)
+				)
+			end
+		end
+
+		local function customFieldPlan(photo, response)
+			if #customFields == 0 or type(response.custom_fields) ~= "table" then
+				return {}
+			end
+			return (MetadataManager.planCustomFields(photo, response.custom_fields, customFieldOptions))
+		end
+
 		-- What may be written to a photo, and how. A run that keeps existing
 		-- data leaves alone what Lightroom already has (TextGaps.writable); the
 		-- second value says whether that leaves anything to write.
@@ -1267,6 +1382,7 @@ LrTasks.startAsyncTask(function()
 					collectMetadataWarnings(
 						MetadataManager.applyMetadata(photo, response, nil, applyOptions(photo, response))
 					)
+					saveCustomFields(photo, response)
 					local impFailed =
 						select(3, SearchIndexAPI.importMetadataFromCatalog({ photo }, scope, false, false))
 					if impFailed and impFailed > 0 then
@@ -1399,6 +1515,7 @@ LrTasks.startAsyncTask(function()
 					local nothingToReview = false
 					if hasMetadata and not (props.enableSpecies and response.species) then
 						nothingToReview = not select(2, applyOptions(photo, response))
+							and not CustomFields.hasChanges(customFieldPlan(photo, response))
 					end
 
 					if nothingToReview then
@@ -1411,12 +1528,10 @@ LrTasks.startAsyncTask(function()
 
 						if not skipFromHere then
 							-- Show validation dialog
-							result, validatedData = MetadataManager.showValidationDialog(
-								context,
-								photo,
-								response,
-								(applyOptions(photo, response))
-							)
+							local reviewOptions = applyOptions(photo, response)
+							reviewOptions.customFieldLines = CustomFields.lines(customFieldPlan(photo, response))
+							result, validatedData =
+								MetadataManager.showValidationDialog(context, photo, response, reviewOptions)
 
 							if validatedData ~= nil and validatedData.skipFromHere then
 								log:trace("Skipping validation from here for subsequent photos.")
@@ -1435,6 +1550,14 @@ LrTasks.startAsyncTask(function()
 										applyOptions(photo, response)
 									)
 								)
+
+								if validatedData.saveCustomFields then
+									saveCustomFields(photo, response)
+								elseif #reviewOptions.customFieldLines > 0 then
+									-- Turned down: the index forgets them too, or
+									-- the next run would take them as answered.
+									SearchIndexAPI.removePhotoMetadata(photoId, { "custom_fields" })
+								end
 
 								-- Overwrite with validated data
 								log:trace(
@@ -1459,7 +1582,12 @@ LrTasks.startAsyncTask(function()
 								-- Text the photo had before this run stays too.
 								SearchIndexAPI.removePhotoMetadata(
 									photoId,
-									TextGaps.discarded(response, props.regenerateMetadata, props.enableSpecies)
+									TextGaps.discarded(
+										response,
+										props.regenerateMetadata,
+										props.enableSpecies,
+										#customFields > 0
+									)
 								)
 								local rejected, rejectErr = Util.addPhotoToRejectedDescriptionsCollection(
 									photo,
@@ -1486,6 +1614,7 @@ LrTasks.startAsyncTask(function()
 							collectMetadataWarnings(
 								MetadataManager.applyMetadata(photo, response, nil, applyOptions(photo, response))
 							)
+							saveCustomFields(photo, response)
 
 							log:trace(
 								"Applied metadata without validation for photo (skipFromHere active): "
@@ -1509,6 +1638,7 @@ LrTasks.startAsyncTask(function()
 						collectMetadataWarnings(
 							MetadataManager.applyMetadata(photo, response, nil, applyOptions(photo, response))
 						)
+						saveCustomFields(photo, response)
 						savedCount = savedCount + 1
 					end
 

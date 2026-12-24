@@ -168,6 +168,12 @@ sources = [
   "plugin/LrGeniusAI.lrdevplugin/TaskAnalyzeAndIndex.lua",
   # The question about photos with only some text, and what is written back.
   "plugin/LrGeniusAI.lrdevplugin/TextGaps.lua",
+  # Custom fields: what the answers do to the keywords, the menu item, the
+  # rules for a field and the page that edits them.
+  "plugin/LrGeniusAI.lrdevplugin/CustomFields.lua",
+  "plugin/LrGeniusAI.lrdevplugin/TaskCustomFields.lua",
+  "server-rs/crates/lrg-providers/src/custom_fields.rs",
+  "server-rs/crates/lrg-api/src/ui/custom_fields.html",
   "server-rs/crates/lrg-api/src/routes/index_upload.rs",
   "server-rs/crates/lrg-ml/src/bioclip.rs",
   "server-rs/scripts/bioclip_taxa_filter.toml",

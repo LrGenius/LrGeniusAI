@@ -29,12 +29,19 @@ async fn chat(State(asked): State<Asked>, Json(body): Json<Value>) -> Json<Value
         .unwrap_or_default();
     fields.sort();
     asked.lock().unwrap().push(fields);
-    let answer = json!({
+    let mut answer = json!({
         "title": "New title",
         "caption": "New caption",
         "alt_text": "New alt text",
         "keywords": ["new keyword"],
     });
+    // Custom fields: the first value on the list, which a test can choose.
+    let schema = &body["response_format"]["json_schema"]["schema"];
+    if let Some(fields) = schema["properties"]["fields"]["properties"].as_object() {
+        for (key, field) in fields {
+            answer["fields"][key] = field["enum"][0].clone();
+        }
+    }
     Json(json!({
         "choices": [{"finish_reason": "stop", "message": {"content": answer.to_string()}}],
         "usage": {"prompt_tokens": 10, "completion_tokens": 5},
@@ -449,4 +456,112 @@ async fn removing_named_fields_keeps_the_other_text() {
     let photo = fx.photo("p1").await;
     assert_eq!(photo["metadata"], json!({}));
     assert_eq!(photo["generated_fields"], Value::Null);
+}
+
+/// A single-choice field whose first value is what the fake model answers.
+fn scene(values: &[&str]) -> Value {
+    let values: Vec<Value> = values.iter().map(|v| json!({"name": v})).collect();
+    json!([{"id": "f1", "name": "Scene", "kind": "one_of", "values": values}])
+}
+
+/// A run that asks for custom fields and no text.
+fn only_fields(fields: Value, run: &str) -> Value {
+    json!({
+        "generate_title": false, "generate_caption": false, "generate_alt_text": false,
+        "generate_keywords": false, "custom_fields": fields, "run_id": run,
+    })
+}
+
+#[tokio::test]
+async fn a_photo_with_text_still_gets_its_custom_fields_answered_once() {
+    let fx = Fixture::new(&[("p1", imported_keywords())]).await;
+    let photos = json!([{"photo_id": "p1"}]);
+    let outstanding = json!({
+        "photo_ids": ["p1"], "tasks": ["metadata"], "catalog_id": "cat-1",
+        "regenerate_metadata": "false", "text_fields": [],
+        "custom_fields": scene(&["Goal", "Duel"]),
+    });
+    let (_, json) = fx.post("/v1/index/unprocessed", outstanding.clone()).await;
+    assert_eq!(json["photo_ids"], json!(["p1"]));
+
+    fx.index(photos.clone(), only_fields(scene(&["Goal", "Duel"]), "r1"))
+        .await;
+    assert_eq!(fx.asked(), [["fields"]]);
+    let photo = fx.photo("p1").await;
+    assert_eq!(
+        photo["custom_fields"]["f1"],
+        json!({"name": "Scene", "values": ["Goal"], "previous": [], "run": "r1"})
+    );
+    // The answers are apart from the text, which is untouched.
+    assert_eq!(photo["metadata"], json!({"keywords": ["old keyword"]}));
+
+    let (_, json) = fx.post("/v1/index/unprocessed", outstanding).await;
+    assert_eq!(json["photo_ids"], json!([]));
+    fx.index(photos, only_fields(scene(&["Goal", "Duel"]), "r2"))
+        .await;
+    assert_eq!(fx.asked().len(), 1);
+}
+
+#[tokio::test]
+async fn a_new_answer_remembers_the_one_it_replaced() {
+    let fx = Fixture::new(&[("p1", json!({}))]).await;
+    let photos = json!([{"photo_id": "p1"}]);
+    fx.index(photos.clone(), only_fields(scene(&["Goal", "Duel"]), "r1"))
+        .await;
+
+    let mut again = only_fields(scene(&["Duel", "Goal"]), "r2");
+    again["regenerate_metadata"] = json!(true);
+    // Twice in one run, as a virtual copy makes it happen.
+    for _ in 0..2 {
+        fx.index(photos.clone(), again.clone()).await;
+        let answer = &fx.photo("p1").await["custom_fields"]["f1"];
+        assert_eq!(answer["values"], json!(["Duel"]));
+        assert_eq!(answer["previous"], json!(["Goal"]));
+    }
+
+    // A value that was taken off the list is asked for again by itself.
+    fx.index(photos, only_fields(scene(&["Penalty", "Goal"]), "r3"))
+        .await;
+    let answer = &fx.photo("p1").await["custom_fields"]["f1"];
+    assert_eq!(answer["values"], json!(["Penalty"]));
+    assert_eq!(answer["previous"], json!(["Duel"]));
+}
+
+#[tokio::test]
+async fn a_discarded_answer_gives_way_to_the_one_before() {
+    let fx = Fixture::new(&[("p1", json!({}))]).await;
+    let photos = json!([{"photo_id": "p1"}]);
+    let discard = json!({"photo_id": "p1", "fields": ["custom_fields"]});
+    fx.index(photos.clone(), only_fields(scene(&["Goal", "Duel"]), "r1"))
+        .await;
+    let mut again = only_fields(scene(&["Duel", "Goal"]), "r2");
+    again["regenerate_metadata"] = json!(true);
+    fx.index(photos, again).await;
+
+    let (status, _) = fx.post("/v1/photos/metadata/remove", discard).await;
+    assert_eq!(status, StatusCode::OK);
+    let answer = &fx.photo("p1").await["custom_fields"]["f1"];
+    assert_eq!(answer["values"], json!(["Goal"]));
+}
+
+#[tokio::test]
+async fn unusable_field_definitions_are_refused() {
+    let fx = Fixture::new(&[("p1", json!({}))]).await;
+    for (uri, body) in [
+        (
+            "/v1/index/photos/by-path",
+            json!({
+                "images": [{"photo_id": "p1", "path": PHOTO}], "tasks": ["metadata"],
+                "custom_fields": scene(&[]),
+            }),
+        ),
+        (
+            "/v1/index/unprocessed",
+            json!({"photo_ids": ["p1"], "tasks": ["metadata"], "custom_fields": scene(&[])}),
+        ),
+    ] {
+        let (status, json) = fx.post(uri, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {json}");
+        assert!(json["error"].as_str().unwrap().contains("Scene"), "{json}");
+    }
 }

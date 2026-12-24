@@ -1,0 +1,564 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Custom Fields — LrGeniusAI</title>
+    <style>
+      :root {
+        --bg: #1e1e1e;
+        --panel: #2b2b2b;
+        --panel-hi: #333;
+        --line: #3d3d3d;
+        --text: #d8d8d8;
+        --dim: #9a9a9a;
+        --accent: #4a90d9;
+        --warn: #c9962f;
+        --error: #d05252;
+      }
+      * { box-sizing: border-box; }
+      [hidden] { display: none !important; }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font: 13px/1.45 -apple-system, "Segoe UI", Roboto, sans-serif;
+      }
+      header {
+        position: sticky;
+        top: 0;
+        z-index: 2;
+        display: flex;
+        gap: 10px;
+        align-items: center;
+        padding: 10px 16px;
+        background: var(--panel);
+        border-bottom: 1px solid var(--line);
+      }
+      h1 { font-size: 15px; font-weight: 600; margin: 0; }
+      .spacer { flex: 1; }
+      .dim { color: var(--dim); }
+      button {
+        font: inherit;
+        color: var(--text);
+        background: var(--panel-hi);
+        border: 1px solid var(--line);
+        border-radius: 4px;
+        padding: 5px 11px;
+        cursor: pointer;
+      }
+      button:hover:not(:disabled) { background: #3c3c3c; }
+      button:disabled { opacity: 0.45; cursor: default; }
+      button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+      button.small { padding: 2px 8px; }
+      input, select, textarea {
+        font: inherit;
+        color: var(--text);
+        background: #232323;
+        border: 1px solid var(--line);
+        border-radius: 4px;
+        padding: 5px 7px;
+      }
+      input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 1px;
+      }
+      textarea { width: 100%; min-height: 48px; resize: vertical; }
+      #banner { margin: 12px 16px 0; padding: 9px 12px; border-left: 3px solid var(--error); background: #382a2a; border-radius: 4px; }
+      #layout { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 16px; padding: 16px; max-width: 1100px; }
+      nav { display: flex; flex-direction: column; gap: 6px; }
+      nav button { text-align: left; }
+      nav button[aria-current="true"] { border-color: var(--accent); background: #26303a; }
+      nav select { margin-top: 8px; }
+      .set-head { display: flex; gap: 10px; align-items: center; margin-bottom: 12px; }
+      .set-head input { flex: 1; font-size: 15px; }
+      .field { background: var(--panel); border: 1px solid var(--line); border-radius: 5px; padding: 12px; margin-bottom: 12px; }
+      .line { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 8px; }
+      .line label { display: inline-flex; gap: 6px; align-items: center; }
+      .field-name { flex: 1; min-width: 160px; font-weight: 600; }
+      .value { display: grid; grid-template-columns: minmax(110px, 1fr) minmax(140px, 2fr) auto auto auto auto; gap: 6px; align-items: center; margin-bottom: 5px; }
+      .value label { display: inline-flex; gap: 4px; align-items: center; color: var(--dim); }
+      .hint { color: var(--dim); font-size: 12px; margin: 0 0 8px; }
+      @media (max-width: 720px) {
+        #layout { grid-template-columns: minmax(0, 1fr); }
+        .value { grid-template-columns: 1fr 1fr; }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>Custom Fields</h1>
+      <span class="dim">Your own questions about every photo, with the answers you allow</span>
+      <span class="spacer"></span>
+      <span id="state" class="dim" role="status"></span>
+      <button id="save" class="primary" disabled>Save</button>
+    </header>
+    <div id="banner" role="alert" hidden></div>
+    <div id="layout">
+      <nav aria-label="Sets">
+        <div id="sets"></div>
+        <select id="new-set" aria-label="Add a set">
+          <option value="">Add a set…</option>
+        </select>
+      </nav>
+      <main id="editor"></main>
+    </div>
+
+    <script>
+      "use strict";
+
+      const DB_PATH = new URLSearchParams(location.search).get("db_path") || "";
+      const API = "/v1/custom-fields";
+
+      // The backend's access token, from the address's #fragment (which the
+      // browser sends nowhere), kept for this tab so a reload still works.
+      const TOKEN = (() => {
+        const fromAddress = new URLSearchParams(location.hash.slice(1)).get("token");
+        try {
+          if (fromAddress) sessionStorage.setItem("lrgenius-token", fromAddress);
+        } catch (e) {
+          // No storage (private window): only a reload loses the token.
+        }
+        if (fromAddress) {
+          history.replaceState(null, "", location.pathname + location.search);
+          return fromAddress;
+        }
+        try {
+          return sessionStorage.getItem("lrgenius-token") || "";
+        } catch (e) {
+          return "";
+        }
+      })();
+
+      // Limits of the backend (lrg-providers/src/custom_fields.rs), which
+      // checks everything again when saving.
+      const MAX_FIELDS = 20;
+      const MAX_VALUES = 100;
+
+      const values = (...list) =>
+        list.map((v) => {
+          const [name, definition, keyword] = Array.isArray(v) ? v : [v];
+          return { name, definition: definition || "", keyword: keyword !== false };
+        });
+
+      const TEMPLATES = {
+        "Empty set": () => ({ name: "New set", fields: [blankField()] }),
+        Travel: () => ({
+          name: "Travel",
+          fields: [
+            field("Genre", "one_of", {
+              instruction: "Judge the photo as a whole: its main subject and what the photographer meant to show, not every object in it.",
+              allow_empty: false,
+              values: values(
+                ["Cityscape", "The city itself: skylines, streets and buildings as a view"],
+                ["Culture", "Temples, monuments, crafts and traditions; their cultural meaning is the point"],
+                ["Events", "A festival, ceremony, concert or other occasion"],
+                ["Landscape", "Wide natural scenery"],
+                ["Lifestyle", "How people live, eat, travel or spend their time, often staged or posed"],
+                ["Nature", "Animals, plants and natural details rather than a wide view"],
+                ["People", "People in what they do; the activity or the group matters more than one face"],
+                ["Portraits", "One person or a few, who are clearly the subject and often look at the camera"],
+                ["Street", "Candid everyday moments in public places"]
+              ),
+            }),
+          ],
+        }),
+        Sports: () => ({
+          name: "Sports",
+          fields: [
+            field("Scene", "one_of", {
+              values: values("Goal", "Duel", "Shot", "Save", "Celebration", "Team photo", "Crowd", "Coach or bench"),
+            }),
+            field("Team", "many_of", {
+              instruction: "Tell the teams apart by the colours of their shirts.",
+              values: values(["Home team", "Describe the shirt here, for example: red shirt, white shorts"], ["Away team", "Describe the shirt here"]),
+            }),
+            field("Player number", "text", {
+              instruction: "The numbers on the shirts of the players in focus. Leave out numbers that are blurred or partly hidden.",
+              digits_only: true,
+              max_length: 3,
+            }),
+          ],
+        }),
+        "Real estate": () => ({
+          name: "Real estate",
+          fields: [
+            field("View", "one_of", { allow_empty: false, values: values("Interior", "Exterior", "Aerial", "Floor plan") }),
+            field("Room type", "one_of", {
+              instruction: "Only for interior photos.",
+              values: values("Kitchen", "Living room", "Dining room", "Bedroom", "Bathroom", "Hallway", "Office", "Basement", "Garage", "Conservatory"),
+            }),
+          ],
+        }),
+        Stock: () => ({
+          name: "Stock",
+          fields: [
+            field("Number of people", "one_of", {
+              allow_empty: false,
+              values: values(["Nobody", "", false], "One person", "Two people", "3 to 5 people", "Group"),
+            }),
+            field("Copy space", "one_of", {
+              instruction: "Is there a calm area large enough to put text on?",
+              allow_empty: false,
+              values: values(["Copy space", "Yes"], ["No copy space", "", false]),
+            }),
+            field("Logo visible", "one_of", {
+              instruction: "Is a brand name or logo readable or recognisable?",
+              allow_empty: false,
+              values: values(["Logo visible", "Yes"], ["No logo", "", false]),
+            }),
+          ],
+        }),
+      };
+
+      function newId() {
+        // Not randomUUID: it is missing when the page comes from another
+        // computer over plain http.
+        const bytes = crypto.getRandomValues(new Uint8Array(8));
+        return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+      }
+
+      function field(name, kind, more) {
+        return Object.assign(
+          {
+            id: newId(), name, kind, instruction: "", values: [], allow_empty: true,
+            digits_only: false, max_length: null, parent_keyword: "",
+          },
+          more
+        );
+      }
+      function blankField() {
+        return field("", "one_of", { values: values("", "") });
+      }
+
+      let doc = { revision: 0, sets: [] };
+      let current = null; // id of the set shown
+      let dirty = false;
+      let loaded = false;
+
+      const el = (id) => document.getElementById(id);
+
+      function make(tag, props, ...children) {
+        const node = Object.assign(document.createElement(tag), props);
+        for (const child of children) node.append(child);
+        return node;
+      }
+
+      function showError(message) {
+        el("banner").textContent = message || "";
+        el("banner").hidden = !message;
+        if (message) el("banner").scrollIntoView({ block: "nearest" });
+      }
+
+      function changed() {
+        dirty = true;
+        el("state").textContent = "Not saved";
+        el("save").disabled = false;
+      }
+
+      async function request(method, body) {
+        let response;
+        try {
+          response = await fetch(API + (DB_PATH ? "?db_path=" + encodeURIComponent(DB_PATH) : ""), {
+            method,
+            headers: Object.assign(
+              TOKEN ? { Authorization: "Bearer " + TOKEN } : {},
+              body ? { "Content-Type": "application/json" } : {}
+            ),
+            body: body ? JSON.stringify(body) : undefined,
+          });
+        } catch (e) {
+          throw new Error(
+            "Could not reach the LrGeniusAI backend. Open this page again from Lightroom to restart it. (" + e.message + ")"
+          );
+        }
+        const text = await response.text();
+        let data;
+        try {
+          data = JSON.parse(text);
+        } catch (e) {
+          throw new Error("The backend answered with something unreadable: " + text.slice(0, 300));
+        }
+        if (data.error_code === "api_token") {
+          throw new Error("The backend did not accept this page. Close it and open it again from Lightroom.");
+        }
+        if (!response.ok || data.error) throw new Error(data.error || "HTTP " + response.status);
+        return data;
+      }
+
+      // --- inputs bound to one property -------------------------------------
+
+      function textInput(object, key, props) {
+        const input = make("input", Object.assign({ type: "text", value: object[key] || "", maxLength: 100 }, props));
+        input.addEventListener("input", () => {
+          object[key] = input.value;
+          changed();
+        });
+        return input;
+      }
+
+      function checkbox(object, key, label, title) {
+        const input = make("input", { type: "checkbox", checked: object[key] });
+        input.addEventListener("change", () => {
+          object[key] = input.checked;
+          changed();
+        });
+        return make("label", { title: title || "" }, input, label);
+      }
+
+      function button(title, action, props) {
+        const node = make("button", Object.assign({ type: "button", textContent: title }, props));
+        node.addEventListener("click", action);
+        return node;
+      }
+
+      function move(list, index, by) {
+        const [item] = list.splice(index, 1);
+        list.splice(index + by, 0, item);
+        changed();
+        render();
+      }
+
+      function moveButtons(list, index, what) {
+        return [-1, 1].map((by) =>
+          button(by < 0 ? "↑" : "↓", () => move(list, index, by), {
+            className: "small",
+            disabled: index + by < 0 || index + by >= list.length,
+            ariaLabel: "Move " + what + (by < 0 ? " up" : " down"),
+          })
+        );
+      }
+
+      // --- editor -----------------------------------------------------------
+
+      function valueRow(fieldDef, index) {
+        const value = fieldDef.values[index];
+        const name = textInput(value, "name", { placeholder: "Value", ariaLabel: "Value" });
+        // A pasted list becomes one value per line.
+        name.addEventListener("paste", (event) => {
+          const lines = event.clipboardData.getData("text").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+          if (lines.length < 2) return;
+          event.preventDefault();
+          fieldDef.values.splice(index, value.name.trim() ? 0 : 1, ...values(...lines));
+          changed();
+          render();
+        });
+        return make(
+          "div",
+          { className: "value" },
+          name,
+          textInput(value, "definition", { placeholder: "When does it apply? (optional)", ariaLabel: "When it applies", maxLength: 1000 }),
+          checkbox(value, "keyword", "Keyword", "Write this value as a keyword. Switch it off for answers like “no”."),
+          ...moveButtons(fieldDef.values, index, "value"),
+          button("✕", () => {
+            fieldDef.values.splice(index, 1);
+            changed();
+            render();
+          }, { className: "small", ariaLabel: "Remove value" })
+        );
+      }
+
+      function fieldCard(set, index) {
+        const f = set.fields[index];
+        const card = make("section", { className: "field" });
+
+        const kind = make("select", { ariaLabel: "Kind of answer" });
+        for (const [key, title] of [
+          ["one_of", "One value of a list"],
+          ["many_of", "Several values of a list"],
+          ["text", "Short text or number"],
+        ]) {
+          kind.append(make("option", { value: key, textContent: title, selected: f.kind === key }));
+        }
+        kind.addEventListener("change", () => {
+          f.kind = kind.value;
+          changed();
+          render();
+        });
+
+        const parent = textInput(f, "parent_keyword", { placeholder: f.name || "Name of the field" });
+        const name = textInput(f, "name", { className: "field-name", placeholder: "Name, for example Room type", ariaLabel: "Name" });
+        name.addEventListener("input", () => (parent.placeholder = name.value || "Name of the field"));
+
+        card.append(
+          make(
+            "div",
+            { className: "line" },
+            name,
+            kind,
+            ...moveButtons(set.fields, index, "field"),
+            button("Remove", () => {
+              if (f.name && !confirm("Remove the field “" + f.name + "”? Keywords already in Lightroom stay.")) return;
+              set.fields.splice(index, 1);
+              changed();
+              render();
+            }, { className: "small" })
+          )
+        );
+
+        const instruction = make("textarea", {
+          value: f.instruction, maxLength: 1000, ariaLabel: "Instruction",
+          placeholder: "What should the AI look at? (optional)",
+        });
+        instruction.addEventListener("input", () => {
+          f.instruction = instruction.value;
+          changed();
+        });
+        card.append(instruction);
+
+        const options = make(
+          "div",
+          { className: "line" },
+          checkbox(f, "allow_empty", "May stay empty", "Without this the AI has to answer, even when the photo does not show it."),
+          make("label", {}, "Keywords under", parent)
+        );
+        options.style.marginTop = "8px";
+        card.append(options);
+
+        if (f.kind === "text") {
+          const length = make("input", { type: "number", min: 1, max: 100, value: f.max_length || "" });
+          length.addEventListener("input", () => {
+            f.max_length = length.value ? Number(length.value) : null;
+            changed();
+          });
+          options.append(checkbox(f, "digits_only", "Digits only"), make("label", {}, "Longest answer", length, "characters"));
+          card.append(
+            make("p", {
+              className: "hint",
+              textContent: "Small print such as distant shirt numbers may not be readable at the size the photo is sent. Try it on a few photos first.",
+            })
+          );
+        } else {
+          f.values.forEach((_, i) => card.append(valueRow(f, i)));
+          card.append(
+            button("Add value", () => {
+              f.values.push(...values(""));
+              changed();
+              render();
+            }, { className: "small", disabled: f.values.length >= MAX_VALUES }),
+            make("span", { className: "dim", textContent: "  You can paste a list, one value per line." })
+          );
+        }
+        return card;
+      }
+
+      function render() {
+        const scroll = window.scrollY;
+        const set = doc.sets.find((s) => s.id === current) || doc.sets[0];
+        current = set ? set.id : null;
+
+        el("sets").replaceChildren(
+          ...doc.sets.map((s) => {
+            const node = button(s.name || "Unnamed set", () => {
+              current = s.id;
+              render();
+            });
+            node.style.cssText = "display:block;width:100%;margin-bottom:6px";
+            node.setAttribute("aria-current", String(s.id === current));
+            return node;
+          })
+        );
+        el("new-set").disabled = !loaded;
+
+        const editor = el("editor");
+        if (!set) {
+          editor.replaceChildren(
+            make("p", {
+              className: "dim",
+              textContent: loaded
+                ? "No sets yet. Add one on the left: a template to change to your needs, or an empty one. You then pick the set in Analyze & Index."
+                : "",
+            })
+          );
+          return;
+        }
+        const name = textInput(set, "name", { ariaLabel: "Name of the set" });
+        name.addEventListener("input", () => {
+          el("sets").querySelector('[aria-current="true"]').textContent = name.value || "Unnamed set";
+        });
+        editor.replaceChildren(
+          make(
+            "div",
+            { className: "set-head" },
+            name,
+            button("Delete set", () => {
+              if (!confirm("Delete the set “" + set.name + "” and its fields? Keywords already in Lightroom stay.")) return;
+              doc.sets = doc.sets.filter((s) => s !== set);
+              changed();
+              render();
+            })
+          ),
+          ...set.fields.map((_, i) => fieldCard(set, i)),
+          button("Add field", () => {
+            set.fields.push(blankField());
+            changed();
+            render();
+          }, { disabled: set.fields.length >= MAX_FIELDS })
+        );
+        window.scrollTo(0, scroll);
+      }
+
+      // --- load and save ------------------------------------------------------
+
+      async function save() {
+        // Rows left blank are not values; what else is wrong the backend says.
+        const cleaned = JSON.parse(JSON.stringify(doc));
+        for (const set of cleaned.sets) {
+          for (const f of set.fields) {
+            f.values = f.kind === "text" ? [] : f.values.filter((v) => v.name.trim() || v.definition.trim());
+          }
+        }
+        el("save").disabled = true;
+        el("state").textContent = "Saving…";
+        const before = JSON.stringify(doc);
+        try {
+          const saved = await request("PUT", cleaned);
+          showError("");
+          // What was typed while the request ran is not in the answer.
+          if (JSON.stringify(doc) === before) {
+            doc = saved;
+            dirty = false;
+            el("state").textContent = "Saved. Pick the set in Analyze & Index.";
+            render();
+          } else {
+            doc.revision = saved.revision;
+            changed();
+          }
+        } catch (e) {
+          showError(e.message);
+          changed();
+        }
+      }
+
+      for (const name of Object.keys(TEMPLATES)) {
+        el("new-set").append(make("option", { value: name, textContent: name }));
+      }
+      el("new-set").addEventListener("change", () => {
+        const template = TEMPLATES[el("new-set").value];
+        el("new-set").value = "";
+        if (!template) return;
+        const set = Object.assign({ id: newId() }, template());
+        const taken = new Set(doc.sets.map((s) => s.name.toLowerCase()));
+        const base = set.name;
+        for (let n = 2; taken.has(set.name.toLowerCase()); n++) set.name = base + " " + n;
+        doc.sets.push(set);
+        current = set.id;
+        changed();
+        render();
+      });
+      el("save").addEventListener("click", save);
+      window.addEventListener("beforeunload", (event) => {
+        if (dirty) event.preventDefault();
+      });
+
+      render();
+      request("GET")
+        .then((data) => {
+          doc = data;
+          loaded = true;
+          render();
+        })
+        .catch((e) => showError(e.message));
+    </script>
+  </body>
+</html>

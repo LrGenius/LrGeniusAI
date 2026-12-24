@@ -5664,3 +5664,45 @@ async fn a_batch_whose_model_failed_every_photo_still_reports_each_photo() {
     let error = json["error"].as_str().unwrap_or_default();
     assert!(error.starts_with("astronaut.jpg: "), "{json}");
 }
+
+/// `/v1/custom-fields`: what the page saves is what the plugin reads, a save
+/// from an outdated page is refused, and so is a field that cannot work.
+#[tokio::test]
+async fn custom_field_sets_are_saved_once_and_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("lrgenius.db").to_str().unwrap().to_string();
+    let (app, state) = fresh_app();
+    state.ensure_db_path(&db).await.unwrap();
+    let uri = format!("/v1/custom-fields?db_path={db}");
+    assert_eq!(
+        get_json(&app, &uri).await,
+        serde_json::json!({"revision": 0, "sets": []})
+    );
+
+    let document = |revision: u64, values: serde_json::Value| {
+        serde_json::json!({"revision": revision, "sets": [{
+            "id": "s1", "name": "Travel",
+            "fields": [{"id": "f1", "name": "Genre", "kind": "one_of", "values": values}],
+        }]})
+    };
+    let values = serde_json::json!([{"name": "Street"}, {"name": "Nobody", "keyword": false}]);
+    let (code, saved) = put_json(&app, &uri, document(0, values.clone())).await;
+    assert_eq!(code, StatusCode::OK, "{saved}");
+    assert_eq!(saved["revision"], 1);
+    let read = get_json(&app, &uri).await;
+    assert_eq!(read, saved);
+    let field = &read["sets"][0]["fields"][0];
+    assert_eq!(field["values"][0]["keyword"], true);
+    assert_eq!(field["values"][1]["keyword"], false);
+
+    let (code, stale) = put_json(&app, &uri, document(0, values)).await;
+    assert_eq!(code, StatusCode::CONFLICT, "{stale}");
+    let (code, unusable) = put_json(&app, &uri, document(1, serde_json::json!([]))).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+    let message = unusable["error"].as_str().unwrap();
+    assert!(
+        message.contains("Travel") && message.contains("Genre"),
+        "{message}"
+    );
+    assert_eq!(get_json(&app, &uri).await, saved);
+}
