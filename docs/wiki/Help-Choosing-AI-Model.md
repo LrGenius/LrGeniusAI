@@ -177,12 +177,13 @@ Install and start Ollama from [ollama.com](https://ollama.com/), then pull at
 least one vision-capable model. Recommended starting points:
 
 ```bash
-ollama pull qwen3-vl:4b-instruct-q4_K_M     # fast, ~6 GB VRAM
-ollama pull qwen3-vl:8b-instruct-q4_K_M     # better quality, ~10 GB VRAM
-ollama pull gemma3:4b-it-q4_K_M             # good general default
-ollama pull gemma3:12b-it-q4_K_M            # higher quality if you have VRAM
-ollama pull llava                            # legacy fallback
+ollama pull gemma4:e4b                      # recommended default, 9.5 GB download
+ollama pull gemma4:12b-it-qat               # higher quality, 7.2 GB download
+ollama pull qwen3-vl:4b-instruct-q4_K_M     # for little memory, 3.3 GB download
 ```
+
+A model needs more memory than its download size while it runs. As with the
+built-in engine, plan for 16 GB of RAM for Gemma 4 E4B and 24 GB for the 12B.
 
 Browse all vision models: [ollama.com/search?c=vision](https://ollama.com/search?c=vision).
 Nothing to configure in the plugin: Ollama on this computer is found
@@ -197,9 +198,9 @@ engines above cover the same ground with one fewer app running.
 Download from [lmstudio.ai](https://lmstudio.ai/download), enable server mode,
 and download one or more vision models from inside the app. Recommended:
 
-- `qwen/qwen3-vl-4b` — fast baseline.
-- `qwen/qwen3-vl-8b` — better description quality.`
-- `gemma-4-e4b` / `google/gemma3-12b` — strong general-purpose options.
+- `google/gemma-4-e4b` — recommended default.
+- `google/gemma-4-12b-qat` — higher quality.
+- `qwen/qwen3-vl-4b` — for computers with little memory.
 
 On Apple Silicon prefer the **MLX** variants of the same model — they run
 significantly faster than the GGUF builds. Like Ollama, LM Studio on this
@@ -226,7 +227,7 @@ the server's name, e.g. `OpenRouter · google/gemini-2.5-flash`. See
 | Apple Silicon, local                  | Built-in `mlx` with Gemma 4 E4B (E2B if 8–16 GB) |
 | Windows with any discrete GPU, local  | Built-in `llamacpp` (Vulkan) with Gemma 4 E4B    |
 | Modest hardware / 8 GB RAM            | `mlx` Gemma 4 E2B or `llamacpp` Qwen2.5-VL 3B    |
-| Already running Ollama / LM Studio    | Ollama `qwen3-vl:8b` or LM Studio `qwen3-vl-8b`  |
+| Already running Ollama / LM Studio    | Ollama `gemma4:e4b` or LM Studio `gemma-4-e4b`   |
 | Many cloud models, one key            | Other AI server: OpenRouter                      |
 | A GPU server on your network          | Other AI server: `llama-server`, vLLM or LiteLLM |
 
