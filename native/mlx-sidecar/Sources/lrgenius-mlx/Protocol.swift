@@ -164,6 +164,10 @@ struct GenerationResultPayload: Encodable {
     /// really does pin its prefix, and conflating the two would make the
     /// `--debug` logs lie about where the time goes.
     let prefixReused: Bool
+    /// The answer was stopped because it kept repeating itself, so `text` ends
+    /// partway. Not an `error`: the backend words that one, the same as for
+    /// llama.cpp, and still counts the tokens spent.
+    let looped: Bool
     let error: String?
 
     enum CodingKeys: String, CodingKey {
@@ -172,21 +176,24 @@ struct GenerationResultPayload: Encodable {
         case promptTokens = "prompt_tokens"
         case completionTokens = "completion_tokens"
         case prefixReused = "prefix_reused"
+        case looped
         case error
     }
 
     static func success(
-        text: String, promptTokens: Int, completionTokens: Int, prefixReused: Bool = false
+        text: String, promptTokens: Int, completionTokens: Int, prefixReused: Bool = false,
+        looped: Bool = false
     ) -> Self {
         .init(
             ok: true, text: text, promptTokens: promptTokens,
-            completionTokens: completionTokens, prefixReused: prefixReused, error: nil)
+            completionTokens: completionTokens, prefixReused: prefixReused, looped: looped,
+            error: nil)
     }
 
     static func failure(_ message: String) -> Self {
         .init(
             ok: false, text: nil, promptTokens: nil, completionTokens: nil,
-            prefixReused: false, error: message)
+            prefixReused: false, looped: false, error: message)
     }
 }
 

@@ -437,6 +437,7 @@ fn output_of(result: GenerationResultPayload, failed: &str) -> Result<Generation
             prompt_tokens: result.prompt_tokens.unwrap_or(0),
             completion_tokens: result.completion_tokens.unwrap_or(0),
             prefix_reused: result.prefix_reused,
+            looped: result.looped,
         })
     } else {
         Err(MlxError::Inference(

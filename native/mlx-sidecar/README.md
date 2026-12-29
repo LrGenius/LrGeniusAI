@@ -174,6 +174,15 @@ than cloned, because `GrammarConstraint.clone()` — xgrammar's
 `GrammarMatcher::Fork()` — fails with `forkFailed` in this build. (The chat
 gets around both with its own loop; see `chat` above.)
 
+**A looping answer is stopped early.** `RepetitionGuard` watches what the model
+samples while indexing, with the limits of llama.cpp's guard
+(`lrg-llama/src/repetition.rs`). The result then carries `looped: true` with the
+text so far, and the backend fails the photo with the same message as on
+llama.cpp, minus the hint about Temperature: `GuidedGenerationLoop` always takes
+the likeliest token, so the slider has no effect on a schema-constrained answer.
+Without the guard a loop ran to Max Tokens: Qwen3.5 9B spent 50 s on one photo.
+Chat turns are not watched.
+
 **Control tokens are kept out of answers.** `TokenizerVocabExtractor` hands
 them to XGrammar as plain text (`<|channel>`, `<start_of_turn>`, …), so a
 model could write one inside a JSON string — Gemma 4 12B did, mid-answer, in
