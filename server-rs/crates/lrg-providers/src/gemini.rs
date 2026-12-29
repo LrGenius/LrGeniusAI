@@ -5,6 +5,7 @@
 //! environment (none was reachable) — request/response shapes follow the
 //! documented REST contract and the SDK's own field mapping.
 
+use std::cmp::Reverse;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -41,7 +42,7 @@ const API_KEY_HEADER: &str = "x-goog-api-key";
 
 const ALLOWED_PREFIX: &str = "gemini-";
 const BLOCKED_PREFIXES: [&str; 1] = ["gemini-1.0"];
-const BLOCKED_SUBSTRINGS: [&str; 11] = [
+const BLOCKED_SUBSTRINGS: [&str; 17] = [
     "tuning",
     "embedding",
     "aqa",
@@ -53,7 +54,22 @@ const BLOCKED_SUBSTRINGS: [&str; 11] = [
     "customtools",
     "robotics",
     "latest",
+    // Speech, live, video and decision models: none answers with text on a
+    // photo.
+    "audio",
+    "live",
+    "transcribe",
+    "omni",
+    "banana",
+    "decision",
 ];
+
+/// The model for text requests that name none: Google's cheapest current one.
+const DEFAULT_TEXT_MODEL: &str = "gemini-3.5-flash-lite";
+
+/// What an id without a version number counts as. Google names some current
+/// models without one (`gemini-helium`, a Gemini 4 model).
+const UNVERSIONED: (u32, u32) = (4, 0);
 const CACHE_TTL: Duration = Duration::from_secs(3600);
 
 fn snapshot_re() -> &'static Regex {
@@ -61,29 +77,49 @@ fn snapshot_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"-\d{3}$").unwrap())
 }
 
-fn family_rank(model_id: &str) -> i32 {
-    for (i, prefix) in ["gemini-3.", "gemini-2.5", "gemini-2."].iter().enumerate() {
-        if model_id.starts_with(prefix) {
-            return (i as i32) * 2 + i32::from(model_id.contains("preview"));
-        }
+/// `(major, minor)` of a Gemini id: `gemini-3.8-flash` is `(3, 8)`,
+/// `gemini-4-neon` `(4, 0)`, and [`UNVERSIONED`] for `gemini-helium`.
+fn gemini_version(model: &str) -> (u32, u32) {
+    let version = model
+        .strip_prefix(ALLOWED_PREFIX)
+        .and_then(|rest| rest.split('-').next())
+        .unwrap_or_default();
+    let (major, minor) = version.split_once('.').unwrap_or((version, "0"));
+    match (major.parse(), minor.parse()) {
+        (Ok(major), Ok(minor)) => (major, minor),
+        _ => UNVERSIONED,
     }
-    99
 }
 
-/// Every Gemini 3 model (`gemini-3-pro-preview`, `gemini-3.7-flash`, …), not
-/// only the ids known when this was written.
-fn is_gemini_3(model_name: &str) -> bool {
-    model_name.starts_with("gemini-3-") || model_name.starts_with("gemini-3.")
+/// Newest version first, a preview after the finished models of its version.
+fn sort_newest_first(models: &mut [String]) {
+    models.sort_by_cached_key(|id| {
+        (
+            Reverse(gemini_version(id)),
+            id.contains("preview"),
+            id.clone(),
+        )
+    });
+}
+
+/// Gemini 3 and later take a `thinkingLevel` instead of a budget, and no
+/// temperature: 3.6 Flash and newer ignore one, and Google announces that
+/// future models may refuse it. Read from the version, so that the next
+/// generation is not left thinking at its (high) default.
+fn takes_thinking_level(model_name: &str) -> bool {
+    gemini_version(model_name).0 >= 3
 }
 
 /// Thinking config for models that support/require it, REST-shaped
 /// (`thinkingBudget` or `thinkingLevel`), or `None` for everything else.
 ///
 /// It follows the plug-in's Analysis depth. At `Low` — the default — a
-/// Gemini 3 model gets `thinkingLevel: low` and a 2.5 model the smallest
-/// budget it takes: the API default thinks harder, and thought tokens are
-/// billed as output, while a plain description has little to gain from
-/// them. `High` lets a 2.5 model decide for itself (`-1`, dynamic).
+/// model from Gemini 3 on gets `thinkingLevel: low` and a 2.5 model the
+/// smallest budget it takes: the API default thinks harder (`high` on most
+/// Gemini 4 models), and thought tokens are billed as output, while a plain
+/// description has little to gain from them. `low`, `medium` and `high` are
+/// the levels all Gemini 4 models take; most refuse `minimal`. `High` lets a
+/// 2.5 model decide for itself (`-1`, dynamic).
 fn thinking_config(model_name: &str, effort: ReasoningEffort) -> Option<Value> {
     let budget = |low: i64| match effort {
         ReasoningEffort::Low => low,
@@ -94,7 +130,7 @@ fn thinking_config(model_name: &str, effort: ReasoningEffort) -> Option<Value> {
         // 2.5 Pro cannot stop thinking; 128 is the smallest budget it takes.
         "gemini-2.5-pro" => Some(json!({"thinkingBudget": budget(128)})),
         "gemini-2.5-flash" | "gemini-2.5-flash-lite" => Some(json!({"thinkingBudget": budget(0)})),
-        m if is_gemini_3(m) => Some(json!({"thinkingLevel": effort.as_str()})),
+        m if takes_thinking_level(m) => Some(json!({"thinkingLevel": effort.as_str()})),
         _ => None,
     }
 }
@@ -186,9 +222,9 @@ impl GeminiProvider {
     /// The `generationConfig` for one photo, and the token limit it sets.
     ///
     /// A model that thinks gets room for it on top of the user's Max Tokens:
-    /// thought tokens count against `maxOutputTokens`. Gemini 3 gets no
-    /// `temperature` — Google asks for its default of 1.0 there, and lower
-    /// values make it loop.
+    /// thought tokens count against `maxOutputTokens`. From Gemini 3 on there
+    /// is no `temperature` — see [`takes_thinking_level`]; on Gemini 3 lower
+    /// values than the default also make it loop.
     fn generation_config(
         &self,
         response_schema: Value,
@@ -208,7 +244,7 @@ impl GeminiProvider {
             "responseSchema": response_schema,
             "maxOutputTokens": limit,
         });
-        if !is_gemini_3(model_name) {
+        if !takes_thinking_level(model_name) {
             config["temperature"] = json!(temperature);
         }
         if let Some(tc) = thinking {
@@ -350,11 +386,15 @@ impl GeminiProvider {
         system_prompt: &str,
         user_prompt: &str,
     ) -> Option<String> {
-        let model = model.unwrap_or("gemini-2.0-flash");
+        let model = model.unwrap_or(DEFAULT_TEXT_MODEL);
         let url = format!("{API_BASE}/models/{model}:generateContent");
-        let mut generation_config = json!({"maxOutputTokens": 4096});
-        if !is_gemini_3(model) {
+        let effort = ReasoningEffort::Low;
+        let mut generation_config = json!({"maxOutputTokens": 4096 + effort.thinking_headroom()});
+        if !takes_thinking_level(model) {
             generation_config["temperature"] = json!(0.1);
+        }
+        if let Some(thinking) = thinking_config(model, effort) {
+            generation_config["thinkingConfig"] = thinking;
         }
         let body = json!({
             "systemInstruction": {"parts": [{"text": system_prompt}]},
@@ -673,7 +713,7 @@ impl GeminiProvider {
         }
 
         let mut filtered: Vec<String> = candidates.into_values().collect();
-        filtered.sort_by(|a, b| family_rank(a).cmp(&family_rank(b)).then(a.cmp(b)));
+        sort_newest_first(&mut filtered);
 
         if !filtered.is_empty() {
             let mut cache = model_cache().lock().await;
@@ -840,11 +880,35 @@ mod tests {
     }
 
     #[test]
-    fn family_rank_prefers_newest_and_penalizes_preview() {
-        assert!(family_rank("gemini-3.0-pro") < family_rank("gemini-2.5-pro"));
-        assert!(family_rank("gemini-2.5-pro") < family_rank("gemini-2.5-pro-preview"));
-        assert!(family_rank("gemini-2.5-pro") < family_rank("gemini-2.0-flash"));
-        assert_eq!(family_rank("gemini-1.0-pro"), 99);
+    fn models_are_listed_newest_first_and_previews_after_their_version() {
+        let mut models: Vec<String> = [
+            "gemini-2.0-flash",
+            "gemini-2.5-pro",
+            "gemini-2.5-pro-preview",
+            "gemini-3-flash-preview",
+            "gemini-3.5-flash-lite",
+            "gemini-3.8-flash",
+            "gemini-4-carbon",
+            "gemini-4-neon",
+            "gemini-helium",
+        ]
+        .map(String::from)
+        .to_vec();
+        sort_newest_first(&mut models);
+        assert_eq!(
+            models,
+            [
+                "gemini-4-carbon",
+                "gemini-4-neon",
+                "gemini-helium",
+                "gemini-3.8-flash",
+                "gemini-3.5-flash-lite",
+                "gemini-3-flash-preview",
+                "gemini-2.5-pro",
+                "gemini-2.5-pro-preview",
+                "gemini-2.0-flash",
+            ]
+        );
     }
 
     #[test]
@@ -867,38 +931,38 @@ mod tests {
             thinking_config("gemini-2.5-pro", High),
             Some(json!({"thinkingBudget": -1}))
         );
-        for gemini_3 in [
+        for leveled in [
             "gemini-3-pro-preview",
-            "gemini-3.7-flash",
             "gemini-3.8-flash",
+            "gemini-4-carbon",
+            "gemini-4-hydrogen",
+            "gemini-4-neon",
+            "gemini-helium",
+            "gemini-5-next",
+            DEFAULT_TEXT_MODEL,
         ] {
             for effort in [Low, Medium, High] {
                 assert_eq!(
-                    thinking_config(gemini_3, effort),
+                    thinking_config(leveled, effort),
                     Some(json!({"thinkingLevel": effort.as_str()})),
-                    "{gemini_3}"
+                    "{leveled}"
                 );
             }
         }
         assert_eq!(thinking_config("gemini-2.0-flash", High), None);
-        assert_eq!(thinking_config("gemini-30-hypothetical", High), None);
     }
 
     #[test]
-    fn gemini_3_gets_no_temperature_and_thinking_gets_headroom() {
+    fn gemini_3_and_4_get_no_temperature_and_thinking_gets_headroom() {
         let provider = GeminiProvider::new(String::new());
-        // Google asks for Gemini 3's default temperature; lower values loop.
-        let (config, limit) = provider.generation_config(
-            json!({}),
-            0.1,
-            ReasoningEffort::Medium,
-            2048,
-            "gemini-3.1-pro-preview",
-        );
-        assert!(config.get("temperature").is_none(), "{config}");
-        assert_eq!(limit, 2048 + ReasoningEffort::Medium.thinking_headroom());
-        assert_eq!(config["maxOutputTokens"], json!(limit));
-        assert_eq!(config["thinkingConfig"], json!({"thinkingLevel": "medium"}));
+        for model in ["gemini-3.1-pro-preview", "gemini-4-neon", "gemini-helium"] {
+            let (config, limit) =
+                provider.generation_config(json!({}), 0.1, ReasoningEffort::Medium, 2048, model);
+            assert!(config.get("temperature").is_none(), "{config}");
+            assert_eq!(limit, 2048 + ReasoningEffort::Medium.thinking_headroom());
+            assert_eq!(config["maxOutputTokens"], json!(limit));
+            assert_eq!(config["thinkingConfig"], json!({"thinkingLevel": "medium"}));
+        }
 
         // 2.5 keeps the user's temperature; with a zero budget it does not
         // think, so it needs no room for it.

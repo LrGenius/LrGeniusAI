@@ -46,9 +46,13 @@ end)
 describe("AiProviders generation settings", function()
 	local REASONING = {
 		"chatgpt::gpt-5-mini",
+		"chatgpt::gpt-6-luna",
+		"chatgpt::gpt-6.3-astra",
 		"chatgpt::o3",
 		"gemini::gemini-3.1-pro-preview",
 		"gemini::gemini-3-flash-preview",
+		"gemini::gemini-4-neon",
+		"gemini::gemini-helium",
 		"anthropic::claude-opus-5-5",
 	}
 	local LOCAL = { "llamacpp::gemma-4-e4b.gguf", "ollama::qwen2.5vl", "lmstudio::x", "openai_compatible::m" }
@@ -59,7 +63,7 @@ describe("AiProviders generation settings", function()
 			assert.is_false(AiProviders.appliesReasoningEffort(key), key)
 		end
 		-- Cloud models that do not reason still take a temperature.
-		for _, key in ipairs({ "chatgpt::gpt-4.1", "gemini::gemini-2.0-flash" }) do
+		for _, key in ipairs({ "chatgpt::gpt-4.1", "chatgpt::gpt-4o", "gemini::gemini-2.0-flash" }) do
 			assert.is_true(AiProviders.appliesTemperature(key), key)
 			assert.is_false(AiProviders.appliesReasoningEffort(key), key)
 			assert.matches("does not think", AiProviders.generationSettingsHint(key))

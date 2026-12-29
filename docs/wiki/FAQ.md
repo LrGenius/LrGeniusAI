@@ -72,9 +72,9 @@ See [Help: Choosing AI Model](Help-Choosing-AI-Model) for a full breakdown. Quic
 
 | Goal | Recommendation |
 |---|---|
-| Cheap bulk keywording | `gemini-2.5-flash-lite` or `gpt-5-nano` |
-| Balanced default | `gemini-2.5-flash` |
-| Best quality | `gemini-2.5-pro` or `gpt-5.4-pro` |
+| Cheap bulk keywording | `gemini-3.5-flash-lite` or `gpt-6-luna` |
+| Balanced default | `gemini-3.8-flash` or `gpt-6.1-terra` |
+| Best quality | `gemini-4-neon` or `gpt-6.2-sol` |
 | Privacy / no API cost | Built-in `llamacpp` with Gemma 4 E4B |
 | Apple Silicon, local | Built-in `mlx` with Gemma 4 E4B |
 
@@ -140,11 +140,11 @@ Yes. Advanced Search only works on photos that have been indexed (embeddings cre
 
 ### The AI generated wrong or low-quality keywords
 
-- Try a more capable model (e.g. move from a small local model to `gemini-2.5-flash`).
+- Try a more capable model (e.g. move from a small local model to `gemini-3.8-flash`).
 - With a local model, turn **off** keyword aliases and bilingual keywords — both make the model emit structured keyword objects, which small models handle badly (often returning no keywords at all).
 - Add **Photo Context** (folder names, capture date, GPS coordinates) to give the AI more information.
 - Write a custom **System Prompt** in *Plug-in Manager → Prompts* to guide the output style.
-- With a cloud model that reasons (GPT-5, Gemini 2.5/3, Claude), raise **Analysis depth** to *Balanced* or *Thorough* — the model thinks longer before it answers, at the cost of time and tokens.
+- With a cloud model that reasons (GPT-5 and later, Gemini 2.5 and later, Claude), raise **Analysis depth** to *Balanced* or *Thorough* — the model thinks longer before it answers, at the cost of time and tokens.
 - With a local model, lower the **Temperature** slider — lower values produce more consistent output. Models that reason ignore it; the dialog greys out whichever setting the chosen model does not use.
 
 ### How do I re-index photos that have already been indexed?

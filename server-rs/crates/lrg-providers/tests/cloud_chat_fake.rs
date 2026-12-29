@@ -16,7 +16,9 @@ use lrg_providers::chat::{
     ChatImage, ChatMessage, ChatModel, ChatPart, ChatRequest, ChatRole, NativeTurn, ToolCall,
     ToolResult, ToolSpec,
 };
-use lrg_providers::cloud_chat::{build_chat_model, AnthropicChat, GeminiChat, OpenAiChat};
+use lrg_providers::cloud_chat::{
+    build_chat_model, AnthropicChat, GeminiChat, OpenAiChat, OpenAiResponsesChat,
+};
 use lrg_providers::provider::ProviderSelection;
 
 /// One request as the fake saw it.
@@ -151,7 +153,7 @@ fn conversation(native: Option<NativeTurn>) -> ChatRequest {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn openai_sends_tool_messages_and_reads_tool_calls() {
+async fn a_server_gets_tool_messages_and_its_tool_calls_are_read() {
     let fake = Fake::answering(vec![(
         200,
         None,
@@ -172,8 +174,7 @@ async fn openai_sends_tool_messages_and_reads_tool_calls() {
         &format!("{base}/v1/chat/completions"),
         Some("sk-test".into()),
         "gpt-test",
-        "OpenAI",
-        true,
+        "My server",
     );
     let turn = model.complete(&conversation(None), None).await.unwrap();
 
@@ -199,9 +200,6 @@ async fn openai_sends_tool_messages_and_reads_tool_calls() {
         parameters["properties"]["flag"]["enum"],
         json!(["pick", "reject"])
     );
-    assert_eq!(seen.body["max_completion_tokens"], json!(1536 + 8192));
-    assert!(seen.body.get("temperature").is_none());
-
     assert_eq!(turn.reasoning.as_deref(), Some("Rate it."));
     assert_eq!(turn.tool_calls[0].id, "call_9");
     assert_eq!(turn.tool_calls[0].arguments["flag"], "pick");
@@ -221,7 +219,6 @@ async fn a_server_gets_max_tokens_and_the_temperature_but_no_key() {
         None,
         "m",
         "LM Studio",
-        false,
     );
     let turn = model.complete(&conversation(None), None).await.unwrap();
 
@@ -230,6 +227,133 @@ async fn a_server_gets_max_tokens_and_the_temperature_but_no_key() {
     assert_eq!(seen.body["max_tokens"], json!(1536 + 2048));
     assert_eq!(seen.body["temperature"], json!(0.0));
     assert_eq!(turn.text, "Done.");
+}
+
+/// What OpenAI's Responses API answers for a turn that calls a tool.
+fn responses_output() -> Value {
+    json!([
+        {"id": "rs_1", "type": "reasoning", "encrypted_content": "gAAA",
+         "summary": [{"type": "summary_text", "text": "Rate it."}]},
+        {"id": "fc_1", "type": "function_call", "call_id": "call_9", "name": "update_photos",
+         "arguments": "{\"photo_ids\": [\"p1\"], \"flag\": \"pick\"}"}
+    ])
+}
+
+#[tokio::test]
+async fn openai_calls_tools_through_responses_and_stores_nothing() {
+    let fake = Fake::answering(vec![(
+        200,
+        None,
+        json!({
+            "status": "completed",
+            "output": responses_output(),
+            "usage": {"input_tokens": 1200, "output_tokens": 30}
+        }),
+    )]);
+    let base = serve(fake.clone()).await;
+    let model = OpenAiResponsesChat::new(&format!("{base}/v1"), "sk-test".into(), "gpt-6-luna");
+    let turn = model.complete(&conversation(None), None).await.unwrap();
+
+    let seen = fake.last();
+    assert_eq!(seen.path, "/v1/responses");
+    assert_eq!(seen.headers["authorization"], "Bearer sk-test");
+    assert_eq!(seen.body["instructions"], "You work in Lightroom.");
+    assert_eq!(seen.body["store"], json!(false));
+    assert_eq!(seen.body["include"], json!(["reasoning.encrypted_content"]));
+    assert_eq!(seen.body["max_output_tokens"], json!(1536 + 8192));
+    assert!(seen.body.get("temperature").is_none());
+
+    let input = seen.body["input"].as_array().unwrap();
+    assert_eq!(input[0]["content"][0]["type"], "input_text");
+    let call = input.iter().find(|i| i["type"] == "function_call").unwrap();
+    assert_eq!(call["call_id"], "toolu_1");
+    assert_eq!(call["arguments"], "{\"photo_id\":\"p1\"}");
+    // The photo rides in the tool's result itself.
+    let result = input.last().unwrap();
+    assert_eq!(result["type"], "function_call_output");
+    assert_eq!(result["call_id"], "toolu_1");
+    assert_eq!(result["output"][0]["type"], "input_text");
+    assert_eq!(result["output"][1]["type"], "input_image");
+    assert!(result["output"][1]["image_url"]
+        .as_str()
+        .unwrap()
+        .starts_with("data:image/jpeg;base64,"));
+
+    let tool = &seen.body["tools"][0];
+    assert_eq!(tool["name"], "update_photos");
+    assert_eq!(tool["strict"], json!(false));
+    assert!(tool["parameters"].get("oneOf").is_none(), "{tool}");
+
+    assert_eq!(turn.reasoning.as_deref(), Some("Rate it."));
+    assert_eq!(turn.tool_calls[0].id, "call_9");
+    assert_eq!(turn.tool_calls[0].arguments["flag"], "pick");
+    assert_eq!((turn.input_tokens, turn.output_tokens), (1200, 30));
+    assert_eq!(json!(turn.native.unwrap().content), responses_output());
+}
+
+#[tokio::test]
+async fn openai_gets_its_own_turn_back_unless_the_model_does_not_reason() {
+    let done = json!({"output": [{"type": "message", "role": "assistant",
+        "content": [{"type": "output_text", "text": "Done."}]}]});
+    let fake = Fake::answering(vec![(200, None, done.clone()), (200, None, done)]);
+    let base = serve(fake.clone()).await;
+    let native = NativeTurn {
+        api: "openai",
+        content: responses_output().as_array().unwrap().clone(),
+    };
+    let request = conversation(Some(native));
+
+    let model = OpenAiResponsesChat::new(&base, "k".into(), "gpt-6.3-astra");
+    let turn = model.complete(&request, None).await.unwrap();
+    assert_eq!(turn.text, "Done.");
+    let input = fake.last().body["input"].clone();
+    assert_eq!(input[1], responses_output()[0]);
+    assert_eq!(input[2], responses_output()[1]);
+
+    let model = OpenAiResponsesChat::new(&base, "k".into(), "gpt-4.1");
+    model.complete(&request, None).await.unwrap();
+    let body = fake.last().body;
+    assert!(body.get("include").is_none());
+    assert!(body["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|item| item["type"] != "reasoning"));
+}
+
+#[tokio::test]
+async fn openai_failures_say_what_happened() {
+    let call = responses_output()[1].clone();
+    for (body, expected) in [
+        (
+            json!({"status": "incomplete", "output": [],
+                   "incomplete_details": {"reason": "max_output_tokens"}}),
+            "ran out of room before",
+        ),
+        (
+            json!({"status": "incomplete", "output": [call],
+                   "incomplete_details": {"reason": "max_output_tokens"}}),
+            "in the middle of a step",
+        ),
+        (
+            json!({"output": [{"type": "message",
+                   "content": [{"type": "refusal", "refusal": "I can't."}]}]}),
+            "declined to answer this (I can't.)",
+        ),
+        (
+            json!({"status": "failed", "output": [], "error": {"message": "boom"}}),
+            "boom",
+        ),
+    ] {
+        let base = serve(Fake::answering(vec![(200, None, body)])).await;
+        let model = OpenAiResponsesChat::new(&base, "k".into(), "gpt-6-luna");
+        let error = model
+            .complete(&conversation(None), None)
+            .await
+            .err()
+            .unwrap();
+        assert!(error.contains(expected), "{error}");
+    }
 }
 
 #[tokio::test]

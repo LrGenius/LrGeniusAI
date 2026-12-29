@@ -59,15 +59,15 @@ Two consequences worth knowing:
 
 ## 2. The single biggest lever: which model you pick
 
-Cloud frontier models (`gemini-2.5-pro`, `gpt-5.4-pro`) and large local models
+Cloud frontier models (`gemini-4-neon`, `gpt-6.2-sol`) and large local models
 are both slow — for different reasons (cloud: request latency and
 provider-side reasoning; local: raw compute on your machine). If you're
 processing a large catalog:
 
-- **Bulk keywording** → cheapest/fastest cloud tier: `gemini-2.5-flash-lite`,
-  `gpt-5-nano`. Seconds per photo, low per-image cost.
-- **Balanced default** → `gemini-2.5-flash`, `gpt-5-mini`.
-- **Best quality, small batches only** → `gemini-2.5-pro`, `gpt-5.4-pro`. Use
+- **Bulk keywording** → cheapest/fastest cloud tier: `gemini-3.5-flash-lite`,
+  `gpt-6-luna`. Seconds per photo, low per-image cost.
+- **Balanced default** → `gemini-3.8-flash`, `gpt-6.1-terra`.
+- **Best quality, small batches only** → `gemini-4-neon`, `gpt-6.2-sol`. Use
   for a reshoot's hero images, not 5,000 photos.
 - **Local (privacy-first)** → expect **seconds to tens of seconds per photo**,
   much slower than cloud. Start with a small batch (10–20 photos) to gauge

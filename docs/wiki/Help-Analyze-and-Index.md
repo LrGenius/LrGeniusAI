@@ -40,8 +40,8 @@ Which of the two generation settings applies depends on the model; one that
 does not is greyed out, and a line under them says why:
 
 - **Analysis depth** (*Fast* / *Balanced* / *Thorough*) applies to the cloud
-  models that think before they answer — GPT-5 and the o-series, Gemini 2.5
-  and 3, and Claude — and sets how long they think. *Fast* is the default and
+  models that think before they answer — GPT-5 and later, the o-series,
+  Gemini 2.5 and later, and Claude — and sets how long they think. *Fast* is the default and
   is enough for most photos; *Thorough* can help with hard cases (naming a bird
   or a plant, reading a sign, a busy scene) but is slower and uses more tokens,
   which the cloud providers bill. The plug-in raises the token limit for
