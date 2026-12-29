@@ -107,7 +107,7 @@ fn length_error(model: &str, max_tokens: u32) -> String {
     msg
 }
 
-const BLOCKED_SUBSTRINGS: [&str; 10] = [
+const BLOCKED_SUBSTRINGS: [&str; 11] = [
     "-instruct",
     "-audio",
     "-realtime",
@@ -118,6 +118,7 @@ const BLOCKED_SUBSTRINGS: [&str; 10] = [
     "-codex",
     "-chat",
     "-cyber",
+    "-healthcare",
 ];
 
 fn snapshot_re() -> &'static Regex {
@@ -557,6 +558,7 @@ mod tests {
             "gpt-5.6-terra",
             "gpt-6-cyber",
             "gpt-6-luna",
+            "gpt-6-luna-healthcare",
             "gpt-6.1-terra",
             "gpt-6.2-cyber",
             "gpt-6.2-sol",
