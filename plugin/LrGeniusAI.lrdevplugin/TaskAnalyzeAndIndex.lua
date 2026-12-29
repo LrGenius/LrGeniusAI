@@ -413,6 +413,7 @@ local function showAnalyzeAndIndexDialog(ctx)
 						}),
 						f:combo_box({
 							value = bind("language"),
+							immediate = true,
 							items = Defaults.generateLanguages,
 						}),
 						f:checkbox({
@@ -530,6 +531,7 @@ local function showAnalyzeAndIndexDialog(ctx)
 						f:checkbox({ value = bind("useTopLevelKeyword") }),
 						f:combo_box({
 							value = bind("topLevelKeyword"),
+							immediate = true,
 							-- The ones used recently first, then every other
 							-- top-level keyword LrGeniusAI knows about.
 							items = Util.historyItems(prefs.topLevelKeywordHistory, prefs.knownTopLevelKeywords),
@@ -545,6 +547,7 @@ local function showAnalyzeAndIndexDialog(ctx)
 						f:checkbox({ value = bind("bilingualKeywords"), enabled = bind("generateKeywords") }),
 						f:combo_box({
 							value = bind("keywordSecondaryLanguage"),
+							immediate = true,
 							items = Defaults.generateLanguages,
 							enabled = bind("bilingualKeywords"),
 							width = 160,

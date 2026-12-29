@@ -120,6 +120,7 @@ local function showRetrieveMetadataDialog(ctx)
 				}),
 				f:combo_box({
 					value = bind("topLevelKeyword"),
+					immediate = true,
 					-- Shares its history with Analyze & Index: it is the same
 					-- keyword, and both dialogs write the same preference.
 					items = Util.historyItems(prefs.topLevelKeywordHistory, prefs.knownTopLevelKeywords),
