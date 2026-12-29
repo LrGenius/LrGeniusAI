@@ -141,6 +141,7 @@ local function showAdvancedSearchDialog(ctx, coverageWarning, genres)
 				-- one part of that a machine can do.
 				f:combo_box({
 					value = bind("searchTerm"),
+					immediate = true,
 					items = Util.historyItems(prefs.searchHistory),
 					width_in_chars = 40,
 				}),

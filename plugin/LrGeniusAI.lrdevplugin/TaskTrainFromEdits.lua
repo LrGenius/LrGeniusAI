@@ -49,6 +49,7 @@ local function showTrainDialog(ctx)
 				-- typo no longer splits one style into two.
 				f:combo_box({
 					value = bind("label"),
+					immediate = true,
 					items = Util.historyItems(prefs.trainingLabelHistory),
 					width_in_chars = 30,
 					placeholder_string = LOC("$$$/LrGeniusAI/Training/LabelPlaceholder=e.g. Wedding, Portrait, Street"),
