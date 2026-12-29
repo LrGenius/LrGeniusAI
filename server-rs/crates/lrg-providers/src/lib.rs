@@ -21,6 +21,7 @@ pub mod openai;
 pub mod openai_compatible;
 pub mod prompts;
 pub mod provider;
+mod retry;
 pub mod schema;
 pub mod schema_strict;
 pub mod text_llm;

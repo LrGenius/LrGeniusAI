@@ -53,6 +53,7 @@ use crate::prompts::{
     prepare_edit_system_prompt, prepare_edit_user_prompt_split, prepare_system_prompt,
     prepare_user_prompt_split, SplitPrompt,
 };
+use crate::retry::{is_retryable, retry_after, retry_wait, MAX_RETRIES};
 use crate::schema::prepare_response_structure;
 use crate::types::{
     EditGenerationRequest, EditGenerationResponse, MetadataGenerationRequest,
@@ -73,10 +74,6 @@ const TEXT_TIMEOUT: Duration = Duration::from_secs(120);
 /// provider: a hanging network must not hold them all up.
 const LIST_TIMEOUT: Duration = Duration::from_secs(10);
 const CACHE_TTL: Duration = Duration::from_secs(3600);
-/// Retries for a rate limit, an overloaded API or a dropped connection. Only
-/// for generation: listing has to answer within the plug-in's own timeout.
-const MAX_RETRIES: u32 = 2;
-const MAX_RETRY_WAIT: Duration = Duration::from_secs(30);
 
 /// Server-side fallback: when a model's safety classifier declines, Anthropic
 /// re-runs the request on the model it recommends for that kind of refusal
@@ -322,20 +319,6 @@ fn error_parts(body: &str) -> (String, String) {
     // A proxy's HTML page or plain text: keep the start of it.
     let flat: String = body.split_whitespace().collect::<Vec<_>>().join(" ");
     (String::new(), flat.chars().take(200).collect())
-}
-
-/// 408/409 and 429 are Anthropic's "try again"; 529 is "overloaded".
-fn is_retryable(status: u16) -> bool {
-    matches!(status, 408 | 409 | 429) || status >= 500
-}
-
-/// How long to wait before retry `attempt` (1-based): what `retry-after`
-/// says, capped, or 2 s then 4 s.
-fn retry_wait(attempt: u32, retry_after: Option<u64>) -> Duration {
-    match retry_after {
-        Some(secs) => Duration::from_secs(secs).min(MAX_RETRY_WAIT),
-        None => Duration::from_secs(1u64 << attempt.min(4)),
-    }
 }
 
 fn transport_error(error: &reqwest::Error) -> String {
@@ -705,11 +688,7 @@ impl AnthropicProvider {
                 Err(e) => return Err(CallError::Transport(transport_error(&e))),
             };
             let status = response.status().as_u16();
-            let retry_after = response
-                .headers()
-                .get("retry-after")
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.trim().parse::<u64>().ok());
+            let retry_after = retry_after(&response);
             let text = response
                 .text()
                 .await
@@ -1604,16 +1583,6 @@ mod tests {
             "Anthropic refused the request (HTTP 400, invalid_request_error). (bad)"
         );
         assert!(!http_error(500, "", "", "m").contains("  "));
-    }
-
-    #[test]
-    fn retries_follow_retry_after_within_a_cap() {
-        assert!(is_retryable(429) && is_retryable(529) && is_retryable(500));
-        assert!(!is_retryable(400) && !is_retryable(401) && !is_retryable(404));
-        assert_eq!(retry_wait(1, None), Duration::from_secs(2));
-        assert_eq!(retry_wait(2, None), Duration::from_secs(4));
-        assert_eq!(retry_wait(1, Some(3)), Duration::from_secs(3));
-        assert_eq!(retry_wait(1, Some(600)), MAX_RETRY_WAIT);
     }
 
     #[test]
