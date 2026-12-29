@@ -22,6 +22,7 @@ use crate::prompts::{
     prepare_edit_system_prompt, prepare_edit_user_prompt, prepare_system_prompt,
     prepare_user_prompt,
 };
+use crate::retry::{is_retryable, retry_after, retry_wait, MAX_RETRIES};
 use crate::types::{
     EditGenerationRequest, EditGenerationResponse, MetadataGenerationRequest,
     MetadataGenerationResponse, ProviderError, ReasoningEffort,
@@ -115,6 +116,37 @@ fn rejects_medium_thinking_level(generation_config: &Value, error: &str) -> bool
 
 /// Port of `_clean_gemini_response`: strips markdown code-fence artifacts
 /// Gemini sometimes wraps structured output in.
+/// The entries of an error's `details` that carry `field`.
+fn error_details<'a>(error: &'a Value, field: &'a str) -> impl Iterator<Item = &'a Value> {
+    error
+        .get("details")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(move |detail| detail.get(field))
+}
+
+/// The wait Gemini asks for in the error body (`RetryInfo.retryDelay`, such
+/// as `"37s"` or `"1.5s"`), in whole seconds, rounded up.
+fn retry_delay(error: &Value) -> Option<u64> {
+    let secs: f64 = error_details(error, "retryDelay")
+        .find_map(Value::as_str)?
+        .strip_suffix('s')?
+        .parse()
+        .ok()?;
+    Some(secs.ceil() as u64)
+}
+
+/// Whether a daily quota ran out (`QuotaFailure`): waiting seconds does not
+/// bring it back, and would only slow down every remaining photo of the run.
+fn daily_quota_is_used_up(error: &Value) -> bool {
+    error_details(error, "violations")
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter_map(|violation| violation.get("quotaId").and_then(Value::as_str))
+        .any(|id| id.contains("PerDay"))
+}
+
 fn clean_gemini_response(text: &str) -> String {
     let mut t = text;
     if let Some(rest) = t.strip_prefix("```json") {
@@ -252,28 +284,63 @@ impl GeminiProvider {
             "generationConfig": generation_config,
         });
 
-        let resp = self
-            .client
-            .post(&url)
-            .header(API_KEY_HEADER, &self.api_key)
-            .json(&body)
-            .timeout(Duration::from_secs(300))
-            .send()
-            .await
-            .map_err(|e| ProviderError::Http(e).to_string())?;
-        let result: Value = resp
-            .json()
-            .await
-            .map_err(|e| ProviderError::Http(e).to_string())?;
+        self.post_json(&url, &body, Duration::from_secs(300)).await
+    }
 
-        if let Some(err) = result.get("error") {
-            let msg = err
-                .get("message")
+    /// POST a generation request and read the JSON answer. A busy or
+    /// rate-limited API and a failed connection are retried up to
+    /// [`MAX_RETRIES`] times; an exhausted daily quota is not.
+    async fn post_json(&self, url: &str, body: &Value, timeout: Duration) -> Result<Value, String> {
+        let mut attempt = 0;
+        loop {
+            let response = match self
+                .client
+                .post(url)
+                .header(API_KEY_HEADER, &self.api_key)
+                .json(body)
+                .timeout(timeout)
+                .send()
+                .await
+            {
+                Ok(response) => response,
+                Err(e) if e.is_connect() && attempt < MAX_RETRIES => {
+                    attempt += 1;
+                    log::info!("Could not reach Gemini; retry {attempt} of {MAX_RETRIES}");
+                    tokio::time::sleep(retry_wait(attempt, None)).await;
+                    continue;
+                }
+                Err(e) => return Err(ProviderError::Http(e).to_string()),
+            };
+            let status = response.status();
+            let header_wait = retry_after(&response);
+            let text = response
+                .text()
+                .await
+                .map_err(|e| ProviderError::Http(e).to_string())?;
+            let answer: Option<Value> = serde_json::from_str(&text).ok();
+            let error = answer.as_ref().and_then(|a| a.get("error"));
+            if status.is_success() && error.is_none() {
+                return answer
+                    .ok_or_else(|| "Gemini answered with something that is not JSON.".to_string());
+            }
+            if is_retryable(status.as_u16())
+                && attempt < MAX_RETRIES
+                && !error.is_some_and(daily_quota_is_used_up)
+            {
+                attempt += 1;
+                log::info!("Gemini answered HTTP {status}; retry {attempt} of {MAX_RETRIES}");
+                let wait = header_wait.or_else(|| error.and_then(retry_delay));
+                tokio::time::sleep(retry_wait(attempt, wait)).await;
+                continue;
+            }
+            return Err(error
+                .and_then(|e| e.get("message"))
                 .and_then(Value::as_str)
-                .unwrap_or("unknown Gemini error");
-            return Err(msg.to_string());
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    format!("Gemini answered HTTP {status}. Try again in a few minutes.")
+                }));
         }
-        Ok(result)
     }
 
     /// Schema-free chat completion — see [`crate::provider::LlmProvider::generate_text`].
@@ -294,16 +361,11 @@ impl GeminiProvider {
             "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
             "generationConfig": generation_config,
         });
-        let resp = self
-            .client
-            .post(&url)
-            .header(API_KEY_HEADER, &self.api_key)
-            .json(&body)
-            .timeout(Duration::from_secs(120))
-            .send()
+        let result = self
+            .post_json(&url, &body, Duration::from_secs(120))
             .await
+            .map_err(|e| log::warn!("Gemini text request failed: {e}"))
             .ok()?;
-        let result: Value = resp.json().await.ok()?;
         let parts = result["candidates"][0]["content"]["parts"].as_array()?;
         let text: String = parts
             .iter()
@@ -697,6 +759,75 @@ fn fail_edit(uuid: &str, error: String) -> EditGenerationResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::StatusCode;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    /// Posts to a server that gives `replies` in order (the last one again
+    /// and again); returns the result and how often it was asked.
+    async fn post_to(replies: Vec<(u16, String)>) -> (Result<Value, String>, usize) {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let app = axum::Router::new().fallback(move || {
+            let call = counter.fetch_add(1, Ordering::SeqCst);
+            let (status, body) = replies[call.min(replies.len() - 1)].clone();
+            async move { (StatusCode::from_u16(status).unwrap(), body) }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let result = GeminiProvider::new("key".into())
+            .post_json(&url, &json!({}), Duration::from_secs(5))
+            .await;
+        (result, calls.load(Ordering::SeqCst))
+    }
+
+    /// An error body asking for no wait, so the tests do not sleep.
+    fn error_body(message: &str, quota_id: &str) -> String {
+        json!({"error": {"message": message, "details": [
+            {"violations": [{"quotaId": quota_id}]},
+            {"retryDelay": "0s"},
+        ]}})
+        .to_string()
+    }
+
+    #[tokio::test]
+    async fn high_demand_is_retried_until_it_answers() {
+        let busy = (503, error_body("high demand", ""));
+        let (result, calls) = post_to(vec![busy.clone(), busy, (200, r#"{"ok":1}"#.into())]).await;
+        assert_eq!(result, Ok(json!({"ok": 1})));
+        assert_eq!(calls, 3);
+    }
+
+    #[tokio::test]
+    async fn lasting_high_demand_reports_geminis_own_message() {
+        let (result, calls) = post_to(vec![(503, error_body("high demand", ""))]).await;
+        assert_eq!(result, Err("high demand".to_string()));
+        assert_eq!(calls, 1 + MAX_RETRIES as usize);
+    }
+
+    #[tokio::test]
+    async fn a_bad_request_or_a_used_up_daily_quota_is_not_retried() {
+        let (result, calls) = post_to(vec![(400, error_body("bad key", ""))]).await;
+        assert_eq!((result, calls), (Err("bad key".to_string()), 1));
+
+        let per_day = "GenerateRequestsPerDayPerProjectPerModel-FreeTier";
+        let (result, calls) = post_to(vec![(429, error_body("quota", per_day))]).await;
+        assert_eq!((result, calls), (Err("quota".to_string()), 1));
+
+        let per_minute = "GenerateRequestsPerMinutePerProjectPerModel-FreeTier";
+        let (_, calls) = post_to(vec![(429, error_body("quota", per_minute))]).await;
+        assert_eq!(calls, 1 + MAX_RETRIES as usize);
+    }
+
+    #[test]
+    fn the_retry_delay_is_read_in_whole_seconds() {
+        let error = |delay: &str| json!({"details": [{"retryDelay": delay}]});
+        assert_eq!(retry_delay(&error("37s")), Some(37));
+        assert_eq!(retry_delay(&error("1.5s")), Some(2));
+        assert_eq!(retry_delay(&error("soon")), None);
+        assert_eq!(retry_delay(&json!({})), None);
+    }
 
     #[test]
     fn clean_response_strips_json_code_fence() {

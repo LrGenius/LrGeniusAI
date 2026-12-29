@@ -51,6 +51,12 @@ raise Max Tokens to 4096 or higher. If the same photo keeps failing at a higher
 limit, the model is looping rather than running out of room; switch to a
 different Gemini model instead of raising the limit further.
 
+When Gemini answers that it is busy ("high demand") or that you are sending
+requests too fast, the backend waits and asks again up to two times before the
+photo is reported as failed. A used-up daily quota is reported at once, since
+waiting a few seconds does not bring it back. Photos that still failed are
+picked up by running Analyze & Index again with **New or unprocessed photos**.
+
 ### OpenAI / ChatGPT
 
 Configure in *Plug-in Manager → Optional AI providers → OpenAI key*. Models exposed:
