@@ -240,7 +240,7 @@ jobs:
       # plus the short target dir that keeps llama.cpp's paths under MAX_PATH.
       # Windows only: macOS builds without the feature (see `cargo_features`).
       # The action is shared with server-rs-platforms.yml, which builds this
-      # on every server-rs change, so it is exercised long before a release.
+      # weekly and when a PR changes it, so it is exercised long before a release.
       - name: Install llama.cpp build prerequisites (Windows)
         if: matrix.os_name == 'windows'
         uses: ./.github/actions/llamacpp-windows-prereqs
@@ -249,6 +249,9 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: server-rs
+          # A tag's cache is readable by that tag alone, so saving it only takes
+          # room from main's.
+          save-if: false
 
       - name: Run backend test suite
         shell: bash

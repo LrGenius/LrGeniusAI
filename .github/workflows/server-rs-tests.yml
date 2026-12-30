@@ -38,8 +38,14 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: server-rs
+          # Shared with golden-tests-full.yml, which builds the same thing.
+          shared-key: server-tests
+          # Only main's cache is saved. A pull request's own would be readable by
+          # that PR alone, and at 0.6-1.5 GB each they push main's out of the
+          # repository's 10 GB.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # The face pair is 89 MB — small enough to fetch on every PR, unlike
-      # BioCLIP (834 MB) and SigLIP2 (2.2 GB), which the nightly job covers.
+      # BioCLIP (834 MB) and SigLIP2 (2.2 GB), which the weekly job covers.
       # Without this the face golden test takes its skip branch, and a skip
       # is reported as a pass: CI would be green on a build whose face
       # embeddings were numerically wrong. LRG_REQUIRE_GOLDENS below is what
@@ -67,7 +73,7 @@ jobs:
       - name: Run cargo test
         working-directory: server-rs
         # Asserts the face assets above were really used. Any other family
-        # still skips here; the nightly job runs those with LRG_REQUIRE_GOLDENS=all.
+        # still skips here; the weekly job runs those with LRG_REQUIRE_GOLDENS=all.
         env:
           LRG_REQUIRE_GOLDENS: face
         run: cargo test --workspace

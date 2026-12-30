@@ -29,7 +29,8 @@ on:
       - 'server-rs/scripts/uv.lock'
       - 'server-rs/testdata/siglip_goldens.json'
       - 'server-rs/testdata/aesthetic_goldens.json'
-      - '.github/workflows/model-assets.yml'
+      # Not this file: a Dependabot bump of an action would re-export every
+      # model. Start it by hand after changing the workflow itself.
 
 # Publishes to a FIXED release tag with overwrite_files: true, so two runs are
 # delete-then-upload racing each other: the loser gets a 422 already_exists, or

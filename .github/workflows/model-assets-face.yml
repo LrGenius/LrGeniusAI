@@ -28,7 +28,8 @@ on:
     branches: [main]
     paths:
       - 'server-rs/scripts/export_face_models.py'
-      - '.github/workflows/model-assets-face.yml'
+      # Not this file: a Dependabot bump of an action would re-export every
+      # model. Start it by hand after changing the workflow itself.
 
 # Publishes to a FIXED release tag with overwrite_files: true, so two runs are
 # delete-then-upload racing each other: the loser gets a 422 already_exists, or

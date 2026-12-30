@@ -16,7 +16,7 @@
 //! ```text
 //! LRG_REQUIRE_GOLDENS=face         # just the 89 MB face pair (what PR CI provisions)
 //! LRG_REQUIRE_GOLDENS=face,siglip  # a comma-separated subset
-//! LRG_REQUIRE_GOLDENS=all          # every family except the local-only ones (nightly)
+//! LRG_REQUIRE_GOLDENS=all          # every family except the local-only ones (weekly)
 //! ```
 //!
 //! Some families can never be provisioned in CI because their data is
@@ -29,7 +29,7 @@
 //! | `acr-presets` | Camera Raw's user folder: its presets and profiles | `LRG_ACR_PRESETS_DIR` |
 //! | `xmp-corpus` | a private sidecar corpus | `LRG_XMP_CORPUS_DIR` |
 //!
-//! `all` does not include them, so the nightly job stays green without them,
+//! `all` does not include them, so the weekly job stays green without them,
 //! and only naming one explicitly (`LRG_REQUIRE_GOLDENS=lrc-presets`) makes
 //! its absence a failure. Their tests (in `lrg-develop`) read a path from the
 //! environment variable and skip, through this gate, when it is unset.

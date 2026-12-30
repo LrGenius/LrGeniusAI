@@ -35,9 +35,16 @@ or move the pin on in the same PR; the action's comment says what to run first.
 
 Linux is tested on every PR (`server-rs-tests.yml`). Windows (with
 `llamacpp`, Vulkan and the DLL check) and macOS (with the MLX sidecar) are built
-and tested by `server-rs-platforms.yml` on every change under `server-rs/` or
-`native/`, the same way `release.yml` builds them, so a break on either shows
-up in the PR rather than in a release.
+and tested by `server-rs-platforms.yml`, the same way `release.yml` builds them.
+That takes one to two hours, so it runs weekly on `main`, and on a PR only when
+the PR changes the dependencies (`Cargo.toml`/`Cargo.lock` of the workspace),
+`lrg-llama`, `lrg-mlx`, `native/` or the build setup under `.github/actions/`.
+For platform-specific code anywhere else (`#[cfg(windows)]`, paths, processes),
+start it by hand on your branch:
+
+```bash
+gh workflow run server-rs-platforms.yml --ref <branch>
+```
 
 ---
 

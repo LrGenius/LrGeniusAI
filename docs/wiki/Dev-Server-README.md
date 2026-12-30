@@ -164,7 +164,7 @@ profiles) and `xmp-corpus` (`LRG_XMP_CORPUS_DIR`, a private sidecar corpus). See
 [Dev-Develop-Model.md](../docs/wiki/Dev-Develop-Model.md).
 
 CI uses both halves: `server-rs-tests.yml` downloads the face pair on every PR
-and sets `LRG_REQUIRE_GOLDENS=face`, while the nightly `golden-tests-full.yml`
+and sets `LRG_REQUIRE_GOLDENS=face`, while the weekly `golden-tests-full.yml`
 fetches every family (AuraFace from its pinned Hugging Face commit, the
 rest from releases) and runs with `all`. The models resolve through the same
 `LRG_*_ONNX` env vars and `~/.cache/lrgenius/models/` fallback the server uses,
