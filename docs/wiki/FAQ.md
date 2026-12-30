@@ -42,7 +42,7 @@ Yes. The installers are not code-signed (cost and complexity for an open-source 
 1. Check that you completed the installer for the backend (separate from the plugin `.lrplugin`).
 2. On macOS, make sure you allowed the binary in *System Settings → Privacy & Security*.
 3. Try starting the server manually: `/Applications/LrGeniusAI/Server/lrgenius-server` (macOS) or `C:\Program Files\LrGeniusAI\backend\lrgenius-server.exe` (Windows).
-4. Check the **Plugin Manager → Backend Server** section — it shows the server status and URL.
+4. Check the **Plugin Manager → Advanced: LrGeniusAI service** section — it shows the server status and URL.
 
 ### Why is the backend still running after I close Lightroom?
 
@@ -52,15 +52,15 @@ It does not stop you from ejecting the drive your catalog is on, because it keep
 
 ### Can I run the backend on a different machine or in Docker?
 
-Yes. Change the **Backend Server URL** in *Plug-in Manager → LrGeniusAI* to point to the remote host, e.g. `http://192.168.1.100:19819`. Docker Compose files are included in the repository. The images run on Intel/AMD (amd64) and ARM (arm64) machines. The default image has no local AI model. `ghcr.io/lrgenius/lrgeniusai:latest-vulkan` (any GPU) and `:latest-cuda` (NVIDIA, amd64 only) run one inside the container, on the GPU you pass to it (`docker-compose-prod.yml` shows how). Without a GPU they run it on the CPU. [Docker with GPU Access](Help-Docker-GPU) walks through the setup.
+Yes. Change the **Backend server URL** in *Plug-in Manager → LrGeniusAI* to point to the remote host, e.g. `http://192.168.1.100:19819`. Docker Compose files are included in the repository. The images run on Intel/AMD (amd64) and ARM (arm64) machines. The default image has no local AI model. `ghcr.io/lrgenius/lrgeniusai:latest-vulkan` (any GPU) and `:latest-cuda` (NVIDIA, amd64 only) run one inside the container, on the GPU you pass to it (`docker-compose-prod.yml` shows how). Without a GPU they run it on the CPU. [Docker with GPU Access](Help-Docker-GPU) walks through the setup.
 
-The backend only works for whoever has its **access token**. On the computer it runs on, run `geniusai-server token` (in Docker: `docker exec geniusai-server /app/geniusai-server token`) and paste what it prints under *Plug-in Manager → LrGeniusAI → Backend Server → Access token*. A backend on the same computer as Lightroom needs nothing: the plug-in reads the token itself. `geniusai-server token --new` replaces the token (restart the backend afterwards, then paste the new one).
+The backend only works for whoever has its **access token**. On the computer it runs on, run `geniusai-server token` (in Docker: `docker exec geniusai-server /app/geniusai-server token`) and paste what it prints under *Plug-in Manager → LrGeniusAI → Advanced: LrGeniusAI service → Access token*. A backend on the same computer as Lightroom needs nothing: the plug-in reads the token itself. `geniusai-server token --new` replaces the token (restart the backend afterwards, then paste the new one).
 
 > [!WARNING]
 > **Never make a backend reachable from the internet.** The plug-in talks to the backend over plain HTTP, with no encryption. The access token keeps out anyone who does not have it, but on the network it travels in plain text with every request — as does your API key for a cloud provider (OpenAI, Gemini, Anthropic, or a cloud service as the *Other AI server*), and your photos. Someone who can watch your network traffic can read all of it. That is harmless on the default `127.0.0.1`, where nothing leaves your computer. For now:
 >
 > - Run a remote backend only on a network you trust, such as your home network. Never forward its port on your router or open it on a cloud server.
-> - To reach a backend somewhere else, use a VPN (WireGuard, Tailscale), an SSH tunnel, or a reverse proxy with HTTPS (the Backend Server URL accepts `https://`). With an SSH tunnel, `ssh -L 19819:127.0.0.1:19819 user@host` lets you keep the Backend Server URL at its default; the access token is still the one from that host.
+> - To reach a backend somewhere else, use a VPN (WireGuard, Tailscale), an SSH tunnel, or a reverse proxy with HTTPS (the Backend server URL accepts `https://`). With an SSH tunnel, `ssh -L 19819:127.0.0.1:19819 user@host` lets you keep the Backend server URL at its default; the access token is still the one from that host.
 
 ---
 
@@ -80,7 +80,7 @@ See [Help: Choosing AI Model](Help-Choosing-AI-Model) for a full breakdown. Quic
 
 ### Can I run AI analysis without installing Ollama or LM Studio?
 
-Yes. The backend has two built-in engines — **llama.cpp** (GGUF; macOS, Windows, Linux) and **MLX** (Apple silicon). In *Plug-in Manager → LrGeniusAI* find the **Local AI Model** sections, pick a model, and click **Download**. Nothing else to install or keep running. See [Local AI Models](Help-Local-AI-Models).
+Yes. The backend has two built-in engines — **llama.cpp** (GGUF; macOS, Windows, Linux) and **MLX** (Apple silicon). In *Plug-in Manager → LrGeniusAI* find the **AI writing model** box, pick a model, and click **Download**. Nothing else to install or keep running. See [Local AI Models](Help-Local-AI-Models).
 
 ### I don't see any models in the dropdown
 
@@ -98,23 +98,23 @@ the status line names the exact reason. On Windows the section is llama.cpp rath
 
 ### Where do I enter my API key?
 
-*File → Plug-in Manager → LrGeniusAI* → scroll to **Optional AI providers**. Enter your Gemini, OpenAI or Anthropic key there, or the address and key of an **Other AI server** such as OpenRouter ([Other AI Server](Help-Other-AI-Server)).
+*File → Plug-in Manager → LrGeniusAI* → scroll to **Cloud AI and other servers**. Enter your Gemini, OpenAI or Anthropic key there, or the address and key of an **Other AI server** such as OpenRouter ([Other AI Server](Help-Other-AI-Server)).
 
 The keys are kept in the encrypted password storage Lightroom gives plug-ins, which uses your operating system's, not in Lightroom's preferences file, which is plain text. Earlier versions kept them in that file; the first start of a newer version moves them. If a key cannot be moved, it keeps working from the preferences file, and the status line in the Plug-in Manager says which key it is. Keys sent to a backend on another computer are not protected on the way: see [above](#can-i-run-the-backend-on-a-different-machine-or-in-docker).
 
 ### Can I use OpenRouter, a llama.cpp server, LiteLLM or vLLM?
 
-Yes — any server that speaks the OpenAI chat API. Enter it as the **Other AI server** under *Optional AI providers*, with an API key if it needs one. See [Other AI Server](Help-Other-AI-Server).
+Yes — any server that speaks the OpenAI chat API. Enter it as the **Other AI server** under *Cloud AI and other servers*, with an API key if it needs one. See [Other AI Server](Help-Other-AI-Server).
 
 ---
 
-## Analyze & Index
+## Tag & Describe
 
-### What does "Analyze & Index" actually do?
+### What does "Tag & Describe" actually do?
 
 Up to four things in one pass:
 1. Sends each photo to the configured AI model to generate keywords, title, caption, and alt text.
-2. Creates a semantic embedding (using SigLIP2 locally) so the photo can be found by [Advanced Search](Help-Advanced-Search).
+2. Creates a semantic embedding (using SigLIP2 locally) so the photo can be found by [Search Photos](Help-Advanced-Search).
 3. Detects and embeds faces for the [People](Help-People-Faces) workflows.
 4. Identifies animal, plant and fungus species (using BioCLIP 2 locally) and writes the taxonomy to the plugin's metadata fields.
 
@@ -122,40 +122,40 @@ Every step is optional and each has its own checkbox — only step 1 involves a 
 
 ### Why did the Edit Date of my photos change?
 
-Because Lightroom counts every change a plug-in makes to a photo as an edit. Each photo *Analyze & Index* processes gets the time of the run as its **Edit Date** — even on a run that writes no titles, captions or keywords — and smart collections that filter on *Edit Date* pick it up. Lightroom offers plug-ins no way to set the old date back, and putting old metadata back would count as another edit, so the only way to recover the previous dates is a catalog backup made before the run. See [Before you start](Getting-Started#before-you-start-back-up-your-catalog).
+Because Lightroom counts every change a plug-in makes to a photo as an edit. Each photo *Tag & Describe* processes gets the time of the run as its **Edit Date** — even on a run that writes no titles, captions or keywords — and smart collections that filter on *Edit Date* pick it up. Lightroom offers plug-ins no way to set the old date back, and putting old metadata back would count as another edit, so the only way to recover the previous dates is a catalog backup made before the run. See [Before you start](Getting-Started#before-you-start-back-up-your-catalog).
 
 Up to version 3.2.1, LrGeniusAI could also change the Edit Date of **every photo in the catalog** — typically the first time a task ran — no matter which photos you had selected ([#397](https://github.com/LrGenius/LrGeniusAI/issues/397)). Later versions no longer touch photos you did not ask them to process; dates already changed by an older version can only be recovered from a backup.
 
 ### Does species identification send my photos anywhere?
 
-No. It runs BioCLIP 2 on the machine running the backend, the same way search embeddings and face detection do. Nothing is uploaded, and it works with no API key and no internet connection once the model is downloaded. See [Help: Analyze and Index](Help-Analyze-and-Index#species-identification).
+No. It runs BioCLIP 2 on the machine running the backend, the same way search embeddings and face detection do. Nothing is uploaded, and it works with no API key and no internet connection once the model is downloaded. See [Help: Tag & Describe](Help-Analyze-and-Index#species-identification).
 
 ### Why did I get "Aves" instead of a species name?
 
-Because that is the deepest rank the model was confident about. A clear frame of a garden bird gets a binomial; a distant silhouette gets an order or a class. The rank is written into its own metadata field so you can always tell which you got. Full explanation, including why some common names come back in Swedish, is in [Help: Analyze and Index](Help-Analyze-and-Index#why-the-answer-is-sometimes-just-aves).
+Because that is the deepest rank the model was confident about. A clear frame of a garden bird gets a binomial; a distant silhouette gets an order or a class. The rank is written into its own metadata field so you can always tell which you got. Full explanation, including why some common names come back in Swedish, is in [Help: Tag & Describe](Help-Analyze-and-Index#why-the-answer-is-sometimes-just-aves).
 
 ### Do I have to index all photos before I can search?
 
-Yes. Advanced Search only works on photos that have been indexed (embeddings created). Unindexed photos will not appear in search results.
+Yes. Search Photos only works on photos that have been indexed (embeddings created). Unindexed photos will not appear in search results.
 
 ### The AI generated wrong or low-quality keywords
 
 - Try a more capable model (e.g. move from a small local model to `gemini-3.8-flash`).
 - With a local model, turn **off** keyword aliases and bilingual keywords — both make the model emit structured keyword objects, which small models handle badly (often returning no keywords at all).
 - Add **Photo Context** (folder names, capture date, GPS coordinates) to give the AI more information.
-- Write a custom **System Prompt** in *Plug-in Manager → Prompts* to guide the output style.
+- Write a custom **System Prompt** in *Plug-in Manager → Advanced: Prompts* to guide the output style.
 - With a cloud model that reasons (GPT-5 and later, Gemini 2.5 and later, Claude), raise **Analysis depth** to *Balanced* or *Thorough* — the model thinks longer before it answers, at the cost of time and tokens.
 - With a local model, lower the **Temperature** slider — lower values produce more consistent output. Models that reason ignore it; the dialog greys out whichever setting the chosen model does not use.
 
 ### How do I re-index photos that have already been indexed?
 
-Select **Regenerate all (overwrite existing AI data)** in the Analyze & Index dialog.
+Select **Create everything again, replacing existing AI data** under *Advanced options → Saving* in the Tag & Describe dialog.
 
 To add only what is missing, say titles for photos that have keywords, keep **Keep existing AI data** selected, tick the fields you want and choose **Fill in empty fields** when the run asks. See [Data Handling](Help-Analyze-and-Index#data-handling).
 
 ### What happens to the index when I delete photos in Lightroom?
 
-LrGeniusAI takes them out of the search index on its own: a couple of minutes after Lightroom starts, then once a day, and right after a search finds photos that are no longer in the catalog. You can also run it yourself: *Plug-in Manager → LrGeniusAI → Backend Server → Clean up index now*, which tells you what it did. The checkbox above that button turns the automatic cleanup off.
+LrGeniusAI takes them out of the search index on its own: a couple of minutes after Lightroom starts, then once a day, and right after a search finds photos that are no longer in the catalog. You can also run it yourself: *Plug-in Manager → LrGeniusAI → Advanced: LrGeniusAI service → Clean up index now*, which tells you what it did. The checkbox above that button turns the automatic cleanup off.
 
 - A photo that another catalog using the same LrGeniusAI database still has stays indexed there.
 - A photo that is in no catalog any more keeps its AI data for **30 days**. If you import it again in that time, it gets its keywords, captions and faces back instead of being analyzed again. After 30 days the data is deleted for good.
@@ -164,7 +164,7 @@ LrGeniusAI takes them out of the search index on its own: a couple of minutes af
 
 ---
 
-## Advanced Search
+## Search Photos
 
 ### Search returns no results
 
@@ -189,7 +189,7 @@ Ordinary Lightroom develop settings, applied via the Lightroom SDK — no raw pi
 
 ### Which model does AI Edit use?
 
-It depends on the editor. The **AI retoucher** uses any provider set up in Plug-in Manager — a cloud model, an AI server or a model on this computer — as long as it **sees images** and can **call tools**; the dialog defaults to the model chosen for *Analyze & Index*, and larger models edit noticeably better. **My style only** calls no language model at all: it interpolates the develop settings of the training examples closest to the photo. See [Help: AI Edit Photos](Help-AI-Edit#which-model).
+It depends on the editor. The **AI retoucher** uses any provider set up in Plug-in Manager — a cloud model, an AI server or a model on this computer — as long as it **sees images** and can **call tools**; the dialog defaults to the model chosen for *Tag & Describe*, and larger models edit noticeably better. **My style only** calls no language model at all: it interpolates the develop settings of the training examples closest to the photo. See [Help: AI Edit Photos](Help-AI-Edit#which-model).
 
 ### AI Edit says my style profile is not ready
 
@@ -213,7 +213,7 @@ No. Culling is completely non-destructive. It creates Lightroom collections (*Pi
 
 ### Which photos need to be indexed before culling?
 
-Photos need to be indexed with **Analyze & Index Photos** first. Face-aware ranking (eye openness, sharpness) requires face detection to have been run during indexing.
+Photos need to be indexed with **Tag & Describe Photos** first. Face-aware ranking (eye openness, sharpness) requires face detection to have been run during indexing.
 
 ---
 
@@ -225,7 +225,7 @@ It lists all detected face clusters (persons) from your indexed photos, lets you
 
 ### How do I enable face detection?
 
-In the **Analyze & Index Photos** dialog, make sure face detection is enabled. The backend uses YuNet for detection and FaceNet for the embeddings it clusters.
+In the **Tag & Describe Photos** dialog, make sure face detection is enabled. The backend uses YuNet for detection and FaceNet for the embeddings it clusters.
 
 ---
 
@@ -251,7 +251,7 @@ See [Help: Keyword Deduplication and De-Clutter](Help-Keyword-Dedup-and-Declutte
 ### Lightroom shows "Connection Refused" or "Cannot connect to server"
 
 The backend is not reachable:
-1. Check *Plug-in Manager → Backend Server* — the status indicator shows whether the server responded.
+1. Check *Plug-in Manager → Status* — the status indicator shows whether the server responded.
 2. Verify the server URL (default `http://127.0.0.1:19819`).
 3. Restart the backend manually if it crashed.
 
@@ -263,5 +263,5 @@ Versions before file-based `photo_id` values stored Lightroom catalog UUIDs as p
 and the backend cannot match those against your photos any more.
 
 There is no migration — the one the plugin used to offer never worked, and has been removed.
-Run **Analyze & Index Photos** over the catalog again instead. Photos already indexed under
+Run **Tag & Describe Photos** over the catalog again instead. Photos already indexed under
 the current IDs are skipped, so only the ones that genuinely need it are re-processed.

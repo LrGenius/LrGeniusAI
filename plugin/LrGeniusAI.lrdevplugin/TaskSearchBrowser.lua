@@ -1,15 +1,17 @@
 --[[
-    Search (browser): opens the search page the backend serves at
-    /v1/ui/search and performs the Lightroom half of it.
+    Search in the browser: opens the search page the backend serves at
+    /v1/ui/search and performs the Lightroom half of it. Reached with the
+    "Open in Browser" button of the Search Photos dialog
+    (TaskSemanticSearch.lua), which calls SearchBrowser.open.
 
-    The page searches by itself — the same /v1/search the Advanced Search
-    dialog uses, re-run live as the options change, with a preview of every
+    The page searches by itself — the same /v1/search the dialog
+    uses, re-run live as the options change, with a preview of every
     result. Lightroom keeps what a browser cannot do: telling the page what
     the current view and selection are, and turning the results into a
     collection. While this task runs it polls /v1/ui/actions?page=search and
     performs whatever the page queued; cancelling the progress bar ends it.
 
-    The Advanced Search dialog (TaskSemanticSearch.lua) stays as it was.
+    Loaded by Init.lua after SearchBrowser.lua, whose table it adds to.
 ]]
 
 --- How often the page's action queue is polled.
@@ -95,7 +97,8 @@ end
 
 --- Reads the view and selection and posts them as the page's context.
 --- Returns true, or false plus an error message.
-local function postContext(scope)
+--- `term` is what the user had typed in the dialog, for the page to start with.
+local function postContext(scope, term)
 	scope:setCaption("Reading the current view and selection...")
 	local catalog = LrApplication.activeCatalog()
 	local sourceNames, wholeCatalog = activeSources(catalog)
@@ -131,6 +134,7 @@ local function postContext(scope)
 		selectionUnresolved = selectionUnresolved,
 		notices = coverageNotices(catalogCount),
 		prefs = prefs,
+		term = term,
 	})
 	local result, err = SearchIndexAPI.setSearchUiContext(context)
 	if not result then
@@ -141,7 +145,7 @@ local function postContext(scope)
 end
 
 --- Creates the collection for a `show_search_results` action, in rank order,
---- under the "Search Results" set the Advanced Search dialog uses.
+--- under the "Search Results" set the Search Photos dialog uses.
 local function showResults(action)
 	local ids = SearchBrowser.resultIds(action)
 	if #ids == 0 then
@@ -202,7 +206,7 @@ local function showResults(action)
 	if missing then
 		LrDialogs.message("Some results are not in this catalog", missing, "warning")
 	end
-	-- Same advice and the same "don't show again" as the Advanced Search
+	-- Same advice and the same "don't show again" as the Search Photos
 	-- dialog: the SDK cannot set a collection's sort order.
 	LrDialogs.messageWithDoNotShow({
 		message = string.format('%d photo(s) added to "%s".', #photos, name),
@@ -253,7 +257,7 @@ local function pollForActions(scope, pageUrl)
 			if consecutiveErrors >= MAX_CONSECUTIVE_POLL_ERRORS then
 				ErrorHandler.handleError(
 					"Lost the connection to the LrGeniusAI backend",
-					"Search is no longer listening for the browser page. Close the page and open Search (browser) again. ("
+					"Search is no longer listening for the browser page. Close the page and use Search Photos > Open in Browser again. ("
 						.. Util.userFacingError(tostring(err))
 						.. ")"
 				)
@@ -293,47 +297,55 @@ local function pollForActions(scope, pageUrl)
 	end
 end
 
-LrTasks.startAsyncTask(function()
-	LrFunctionContext.callWithContext("TaskSearchBrowser", function(context)
-		LrDialogs.attachErrorDialogToFunctionContext(context)
-		if not Util.waitForServerDialog({}) then
-			return
-		end
-
-		local scope = LrProgressScope({
-			title = "Search (open in your browser)",
-			functionContext = context,
-		})
-
-		-- A page left open after the last Search task ended may have queued
-		-- "Show in Lightroom" since; it was told then that nothing would
-		-- happen. Carrying it out now would make a collection nobody asked
-		-- this task for, so it is dropped.
-		local stale = SearchIndexAPI.takeUiActions("search")
-		if type(stale) == "table" and type(stale.actions) == "table" and #stale.actions > 0 then
-			log:info(string.format("Search (browser): dropped %d request(s) queued while closed", #stale.actions))
-		end
-
-		local ok, err = postContext(scope)
-		if not ok then
-			-- Cancelled while a large view was being read: nothing to report.
-			if not scope:isCanceled() then
-				ErrorHandler.handleError("Could not prepare the search page", err)
+---
+-- Opens the page and serves it until the user cancels the progress bar.
+-- Returns at once; the work runs in its own task.
+--
+-- @param term string|nil The search term to start the page with.
+--
+function SearchBrowser.open(term)
+	LrTasks.startAsyncTask(function()
+		LrFunctionContext.callWithContext("TaskSearchBrowser", function(context)
+			LrDialogs.attachErrorDialogToFunctionContext(context)
+			if not Util.waitForServerDialog({}) then
+				return
 			end
+
+			local scope = LrProgressScope({
+				title = "Search (open in your browser)",
+				functionContext = context,
+			})
+
+			-- A page left open after the last Search task ended may have queued
+			-- "Show in Lightroom" since; it was told then that nothing would
+			-- happen. Carrying it out now would make a collection nobody asked
+			-- this task for, so it is dropped.
+			local stale = SearchIndexAPI.takeUiActions("search")
+			if type(stale) == "table" and type(stale.actions) == "table" and #stale.actions > 0 then
+				log:info(string.format("Browser search: dropped %d request(s) queued while closed", #stale.actions))
+			end
+
+			local ok, err = postContext(scope, term)
+			if not ok then
+				-- Cancelled while a large view was being read: nothing to report.
+				if not scope:isCanceled() then
+					ErrorHandler.handleError("Could not prepare the search page", err)
+				end
+				scope:done()
+				return
+			end
+
+			local pageUrl = SearchIndexAPI.getSearchUiUrl()
+			-- Without the #fragment: it holds the access token.
+			log:info("Opening the Search page at " .. (pageUrl:gsub("#.*", "")))
+			LrHttp.openUrlInBrowser(pageUrl)
+			scope:setCaption("Waiting for the Search page in your browser...")
+
+			local pollOk, pollErr = LrTasks.pcall(pollForActions, scope, pageUrl)
 			scope:done()
-			return
-		end
-
-		local pageUrl = SearchIndexAPI.getSearchUiUrl()
-		-- Without the #fragment: it holds the access token.
-		log:info("Opening the Search page at " .. (pageUrl:gsub("#.*", "")))
-		LrHttp.openUrlInBrowser(pageUrl)
-		scope:setCaption("Waiting for the Search page in your browser...")
-
-		local pollOk, pollErr = LrTasks.pcall(pollForActions, scope, pageUrl)
-		scope:done()
-		if not pollOk then
-			ErrorHandler.handleError("Error", tostring(pollErr))
-		end
+			if not pollOk then
+				ErrorHandler.handleError("Error", tostring(pollErr))
+			end
+		end)
 	end)
-end)
+end

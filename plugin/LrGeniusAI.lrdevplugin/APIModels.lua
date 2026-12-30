@@ -408,7 +408,7 @@ local lastBioclipReadyStatus = nil
 -- Whether the BioCLIP species model's files are on disk.
 --
 -- Deliberately the "files present" question, not "loaded in memory" — that one
--- is `/health`'s `species_model`. The Analyze & Index dialog gates its
+-- is `/health`'s `species_model`. The Tag & Describe dialog gates its
 -- "Identify species" checkbox on this, and a model that has idle-unloaded is
 -- still perfectly usable.
 --
@@ -690,7 +690,7 @@ function SearchIndexAPI.startLlmDownload(spec, onDone)
 						onDone(loopStatus.installed_name)
 					else
 						LrDialogs.message(
-							LOC("$$$/LrGeniusAI/LlmDownload/SuccessTitle=Local AI Model"),
+							LOC("$$$/LrGeniusAI/LlmDownload/SuccessTitle=AI writing model"),
 							LOC(
 								"$$$/LrGeniusAI/LlmDownload/SuccessMessage=Local AI model downloaded. Select it as the model for AI metadata."
 							),

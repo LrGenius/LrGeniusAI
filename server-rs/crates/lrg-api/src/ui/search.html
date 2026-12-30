@@ -293,7 +293,7 @@
           if (signal && signal.aborted) throw e;
           throw new Error(
             "Could not reach the LrGeniusAI backend. It may have stopped — close this page, then " +
-              "open Search (browser) again in Lightroom to restart it. (" + e.message + ")"
+              "click Open in Browser in the Search Photos dialog again in Lightroom to restart it. (" + e.message + ")"
           );
         }
         const text = await response.text();
@@ -308,7 +308,7 @@
         if (data.error_code === "api_token") {
           throw new Error(
             "The backend did not accept this page: it has no access token, or an old one. " +
-              "Close this page and open Search (browser) again from Lightroom."
+              "Close this page and click Open in Browser in Lightroom’s Search Photos dialog again."
           );
         }
         if (!response.ok || data.error) {
@@ -346,7 +346,7 @@
         } catch (e) {
           list = [];
         }
-        // The plugin's own history (the Advanced Search dialog's) comes after
+        // The plugin's own history (the Search Photos dialog's) comes after
         // the page's, so both dialogs' searches are one keystroke away.
         const fromPlugin = (context && Array.isArray(context.history) && context.history) || [];
         const seen = new Set();
@@ -435,7 +435,7 @@
       }
 
       // What the plugin knows a search here cannot see (no search model,
-      // photos never indexed), as the Advanced Search dialog says before it
+      // photos never indexed), as the Search Photos dialog says before it
       // opens — replaced, not added to, when the context is read again.
       function renderNotices() {
         const host = el("notices");
@@ -513,7 +513,7 @@
 
       function minAesthetic() {
         // Half points on the 1–9 scale; 0 and 1 are "off", like the
-        // Advanced Search dialog's slider (Util.minAestheticFromSlider).
+        // Search Photos dialog's slider (Util.minAestheticFromSlider).
         const position = Number(el("min-aesthetic").value);
         return position < 2 ? null : position / 2;
       }
@@ -739,7 +739,7 @@
       function notListening() {
         return (
           "Lightroom is not answering. If it is busy or shows a message, it carries this out afterwards. " +
-          "If Search was closed there, reopen Library ▸ Plug-in Extras ▸ Search (browser)…, then try again."
+          "If Search was closed there, use Library ▸ Plug-in Extras ▸ Search Photos ▸ Open in Browser again, then try again."
         );
       }
 
@@ -863,7 +863,7 @@
         if (!(await loadContext(0))) {
           banner(
             "Lightroom has not sent the current view and selection yet, so only “All indexed photos” " +
-              "can be searched. Use “Update from Lightroom” once Search (browser) is running there.",
+              "can be searched. Use “Update from Lightroom” once Lightroom shows the “Search (open in your browser)” progress bar.",
             "warn"
           );
         }

@@ -1,4 +1,4 @@
--- Unit tests for SearchBrowser: what the Search (browser) task hands the
+-- Unit tests for SearchBrowser: what the Search Photos ▸ Open in Browser task hands the
 -- page, and how it reads the page's "Show in Lightroom" request.
 --
 -- Run from the repo root with:  busted
@@ -7,7 +7,7 @@ require("SearchBrowser")
 _G.Util = require("Util")
 
 describe("SearchBrowser.defaultsFromPrefs", function()
-	it("starts where the Advanced Search dialog left off", function()
+	it("starts where the Search Photos dialog left off", function()
 		local d = SearchBrowser.defaultsFromPrefs({
 			searchScope = "selected",
 			relevanceStrictness = 70,
@@ -99,7 +99,7 @@ describe("SearchBrowser.coverageNotices", function()
 		assert.truthy(notices[1]:find("Download AI models", 1, true))
 		assert.truthy(notices[2]:find("5 of 100", 1, true))
 		assert.truthy(notices[3]:find("20 of 100", 1, true))
-		assert.truthy(notices[3]:find("Analyze & Index Photos", 1, true))
+		assert.truthy(notices[3]:find("Tag & Describe Photos", 1, true))
 	end)
 end)
 
@@ -124,7 +124,7 @@ describe("SearchBrowser.resultIds", function()
 end)
 
 describe("SearchBrowser.collectionNameArgs", function()
-	it("names the collection like the Advanced Search dialog does", function()
+	it("names the collection like the Search Photos dialog does", function()
 		local args = SearchBrowser.collectionNameArgs({
 			term = "heron",
 			sort = "combined",
@@ -163,5 +163,13 @@ describe("SearchBrowser.missingMessage", function()
 		local text = SearchBrowser.missingMessage(10, 7, false, false)
 		assert.truthy(text:find("another catalog", 1, true))
 		assert.is_nil(text:find("deleted", 1, true))
+	end)
+end)
+
+describe("SearchBrowser.context", function()
+	it("hands over what was typed in the dialog", function()
+		assert.are.equal("red car", SearchBrowser.context({ term = "red car" }).defaults.term)
+		assert.is_nil(SearchBrowser.context({ term = "  " }).defaults.term)
+		assert.is_nil(SearchBrowser.context({}).defaults.term)
 	end)
 end)

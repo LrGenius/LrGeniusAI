@@ -23,7 +23,7 @@
 #
 # Stop:  docker compose down
 # Token: docker exec geniusai-server /app/geniusai-server token
-#        (paste it in Lightroom: Plug-in Manager > LrGeniusAI > Backend Server >
+#        (paste it in Lightroom: Plug-in Manager > LrGeniusAI > Advanced: LrGeniusAI service >
 #        Access token; kept in ./data/LrGeniusAI/api-token)
 # Logs:  docker compose logs -f geniusai-server
 #        (the line "llama: using ... via Vulkan/CUDA" says which GPU a local

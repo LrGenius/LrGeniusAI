@@ -208,7 +208,7 @@ pub struct AnalyzeArgs {
     pub photos: Photos,
     /// What to compute: "embeddings" (semantic search), "faces" (people),
     /// "species", "cull" (culling signals). Default ["embeddings"]. AI titles,
-    /// captions and keywords are not offered here: Analyze & Index's own
+    /// captions and keywords are not offered here: Tag & Describe's own
     /// dialog writes those, with review; or write them yourself with
     /// update_photos after view_photo.
     #[serde(default)]
@@ -948,7 +948,7 @@ impl LrGeniusMcp {
         if let Some(tasks) = &args.tasks {
             if tasks.iter().any(|t| t == "metadata") {
                 return Ok(tool_error(
-                    "AI titles, captions and keywords are written by the plugin's Analyze & Index \
+                    "AI titles, captions and keywords are written by the plugin's Tag & Describe \
                      dialog, which lets the user review them first. Ask the user to run it, or look \
                      at the photos with view_photo and write metadata with update_photos.",
                 ));

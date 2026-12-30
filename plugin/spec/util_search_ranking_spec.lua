@@ -1,4 +1,4 @@
--- Unit tests for the ranking options of Advanced Search (Util.lua): what the
+-- Unit tests for the ranking options of Search Photos (Util.lua): what the
 -- dialog's sort, minimum-aesthetic and genre controls turn into, and how a
 -- ranked search names its collection.
 --

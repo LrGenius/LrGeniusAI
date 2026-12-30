@@ -1,17 +1,17 @@
-# Help: Advanced Search
+# Help: Search Photos
 
-Advanced Search finds photos by description rather than by filename or keyword —
+Search Photos finds photos by description rather than by filename or keyword —
 "red sports car in front of a garage" instead of remembering which shoot it was
 in. Results land in a new Lightroom collection.
 
-## Open advanced search
+## Open the search
 
 In Lightroom Classic:
 
-- `Library → Plug-in Extras → Advanced Search...` — the dialog described on most
+- `Library → Plug-in Extras → Search Photos...` — the dialog described on most
   of this page
-- `Library → Plug-in Extras → Search (browser)...` — the same search in your web
-  browser, with a preview of every result while you adjust it (see
+- **Open in Browser** in that dialog — the same search, with what you have
+  entered so far, in your web browser, with a preview of every result while you adjust it (see
   [Search in your browser](#search-in-your-browser) below)
 
 ## What the search can see
@@ -36,7 +36,7 @@ Free text, or **empty** to list your best photos: with no term the search ranks
 everything in scope by its **Aesthetic score** and gives you the best ones (up
 to **Max results**), optionally restricted by the controls under *Ranking*.
 Photos that have no score yet are not part of that list; the dialog says how
-many, and **Analyze & Index Photos** fills them in.
+many, and **Tag & Describe Photos** fills them in.
 
 With a term, describe what is in the photo, not how it was shot:
 
@@ -122,7 +122,7 @@ background, and the next search no longer finds them (see the
 
 ## Search in your browser
 
-`Library → Plug-in Extras → Search (browser)...` opens the search as a page in
+**Open in Browser** in the *Search Photos* dialog opens the search as a page in
 your default web browser, served by the LrGeniusAI backend at
 `http://127.0.0.1:19819/v1/ui/search`. It is the same search as the dialog —
 same index, same ranking, same options — but you see the results while you
@@ -192,4 +192,4 @@ deleted in Lightroom after they were indexed, which the index cleanup then
 takes out of the index in the background.
 
 If the page says *Lightroom is not listening*, the progress bar in Lightroom
-was cancelled: open **Search (browser)...** again.
+was cancelled: open *Search Photos* and click **Open in Browser** again.

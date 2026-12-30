@@ -59,6 +59,8 @@ require("PhotoSelector")
 require("TextGaps")
 require("CustomFields")
 require("SearchBrowser")
+require("TaskSearchBrowser")
+require("FindSimilarFaces")
 require("LocalModelCatalog")
 require("AiProviders")
 require("Secrets")
@@ -294,7 +296,7 @@ if _G.prefs.agentBridgeDevTools == nil then
 	_G.prefs.agentBridgeDevTools = false
 end
 
--- Advanced Search dialog options (persisted for convenience)
+-- Search Photos dialog options (persisted for convenience)
 if _G.prefs.searchScope == nil then
 	_G.prefs.searchScope = "all"
 end
@@ -327,10 +329,6 @@ end
 
 -- Update check is now handled via Backend + Util.waitForServerDialog
 
--- if prefs.onboardingCompleted == nil then
--- 	Do not set to false yet, let the wizard trigger
--- end
-
 -- Init.lua runs on load and on "Reload Plug-in": retire a bridge loop left
 -- over from before the reload, then start a fresh one. AgentBridge.start makes
 -- its own function context, so the loop outlives this script; it keeps trying
@@ -345,11 +343,6 @@ end
 IndexCleanup.start()
 
 LrTasks.startAsyncTask(function()
-	-- Check if onboarding is needed
-	-- if not prefs.onboardingCompleted then
-	--     OnboardingWizard.show()
-	-- end
-
 	local started, startErr = SearchIndexAPI.startServer()
 	if not started and startErr then
 		-- Only a reason is worth a dialog here: without one the backend is just
@@ -362,4 +355,6 @@ LrTasks.startAsyncTask(function()
 			SearchIndexAPI.isClipReady() -- To trigger load of the CLIP model.
 		end
 	end
+	-- After the start attempt, so its first tab shows whether that worked.
+	OnboardingWizard.showOnFirstRun()
 end)

@@ -356,7 +356,7 @@ end
 function AiProviders.unavailableReason(resp, key)
 	if blank(key) then
 		return "No AI model is set up yet. Download a local model, start Ollama or LM Studio, or add a key or "
-			.. "server under Plug-in Manager → Optional AI providers."
+			.. "server under Plug-in Manager → Cloud AI and other servers."
 	end
 	local provider, model = AiProviders.splitModelKey(key)
 	if type(resp) ~= "table" or type(resp.models) ~= "table" then
@@ -375,7 +375,7 @@ function AiProviders.unavailableReason(resp, key)
 	if provider == "ollama" or provider == "lmstudio" then
 		fix = "Start " .. AiProviders.label(provider) .. " and try again, or pick another model."
 	elseif provider == "openai_compatible" then
-		fix = "Check the Other AI server under Plug-in Manager → Optional AI providers, or pick another model."
+		fix = "Check the Other AI server under Plug-in Manager → Cloud AI and other servers, or pick another model."
 		-- The backend says why the server could not be asked, when it knows.
 		for _, warning in ipairs(resp.warnings or {}) do
 			if tostring(warning):find("^Other AI server") then
@@ -410,27 +410,27 @@ function AiProviders.connectionOptions(provider, p)
 		if blank(p.chatgptApiKey) then
 			return nil,
 				keyProblems.chatgptApiKey
-					or "The OpenAI API key is not set. Enter it under Plug-in Manager → Optional AI providers."
+					or "The OpenAI API key is not set. Enter it under Plug-in Manager → Cloud AI and other servers."
 		end
 		opts.api_key = trim(p.chatgptApiKey)
 	elseif provider == "gemini" then
 		if blank(p.geminiApiKey) then
 			return nil,
 				keyProblems.geminiApiKey
-					or "The Google Gemini API key is not set. Enter it under Plug-in Manager → Optional AI providers."
+					or "The Google Gemini API key is not set. Enter it under Plug-in Manager → Cloud AI and other servers."
 		end
 		opts.api_key = trim(p.geminiApiKey)
 	elseif provider == "anthropic" then
 		if blank(p.anthropicApiKey) then
 			return nil,
 				keyProblems.anthropicApiKey
-					or "The Anthropic API key is not set. Enter it under Plug-in Manager → Optional AI providers."
+					or "The Anthropic API key is not set. Enter it under Plug-in Manager → Cloud AI and other servers."
 		end
 		opts.api_key = trim(p.anthropicApiKey)
 	elseif provider == "openai_compatible" then
 		if blank(p.aiServerUrl) then
 			return nil,
-				"No AI server address is set. Enter it under Plug-in Manager → Optional AI providers → Other AI server."
+				"No AI server address is set. Enter it under Plug-in Manager → Cloud AI and other servers → Other AI server."
 		end
 		-- The key is optional here, so an empty one is only an error when it
 		-- is empty because it could not be read: sending none would get a
@@ -599,7 +599,7 @@ function AiProviders.migrateLegacyPrefs(p, defaults)
 		.. name
 		.. " address ("
 		.. custom[chosen]
-		.. ") is now the Other AI server under Optional AI providers."
+		.. ") is now the Other AI server under Cloud AI and other servers."
 	local other = chosen == "ollama" and "lmstudio" or "ollama"
 	if custom[other] then
 		notice = notice

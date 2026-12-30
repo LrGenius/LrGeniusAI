@@ -5,7 +5,7 @@
 > photo, [below](#results-first-run-2026-10-03)).**
 > The page records what Camera Raw's XMP (`crs:`) can express, how that maps
 > onto the Lightroom SDK, and which questions only Lightroom itself can answer.
-> Those questions are what *Help → Plug-in Extras → Developer: Run
+> Those questions are what *Plug-in Manager → Developer tools → Run
 > Develop-Settings Experiments…* runs (see [below](#running-the-experiments)).
 > If the XMP idea comes back, start here rather than re-running the
 > investigation.
@@ -300,7 +300,7 @@ denylist: `FilterList`, `RetouchAreas`, digests, `CorrectionID`/`MaskID`,
 
 ## Running the experiments
 
-*Help → Plug-in Extras → Developer: Run Develop-Settings Experiments…*
+*Plug-in Manager → Developer tools → Run Develop-Settings Experiments…*
 (`TaskDevelopExperiments.lua`; the pure helpers are in `DevelopExperiments.lua`).
 
 **Use a throwaway test catalog.**

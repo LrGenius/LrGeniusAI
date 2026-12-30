@@ -1,13 +1,13 @@
-# Help: Find Similar Images
+# Help: Find Similar Photos
 
-The **Find Similar Images** workflow lets you select one photo and find other visually or perceptually similar photos across your indexed catalog. Results are placed into a new Lightroom collection for easy review.
+The **Find Similar Photos** workflow lets you select one photo and find other visually or perceptually similar photos across your indexed catalog. Results are placed into a new Lightroom collection for easy review.
 
 ## How to use it
 
-`Library → Plug-in Extras → Find Similar Images...`
+`Library → Plug-in Extras → Find Similar Photos...`
 
 1. Select a **single photo** in the Library grid.
-2. Open *Find Similar Images* from the menu.
+2. Open *Find Similar Photos* from the menu.
 3. Choose your search options in the dialog.
 4. The plugin queries the backend and creates a new Lightroom collection with the results, sorted by similarity.
 
@@ -25,7 +25,7 @@ in the background, and the next search no longer finds them (see the
 If the selected photo has not been indexed for the mode you picked (no
 embedding for **Similar content (AI)**, no perceptual hash for **Near
 duplicates**), a warning says so, and no collection is created. Run
-**Analyze & Index Photos** on it first.
+**Tag & Describe Photos** on it first.
 
 ---
 
@@ -37,6 +37,7 @@ duplicates**), a warning says so, and no collection is created. Run
 |---|---|
 | **Near duplicates (visual match)** | Visually nearly identical images — same scene, slightly different crop or retouch. Useful for finding exact or near-exact duplicates. Uses a perceptual hash. |
 | **Similar content (AI)** | Semantically similar images — same subject, style, or scene even if taken at a different time or place. Useful for finding shots "like this one". Uses the SigLIP embedding. |
+| **Same person (faces)** | Photos of a person in the selected photo. You pick the face in a second window; the other options do not apply. See [People & Faces](Help-People-Faces#find-photos-of-the-same-person). |
 
 > A perceptual hash compares how the picture *looks*, so it does not survive a
 > large exposure change: the same frame at +2 EV reads as a different image.

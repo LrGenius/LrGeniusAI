@@ -378,7 +378,7 @@ pub fn build_provider(selection: &ProviderSelection) -> Result<Arc<dyn LlmProvid
                 .map(str::trim)
                 .filter(|u| !u.is_empty())
             else {
-                return Err("No AI server address is set. Enter it in Plug-in Manager → Optional AI providers → \
+                return Err("No AI server address is set. Enter it in Plug-in Manager → Cloud AI and other servers → \
                  Other AI server."
                     .to_string());
             };

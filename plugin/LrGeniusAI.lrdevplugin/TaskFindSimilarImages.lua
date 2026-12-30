@@ -1,5 +1,6 @@
 --[[
-    Find Similar Images: Select one photo, find others similar by perceptual hash (and CLIP).
+    Find Similar Photos: Select one photo, find others similar by perceptual hash (and CLIP), or by a
+    face on it (FindSimilarFaces.lua).
     1. User selects a single photo
     2. Optional dialog: search scope (current view / all indexed), max results, similarity strictness
     3. Call server find_similar API
@@ -15,6 +16,16 @@ local function showFindSimilarDialog(ctx)
 	props.maxResults = prefs.findSimilarMaxResults or 100
 	props.phashStrictness = prefs.findSimilarPhashStrictness or "normal"
 	props.similarityMode = prefs.findSimilarMode or "clip"
+
+	-- A search by face covers everything indexed and has no strictness.
+	local function comparesPhotos()
+		return bind({
+			key = "similarityMode",
+			transform = function(mode)
+				return mode ~= "face"
+			end,
+		})
+	end
 
 	local contents = f:column({
 		bind_to_object = props,
@@ -33,6 +44,7 @@ local function showFindSimilarDialog(ctx)
 						value = "phash",
 					},
 					{ title = LOC("$$$/LrGeniusAI/FindSimilarImages/ModeClip=Similar content (AI)"), value = "clip" },
+					{ title = "Same person (faces)", value = "face" },
 				},
 				width = 260,
 			}),
@@ -41,6 +53,7 @@ local function showFindSimilarDialog(ctx)
 			f:static_text({ title = LOC("$$$/LrGeniusAI/FindSimilarImages/SearchIn=Search in:"), width = 120 }),
 			f:popup_menu({
 				value = bind("searchScope"),
+				enabled = comparesPhotos(),
 				items = {
 					{ title = LOC("$$$/LrGeniusAI/FindSimilarImages/ScopeAll=All indexed photos"), value = "all" },
 					{ title = LOC("$$$/LrGeniusAI/FindSimilarImages/ScopeView=Current view"), value = "view" },
@@ -52,6 +65,7 @@ local function showFindSimilarDialog(ctx)
 			f:static_text({ title = LOC("$$$/LrGeniusAI/FindSimilarImages/MaxResults=Max results:"), width = 120 }),
 			f:popup_menu({
 				value = bind("maxResults"),
+				enabled = comparesPhotos(),
 				items = {
 					{ title = "50", value = 50 },
 					{ title = "100", value = 100 },
@@ -65,6 +79,7 @@ local function showFindSimilarDialog(ctx)
 			f:static_text({ title = LOC("$$$/LrGeniusAI/FindSimilarImages/Similarity=Similarity:"), width = 120 }),
 			f:popup_menu({
 				value = bind("phashStrictness"),
+				enabled = comparesPhotos(),
 				items = {
 					{
 						title = LOC("$$$/LrGeniusAI/FindSimilarImages/Strict=Strict (near duplicates)"),
@@ -79,7 +94,7 @@ local function showFindSimilarDialog(ctx)
 	})
 
 	local result = LrDialogs.presentModalDialog({
-		title = LOC("$$$/LrGeniusAI/FindSimilarImages/WindowTitle=Find Similar Images"),
+		title = LOC("$$$/LrGeniusAI/FindSimilarImages/WindowTitle=Find Similar Photos"),
 		contents = contents,
 		actionVerb = LOC("$$$/LrGeniusAI/FindSimilarImages/Search=Find Similar"),
 		cancelVerb = LOC("$$$/LrGeniusAI/common/Cancel=Cancel"),
@@ -223,7 +238,7 @@ LrTasks.startAsyncTask(function()
 			LrDialogs.message(
 				LOC("$$$/LrGeniusAI/FindSimilarImages/SinglePhotoTitle=Select one photo"),
 				LOC(
-					"$$$/LrGeniusAI/FindSimilarImages/SinglePhotoMessage=Please select exactly one photo to find similar images."
+					"$$$/LrGeniusAI/FindSimilarImages/SinglePhotoMessage=Please select exactly one photo to find similar ones."
 				),
 				"info"
 			)
@@ -236,11 +251,16 @@ LrTasks.startAsyncTask(function()
 		end
 
 		local photo = targetPhotos[1]
+		if options.similarityMode == "face" then
+			FindSimilarFaces.run(context, photo)
+			return
+		end
+
 		local photoId, photoIdErr = SearchIndexAPI.getPhotoIdForPhoto(photo)
 		if not photoId or photoId == "" then
 			ErrorHandler.handleError(
 				LOC("$$$/LrGeniusAI/FindSimilarImages/PhotoIdError=Could not get photo ID"),
-				photoIdErr or "Photo has no ID yet. Run Analyze & Index first."
+				photoIdErr or "Photo has no ID yet. Run Tag & Describe first."
 			)
 			return
 		end
@@ -313,7 +333,7 @@ LrTasks.startAsyncTask(function()
 		-- Without results a warning is the reason (e.g. the photo is not indexed);
 		-- next to results it says what they leave out.
 		if result and result.warning then
-			LrDialogs.message("Find Similar Images", result.warning, "warning")
+			LrDialogs.message("Find Similar Photos", result.warning, "warning")
 			if type(result.results) ~= "table" or #result.results == 0 then
 				return
 			end
@@ -330,7 +350,7 @@ LrTasks.startAsyncTask(function()
 			LrDialogs.message(
 				LOC("$$$/LrGeniusAI/FindSimilarImages/NoResultsTitle=No similar images"),
 				LOC(
-					"$$$/LrGeniusAI/FindSimilarImages/NoResultsMessage=No similar images found. The photo may not be indexed yet, or no other photos are similar enough. Run 'Analyze & Index' to ensure perceptual hashes are computed."
+					"$$$/LrGeniusAI/FindSimilarImages/NoResultsMessage=No similar images found. The photo may not be indexed yet, or no other photos are similar enough. Run 'Tag & Describe' to ensure perceptual hashes are computed."
 				),
 				"info"
 			)

@@ -209,7 +209,10 @@ function PluginInfoDialogSections.startDialog(propertyTable)
 
 			if not health.backend then
 				status = "critical"
-				table.insert(issues, LOC("$$$/LrGeniusAI/Health/BackendFailed=Backend server is not reachable."))
+				table.insert(
+					issues,
+					LOC("$$$/LrGeniusAI/Health/BackendFailed=The LrGeniusAI service is not reachable.")
+				)
 				color = { 0.8, 0, 0 }
 			end
 			if not health.clip and prefs.useClip then
@@ -500,10 +503,84 @@ function PluginInfoDialogSections.sectionsForBottomOfDialog(f, propertyTable)
 		end)
 	end
 
-	return {
+	local sections = {
 		{
 			bind_to_object = propertyTable,
-			title = "AI Agents (MCP)",
+			title = "Updates and support",
+
+			f:group_box({
+				title = "Updates and support",
+				width = 600,
+
+				f:row({
+					f:static_text({
+						title = bind("updateStatus"),
+						text_color = bind("updateStatusColor"),
+						width = share("bottomButtons"),
+						alignment = "center",
+					}),
+				}),
+				f:row({
+					f:push_button({
+						title = LOC("$$$/lrc-ai-assistant/PluginInfoDialogSections/ShowLogfile=Show logfile"),
+						action = function(button)
+							LrShell.revealInShell(Util.getLogfilePath())
+						end,
+						width = share("bottomButtons"),
+					}),
+					f:push_button({
+						title = LOC(
+							"$$$/lrc-ai-assistant/PluginInfoDialogSections/CopyLogToDesktop=Copy logfiles to Desktop"
+						),
+						action = function(button)
+							LrTasks.startAsyncTask(function()
+								Util.copyLogfilesToDesktop()
+							end)
+						end,
+						width = share("bottomButtons"),
+					}),
+					f:push_button({
+						title = bind("updateButtonTitle"),
+						action = function(button)
+							if propertyTable.updateAvailable then
+								if propertyTable.latestReleaseInfo.is_code_only then
+									local tu = require("TaskUpdate")
+									tu.runUpdate(propertyTable.latestReleaseInfo)
+								else
+									LrHttp.openUrlInBrowser(
+										propertyTable.latestReleaseInfo.release_url or UpdateCheck.latestReleaseUrl
+									)
+								end
+							else
+								propertyTable.manualCheckUpdates()
+							end
+						end,
+						width = share("bottomButtons"),
+					}),
+				}),
+				f:row({
+					f:checkbox({
+						value = bind("periodicalUpdateCheck"),
+						title = LOC(
+							"$$$/lrc-ai-assistant/PluginInfoDialogSections/periodUpdateCheck=Periodically check for Updates"
+						),
+					}),
+				}),
+				f:row({
+					f:push_button({
+						title = "Export Culling Fixture...",
+						tooltip = "Writes the flags and ratings of a shoot you culled by hand to a file, to share when "
+							.. "Cull Similar Photos keeps picking the wrong frames.",
+						action = function()
+							Util.runTaskFile("TaskExportCullFixture.lua")
+						end,
+					}),
+				}),
+			}),
+		},
+		{
+			bind_to_object = propertyTable,
+			title = "Advanced: AI Agents (MCP)",
 
 			f:group_box({
 				title = "AI Agents (MCP)",
@@ -631,74 +708,10 @@ function PluginInfoDialogSections.sectionsForBottomOfDialog(f, propertyTable)
 			}),
 		},
 		{
-			bind_to_object = propertyTable,
-			title = LOC("$$$/LrGeniusAI/PluginInfo/Logging=Logging"),
-
-			f:group_box({
-				title = LOC("$$$/LrGeniusAI/PluginInfo/Logging=Logging"),
-				width = 600,
-
-				f:row({
-					f:static_text({
-						title = bind("updateStatus"),
-						text_color = bind("updateStatusColor"),
-						width = share("bottomButtons"),
-						alignment = "center",
-					}),
-				}),
-				f:row({
-					f:push_button({
-						title = LOC("$$$/lrc-ai-assistant/PluginInfoDialogSections/ShowLogfile=Show logfile"),
-						action = function(button)
-							LrShell.revealInShell(Util.getLogfilePath())
-						end,
-						width = share("bottomButtons"),
-					}),
-					f:push_button({
-						title = LOC(
-							"$$$/lrc-ai-assistant/PluginInfoDialogSections/CopyLogToDesktop=Copy logfiles to Desktop"
-						),
-						action = function(button)
-							LrTasks.startAsyncTask(function()
-								Util.copyLogfilesToDesktop()
-							end)
-						end,
-						width = share("bottomButtons"),
-					}),
-					f:push_button({
-						title = bind("updateButtonTitle"),
-						action = function(button)
-							if propertyTable.updateAvailable then
-								if propertyTable.latestReleaseInfo.is_code_only then
-									local tu = require("TaskUpdate")
-									tu.runUpdate(propertyTable.latestReleaseInfo)
-								else
-									LrHttp.openUrlInBrowser(
-										propertyTable.latestReleaseInfo.release_url or UpdateCheck.latestReleaseUrl
-									)
-								end
-							else
-								propertyTable.manualCheckUpdates()
-							end
-						end,
-						width = share("bottomButtons"),
-					}),
-				}),
-				f:row({
-					f:checkbox({
-						value = bind("periodicalUpdateCheck"),
-						title = LOC(
-							"$$$/lrc-ai-assistant/PluginInfoDialogSections/periodUpdateCheck=Periodically check for Updates"
-						),
-					}),
-				}),
-			}),
-		},
-		{
-			title = LOC("$$$/LrGeniusAI/PluginInfo/Credits=CREDITS"),
+			title = "Credits",
 			f:group_box({
 				width = 600,
-				title = LOC("$$$/LrGeniusAI/PluginInfo/Credits=CREDITS"),
+				title = "Credits",
 				f:row({
 					-- The list is far longer than the box, so it scrolls. The
 					-- static_text inside still needs its own full height: it
@@ -720,6 +733,30 @@ function PluginInfoDialogSections.sectionsForBottomOfDialog(f, propertyTable)
 			}),
 		},
 	}
+
+	-- Only in a plug-in loaded from its source folder: a release has no use for
+	-- them, and they write test data into the open catalog.
+	if AgentBridge.isDevInstall() then
+		sections[#sections + 1] = {
+			title = "Developer tools",
+			f:row({
+				f:push_button({
+					title = "Run Automated Tests...",
+					action = function()
+						Util.runTaskFile("TaskAutomatedTests.lua")
+					end,
+				}),
+				f:push_button({
+					title = "Run Develop-Settings Experiments...",
+					action = function()
+						Util.runTaskFile("TaskDevelopExperiments.lua")
+					end,
+				}),
+			}),
+		}
+	end
+
+	return sections
 end
 
 function PluginInfoDialogSections.sectionsForTopOfDialog(f, propertyTable)
@@ -750,11 +787,11 @@ function PluginInfoDialogSections.sectionsForTopOfDialog(f, propertyTable)
 	-- keeps the dialog free of a dead group and means neither set of bindings
 	-- is created for a backend that cannot serve them.
 	local offersMlx = LocalModelCatalog.offeredEngine() == "mlx"
-	local localEngineBox
+	local localEngineBox, engineTuningBox
 	if offersMlx then
 		localEngineBox = f:group_box({
 			width = groupBoxWidth,
-			title = LOC("$$$/LrGeniusAI/MlxModel/Title=Local AI Model — MLX (Apple silicon)"),
+			title = "AI writing model (keywords, titles, captions)",
 			f:row({
 				fill_horizontal = 1,
 				f:static_text({
@@ -803,7 +840,7 @@ function PluginInfoDialogSections.sectionsForTopOfDialog(f, propertyTable)
 	else
 		localEngineBox = f:group_box({
 			width = groupBoxWidth,
-			title = LOC("$$$/LrGeniusAI/LocalModel/Title=Local AI Model — llama.cpp"),
+			title = "AI writing model (keywords, titles, captions)",
 			f:row({
 				fill_horizontal = 1,
 				f:static_text({
@@ -848,69 +885,68 @@ function PluginInfoDialogSections.sectionsForTopOfDialog(f, propertyTable)
 					width = share("setupButtonWidth"),
 				}),
 			}),
-			f:group_box({
+		})
+		engineTuningBox = f:group_box({
+			width = groupBoxWidth,
+			title = "AI engine (llama.cpp)",
+			-- llama.cpp splits the KV cache between the sequences it
+			-- decodes at once, so these two trade against each other: each
+			-- photo gets context size / photos in parallel, and Max Tokens
+			-- has to fit in that share alongside the prompt. The server
+			-- reduces the parallel count rather than overrunning it.
+			f:row({
 				fill_horizontal = 1,
-				title = LOC("$$$/LrGeniusAI/LocalModel/AdvancedTitle=Advanced"),
-				-- llama.cpp splits the KV cache between the sequences it
-				-- decodes at once, so these two trade against each other: each
-				-- photo gets context size / photos in parallel, and Max Tokens
-				-- has to fit in that share alongside the prompt. The server
-				-- reduces the parallel count rather than overrunning it.
-				f:row({
-					fill_horizontal = 1,
-					f:static_text({
-						title = LOC("$$$/LrGeniusAI/LocalModel/ContextSize=Context size (tokens)"),
-						width = share("setupLabelWidth"),
-					}),
-					f:edit_field({
-						value = bind("llmContextSize"),
-						enabled = bind("llmSupported"),
-						precision = 0,
-						min = 1024,
-						max = 131072,
-						width_in_chars = 8,
-					}),
-					f:static_text({
-						title = LOC("$$$/LrGeniusAI/LocalModel/Parallel=Photos in parallel"),
-					}),
-					f:edit_field({
-						value = bind("llmParallel"),
-						enabled = bind("llmSupported"),
-						precision = 0,
-						min = 1,
-						max = 16,
-						width_in_chars = 4,
-					}),
+				f:static_text({
+					title = LOC("$$$/LrGeniusAI/LocalModel/ContextSize=Context size (tokens)"),
+					width = share("setupLabelWidth"),
 				}),
-				f:row({
-					fill_horizontal = 1,
-					f:static_text({
-						title = LOC("$$$/LrGeniusAI/LocalModel/GpuLayers=Layers on the GPU"),
-						width = share("setupLabelWidth"),
-					}),
-					f:edit_field({
-						value = bind("llmGpuLayers"),
-						enabled = bind("llmSupported"),
-						precision = 0,
-						min = 0,
-						max = 999,
-						width_in_chars = 8,
-					}),
-					f:static_text({
-						title = LOC(
-							"$$$/LrGeniusAI/LocalModel/GpuLayersHint=999 = all; anything that does not fit stays on the CPU"
-						),
-					}),
+				f:edit_field({
+					value = bind("llmContextSize"),
+					enabled = bind("llmSupported"),
+					precision = 0,
+					min = 1024,
+					max = 131072,
+					width_in_chars = 8,
+				}),
+				f:static_text({
+					title = LOC("$$$/LrGeniusAI/LocalModel/Parallel=Photos in parallel"),
+				}),
+				f:edit_field({
+					value = bind("llmParallel"),
+					enabled = bind("llmSupported"),
+					precision = 0,
+					min = 1,
+					max = 16,
+					width_in_chars = 4,
+				}),
+			}),
+			f:row({
+				fill_horizontal = 1,
+				f:static_text({
+					title = LOC("$$$/LrGeniusAI/LocalModel/GpuLayers=Layers on the GPU"),
+					width = share("setupLabelWidth"),
+				}),
+				f:edit_field({
+					value = bind("llmGpuLayers"),
+					enabled = bind("llmSupported"),
+					precision = 0,
+					min = 0,
+					max = 999,
+					width_in_chars = 8,
+				}),
+				f:static_text({
+					title = LOC(
+						"$$$/LrGeniusAI/LocalModel/GpuLayersHint=999 = all; anything that does not fit stays on the CPU"
+					),
 				}),
 			}),
 		})
 	end
 
-	-- One collapsible block per section, in the order someone actually meets
-	-- them: is it working at all, which model does the analysis, then search,
-	-- then the knobs you only reach for once you want different behaviour, and
-	-- the backend plumbing last.
-	return {
+	-- One collapsible block per section. First what everybody needs: is it working,
+	-- the AI on this computer, and cloud services for those who want them. The rest
+	-- is titled "Advanced: ..." and can stay closed for good.
+	local sections = {
 		{
 			bind_to_object = propertyTable,
 			title = LOC("$$$/LrGeniusAI/PluginInfo/SectionStatus=Status"),
@@ -952,7 +988,7 @@ function PluginInfoDialogSections.sectionsForTopOfDialog(f, propertyTable)
 					f:push_button({
 						title = LOC("$$$/LrGeniusAI/Health/RunWizard=Run Setup Wizard"),
 						action = function()
-							OnboardingWizard.show(true)
+							OnboardingWizard.show()
 						end,
 					}),
 					-- The backend holds its models for 30 minutes after the
@@ -995,32 +1031,19 @@ function PluginInfoDialogSections.sectionsForTopOfDialog(f, propertyTable)
 				}),
 			}),
 		},
+		-- Everything that has to be downloaded, in one place: the model that writes,
+		-- and the ones for search, faces and species, which share one button. The
+		-- per-model indicators stay, so it is obvious which one is missing.
 		{
 			bind_to_object = propertyTable,
-			title = LOC("$$$/LrGeniusAI/PluginInfo/SectionLocalAi=AI model (on this computer)"),
+			title = "AI on this computer",
 			f:static_text({
-				title = offersMlx
-						and LOC(
-							"$$$/LrGeniusAI/PluginInfo/LocalAiHintMac=The analysis runs on this computer by default, so no account is\nneeded. On Apple silicon it uses MLX, Apple's own machine learning\nstack. Download one model below and the plug-in is ready."
-						)
-					or LOC(
-						"$$$/LrGeniusAI/PluginInfo/LocalAiHintWin=The analysis runs on this computer by default, so no account is\nneeded. Download one model below and the plug-in is ready."
-					),
+				title = "Runs on this computer, without an account. New here? Run Setup Wizard above\ndownloads everything recommended with one click.",
 			}),
 			localEngineBox,
-		},
-		-- One section and one button for both models. They used to be two, which
-		-- asked the reader to know that "smart photo search" and "species
-		-- recognition" are different neural networks with separate downloads --
-		-- a distinction that matters to this codebase and to nobody using it.
-		-- The per-model indicators stay, so it is still obvious which half is
-		-- missing when only one is.
-		{
-			bind_to_object = propertyTable,
-			title = LOC("$$$/LrGeniusAI/PluginInfo/SectionModels=On-device AI models"),
 			f:static_text({
 				title = LOC(
-					"$$$/LrGeniusAI/PluginInfo/ModelsHint=Search your catalog by what is in the picture, and identify\nanimals, plants and fungi down to the species. Both run entirely\non this computer and are a one-time download."
+					"$$$/LrGeniusAI/PluginInfo/ModelsHint=For search by what is in the picture, faces, and animal, plant and\nfungus species. A one-time download."
 				),
 			}),
 			f:checkbox({
@@ -1029,7 +1052,7 @@ function PluginInfoDialogSections.sectionsForTopOfDialog(f, propertyTable)
 			}),
 			f:group_box({
 				width = groupBoxWidth,
-				title = LOC("$$$/LrGeniusAI/PluginInfo/ModelsTitle=Models"),
+				title = "Search, faces and species",
 				f:row({
 					fill_horizontal = 1,
 					Util.statusIndicator(
@@ -1074,95 +1097,119 @@ function PluginInfoDialogSections.sectionsForTopOfDialog(f, propertyTable)
 					),
 				}),
 			}),
-			f:group_box({
-				width = groupBoxWidth,
-				title = "Face recognition",
-				f:static_text({
-					title = bind("faceRecognizerText"),
-					width_in_chars = 60,
-					height_in_lines = 3,
-					wrap = true,
-				}),
-				f:row({
-					f:push_button({
-						title = "Use FaceNet",
-						enabled = bind({
-							key = "faceRecognizerActive",
-							transform = function(v)
-								return v ~= "facenet"
-							end,
-						}),
-						action = function()
-							LrTasks.startAsyncTask(function()
-								PluginInfoDialogSections.switchFaceRecognizer(propertyTable, "facenet")
-							end)
-						end,
-					}),
-					f:push_button({
-						title = "Use AuraFace...",
-						enabled = bind({
-							key = "faceRecognizerActive",
-							transform = function(v)
-								return v ~= "auraface"
-							end,
-						}),
-						action = function()
-							LrTasks.startAsyncTask(function()
-								PluginInfoDialogSections.switchFaceRecognizer(propertyTable, "auraface")
-							end)
-						end,
-					}),
-				}),
-			}),
 		},
 		{
 			bind_to_object = propertyTable,
-			title = LOC("$$$/LrGeniusAI/UI/Prompts=Prompts"),
-			f:group_box({
-				width = groupBoxWidth,
-				title = LOC("$$$/LrGeniusAI/UI/Prompts=Prompts"),
-				f:row({
-					fill_horizontal = 1,
-					f:static_text({
-						alignment = "right",
-						width = share("promptLabelWidth"),
-						title = LOC("$$$/LrGeniusAI/UI/PromptTitle=Title"),
-					}),
-					propertyTable.promptTitleMenu,
-					f:push_button({
-						title = LOC("$$$/lrc-ai-assistant/PluginInfoDialogSections/add=Add"),
-						action = function(button)
-							PromptConfigProvider.addPrompt(propertyTable)
-						end,
-					}),
-					f:push_button({
-						title = LOC("$$$/lrc-ai-assistant/PluginInfoDialogSections/delete=Delete"),
-						action = function(button)
-							PromptConfigProvider.deletePrompt(propertyTable)
-						end,
-					}),
+			title = "Cloud AI and other servers (optional)",
+			-- One row per provider, no group boxes. Ollama and LM Studio have no
+			-- rows: they are found at their default address on this computer, and
+			-- running elsewhere, they are the Other AI server.
+			f:static_text({
+				title = "Not needed if you use the AI model above. Ollama and LM Studio on this computer\n"
+					.. "are found automatically.",
+			}),
+			f:row({
+				fill_horizontal = 1,
+				f:static_text({
+					title = "Google Gemini key",
+					alignment = "right",
+					width = share("apiKeyLabelWidth"),
 				}),
-				f:row({
+				f:password_field({
+					value = bind("geminiApiKey"),
 					fill_horizontal = 1,
-					f:static_text({
-						alignment = "right",
-						width = share("promptLabelWidth"),
-						title = LOC("$$$/LrGeniusAI/PromptConfig/PromptField=Prompt"),
-					}),
-					f:scrolled_view({
-						horizontal_scroller = false,
-						vertical_scroller = true,
-						fill_horizontal = 1,
-						height_in_lines = 15,
-						width = 500,
-						f:edit_field({
-							value = bind("selectedPrompt"),
-							fill_horizontal = 1,
-							height_in_lines = 30,
-							wraps = true,
-							width = 480,
-						}),
-					}),
+				}),
+				f:push_button({
+					title = "Get key",
+					action = function(button)
+						LrHttp.openUrlInBrowser("https://aistudio.google.com/app/apikey")
+					end,
+					width = share("apiKeyButtonWidth"),
+				}),
+			}),
+			f:row({
+				fill_horizontal = 1,
+				f:static_text({
+					title = "OpenAI key",
+					alignment = "right",
+					width = share("apiKeyLabelWidth"),
+				}),
+				f:password_field({
+					value = bind("chatgptApiKey"),
+					fill_horizontal = 1,
+				}),
+				f:push_button({
+					title = "Get key",
+					action = function(button)
+						LrHttp.openUrlInBrowser("https://platform.openai.com/api-keys")
+					end,
+					width = share("apiKeyButtonWidth"),
+				}),
+			}),
+			-- Claude through Anthropic's own API. Not the Other AI server: Anthropic's
+			-- OpenAI-compatible endpoint lists no models and ignores the answer format.
+			f:row({
+				fill_horizontal = 1,
+				f:static_text({
+					title = "Anthropic key",
+					alignment = "right",
+					width = share("apiKeyLabelWidth"),
+				}),
+				f:password_field({
+					value = bind("anthropicApiKey"),
+					fill_horizontal = 1,
+				}),
+				f:push_button({
+					title = "Get key",
+					action = function(button)
+						LrHttp.openUrlInBrowser("https://platform.claude.com/settings/keys")
+					end,
+					width = share("apiKeyButtonWidth"),
+				}),
+			}),
+			f:row({
+				fill_horizontal = 1,
+				f:static_text({
+					title = "Other AI server",
+					alignment = "right",
+					width = share("apiKeyLabelWidth"),
+				}),
+				f:edit_field({
+					value = bind("aiServerUrl"),
+					placeholder_string = "e.g. https://openrouter.ai/api/v1",
+					fill_horizontal = 1,
+				}),
+				f:push_button({
+					title = "Help",
+					action = function(button)
+						LrHttp.openUrlInBrowser("https://github.com/LrGenius/LrGeniusAI/wiki/Help-Other-AI-Server")
+					end,
+					width = share("apiKeyButtonWidth"),
+				}),
+			}),
+			f:row({
+				fill_horizontal = 1,
+				f:static_text({
+					title = "API key",
+					alignment = "right",
+					width = share("apiKeyLabelWidth"),
+				}),
+				f:password_field({
+					value = bind("aiServerApiKey"),
+					placeholder_string = "only if the server needs one",
+					fill_horizontal = 1,
+				}),
+				f:spacer({ width = share("apiKeyButtonWidth") }),
+			}),
+			f:row({
+				fill_horizontal = 1,
+				f:spacer({ width = share("apiKeyLabelWidth") }),
+				f:static_text({
+					title = bind("aiServerStatus"),
+					text_color = bind("aiServerStatusColor"),
+					size = "small",
+					wrap = true,
+					fill_horizontal = 1,
 				}),
 			}),
 		},
@@ -1346,122 +1393,102 @@ function PluginInfoDialogSections.sectionsForTopOfDialog(f, propertyTable)
 		},
 		{
 			bind_to_object = propertyTable,
-			title = "Optional AI providers",
-			-- One row per provider, no group boxes. Ollama and LM Studio have no
-			-- rows: they are found at their default address on this computer, and
-			-- running elsewhere, they are the Other AI server.
-			f:static_text({
-				title = "Not needed if you use the AI model above. Ollama and LM Studio on this computer\n"
-					.. "are found automatically.",
-			}),
-			f:row({
-				fill_horizontal = 1,
-				f:static_text({
-					title = "Google Gemini key",
-					alignment = "right",
-					width = share("apiKeyLabelWidth"),
-				}),
-				f:password_field({
-					value = bind("geminiApiKey"),
+			title = "Advanced: Prompts",
+			f:group_box({
+				width = groupBoxWidth,
+				title = LOC("$$$/LrGeniusAI/UI/Prompts=Prompts"),
+				f:row({
 					fill_horizontal = 1,
+					f:static_text({
+						alignment = "right",
+						width = share("promptLabelWidth"),
+						title = LOC("$$$/LrGeniusAI/UI/PromptTitle=Title"),
+					}),
+					propertyTable.promptTitleMenu,
+					f:push_button({
+						title = LOC("$$$/lrc-ai-assistant/PluginInfoDialogSections/add=Add"),
+						action = function(button)
+							PromptConfigProvider.addPrompt(propertyTable)
+						end,
+					}),
+					f:push_button({
+						title = LOC("$$$/lrc-ai-assistant/PluginInfoDialogSections/delete=Delete"),
+						action = function(button)
+							PromptConfigProvider.deletePrompt(propertyTable)
+						end,
+					}),
 				}),
-				f:push_button({
-					title = "Get key",
-					action = function(button)
-						LrHttp.openUrlInBrowser("https://aistudio.google.com/app/apikey")
-					end,
-					width = share("apiKeyButtonWidth"),
-				}),
-			}),
-			f:row({
-				fill_horizontal = 1,
-				f:static_text({
-					title = "OpenAI key",
-					alignment = "right",
-					width = share("apiKeyLabelWidth"),
-				}),
-				f:password_field({
-					value = bind("chatgptApiKey"),
+				f:row({
 					fill_horizontal = 1,
-				}),
-				f:push_button({
-					title = "Get key",
-					action = function(button)
-						LrHttp.openUrlInBrowser("https://platform.openai.com/api-keys")
-					end,
-					width = share("apiKeyButtonWidth"),
-				}),
-			}),
-			-- Claude through Anthropic's own API. Not the Other AI server: Anthropic's
-			-- OpenAI-compatible endpoint lists no models and ignores the answer format.
-			f:row({
-				fill_horizontal = 1,
-				f:static_text({
-					title = "Anthropic key",
-					alignment = "right",
-					width = share("apiKeyLabelWidth"),
-				}),
-				f:password_field({
-					value = bind("anthropicApiKey"),
-					fill_horizontal = 1,
-				}),
-				f:push_button({
-					title = "Get key",
-					action = function(button)
-						LrHttp.openUrlInBrowser("https://platform.claude.com/settings/keys")
-					end,
-					width = share("apiKeyButtonWidth"),
-				}),
-			}),
-			f:row({
-				fill_horizontal = 1,
-				f:static_text({
-					title = "Other AI server",
-					alignment = "right",
-					width = share("apiKeyLabelWidth"),
-				}),
-				f:edit_field({
-					value = bind("aiServerUrl"),
-					placeholder_string = "e.g. https://openrouter.ai/api/v1",
-					fill_horizontal = 1,
-				}),
-				f:push_button({
-					title = "Help",
-					action = function(button)
-						LrHttp.openUrlInBrowser("https://github.com/LrGenius/LrGeniusAI/wiki/Help-Other-AI-Server")
-					end,
-					width = share("apiKeyButtonWidth"),
-				}),
-			}),
-			f:row({
-				fill_horizontal = 1,
-				f:static_text({
-					title = "API key",
-					alignment = "right",
-					width = share("apiKeyLabelWidth"),
-				}),
-				f:password_field({
-					value = bind("aiServerApiKey"),
-					placeholder_string = "only if the server needs one",
-					fill_horizontal = 1,
-				}),
-				f:spacer({ width = share("apiKeyButtonWidth") }),
-			}),
-			f:row({
-				fill_horizontal = 1,
-				f:spacer({ width = share("apiKeyLabelWidth") }),
-				f:static_text({
-					title = bind("aiServerStatus"),
-					text_color = bind("aiServerStatusColor"),
-					size = "small",
-					wrap = true,
-					fill_horizontal = 1,
+					f:static_text({
+						alignment = "right",
+						width = share("promptLabelWidth"),
+						title = LOC("$$$/LrGeniusAI/PromptConfig/PromptField=Prompt"),
+					}),
+					f:scrolled_view({
+						horizontal_scroller = false,
+						vertical_scroller = true,
+						fill_horizontal = 1,
+						height_in_lines = 15,
+						width = 500,
+						f:edit_field({
+							value = bind("selectedPrompt"),
+							fill_horizontal = 1,
+							height_in_lines = 30,
+							wraps = true,
+							width = 480,
+						}),
+					}),
 				}),
 			}),
 		},
 		{
 			bind_to_object = propertyTable,
-			title = LOC("$$$/LrGeniusAI/PluginInfo/SectionIndexing=Indexing and export"),
+			title = "Advanced: Face recognition",
+			f:group_box({
+				width = groupBoxWidth,
+				title = "Face recognition",
+				f:static_text({
+					title = bind("faceRecognizerText"),
+					width_in_chars = 60,
+					height_in_lines = 3,
+					wrap = true,
+				}),
+				f:row({
+					f:push_button({
+						title = "Use FaceNet",
+						enabled = bind({
+							key = "faceRecognizerActive",
+							transform = function(v)
+								return v ~= "facenet"
+							end,
+						}),
+						action = function()
+							LrTasks.startAsyncTask(function()
+								PluginInfoDialogSections.switchFaceRecognizer(propertyTable, "facenet")
+							end)
+						end,
+					}),
+					f:push_button({
+						title = "Use AuraFace...",
+						enabled = bind({
+							key = "faceRecognizerActive",
+							transform = function(v)
+								return v ~= "auraface"
+							end,
+						}),
+						action = function()
+							LrTasks.startAsyncTask(function()
+								PluginInfoDialogSections.switchFaceRecognizer(propertyTable, "auraface")
+							end)
+						end,
+					}),
+				}),
+			}),
+		},
+		{
+			bind_to_object = propertyTable,
+			title = "Advanced: Photo export for the AI",
 			f:group_box({
 				width = groupBoxWidth,
 				title = LOC("$$$/lrc-ai-assistant/PluginInfoDialogSections/exportSettings=Export settings"),
@@ -1559,10 +1586,10 @@ function PluginInfoDialogSections.sectionsForTopOfDialog(f, propertyTable)
 		},
 		{
 			bind_to_object = propertyTable,
-			title = LOC("$$$/lrc-ai-assistant/PluginInfoDialogSections/BackendServer=Backend Server"),
+			title = "Advanced: LrGeniusAI service",
 			f:group_box({
 				width = groupBoxWidth,
-				title = LOC("$$$/lrc-ai-assistant/PluginInfoDialogSections/BackendServer=Backend Server"),
+				title = "LrGeniusAI service",
 				f:row({
 					fill_horizontal = 1,
 					f:static_text({
@@ -1708,7 +1735,7 @@ function PluginInfoDialogSections.sectionsForTopOfDialog(f, propertyTable)
 											msg = msg
 												.. "\n"
 												.. LOC(
-													"$$$/LrGeniusAI/PluginInfo/ClaimedErrors=^1 photo(s) could not be claimed; run Analyze & Index on them again.",
+													"$$$/LrGeniusAI/PluginInfo/ClaimedErrors=^1 photo(s) could not be claimed; run Tag & Describe on them again.",
 													tostring(result.errors)
 												)
 										end
@@ -1896,6 +1923,17 @@ function PluginInfoDialogSections.sectionsForTopOfDialog(f, propertyTable)
 			}),
 		},
 	}
+
+	-- Only the built-in llama.cpp engine has these.
+	if engineTuningBox then
+		table.insert(sections, #sections, {
+			bind_to_object = propertyTable,
+			title = "Advanced: AI engine",
+			engineTuningBox,
+		})
+	end
+
+	return sections
 end
 
 ---
@@ -1924,7 +1962,7 @@ function PluginInfoDialogSections.switchFaceRecognizer(propertyTable, wanted)
 	end
 
 	local info = "Faces already found are recognized again the next time their photos are indexed with face "
-		.. 'detection on (Analyze & Index Photos, "New or unprocessed photos" picks them up). Until then '
+		.. 'detection on (Tag & Describe Photos, "New or unprocessed photos" picks them up). Until then '
 		.. "People lists them as unassigned. The names you gave carry over."
 	if wanted == "auraface" and entry.ready ~= true then
 		info = info

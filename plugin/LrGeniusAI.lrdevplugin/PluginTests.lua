@@ -1,7 +1,7 @@
 -- PluginTests.lua
 -- The plugin's tests that need the real thing: Lightroom's own Lua, the SDK,
 -- an open catalog and the running backend — everything busted's stubs cannot
--- reach. Two ways in: Help > "Developer: Run Automated Tests..." in
+-- reach. Two ways in: Plug-in Manager > Developer tools > "Run Automated Tests..." in
 -- Lightroom, and the agent bridge's run_plugin_tests tool, which is what lets
 -- an AI agent (or a script talking MCP) run them after every change.
 --

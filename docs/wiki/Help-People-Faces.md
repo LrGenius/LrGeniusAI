@@ -3,13 +3,13 @@
 LrGeniusAI provides two face-related workflows:
 
 - **People** — browse face clusters (persons), assign names, and jump to Lightroom collections per person. Its interface opens in your web browser.
-- **Find Similar Faces** — select a photo containing a face and find other photos featuring the same person.
+- **Find Similar Photos** — select a photo containing a face and find other photos featuring the same person.
 
 ---
 
 ## Prerequisites
 
-Face data is generated during **Analyze & Index Photos** — tick *Enable face detection* on the *General* tab. It needs the face models on disk; they arrive with the **Download AI models** button in the plugin settings, alongside the search and species ones. Without indexed face data neither workflow finds anything, and the People page stays empty until you have also pressed **Cluster faces** at least once.
+Face data is generated during **Tag & Describe Photos** — tick *Enable face detection* on the *General* tab. It needs the face models on disk; they arrive with the **Download AI models** button in the plugin settings, alongside the search and species ones. Without indexed face data neither workflow finds anything, and the People page stays empty until you have also pressed **Cluster faces** at least once.
 
 ---
 
@@ -173,7 +173,7 @@ several people selected, the dropdown decides what you get:
 asked. **Photos** takes only each person's best 20 or 50 portraits instead of all
 of them. A photo whose face could not be judged is left out, and Lightroom says how
 many that was and what to do about it: their faces were indexed before the eye and
-expression model was downloaded. Running **Analyze & Index Photos** with face
+expression model was downloaded. Running **Tag & Describe Photos** with face
 detection reads them, and keeps the people you named.
 
 The collection goes into the `People` collection set and is named after the
@@ -188,14 +188,14 @@ you waiting.
 
 ---
 
-## Find Similar Faces
+## Find photos of the same person
 
-`Library → Plug-in Extras → Find Similar Faces...`
+`Library → Plug-in Extras → Find Similar Photos...`
 
 ### How to use it
 
 1. Select a **single photo** in the Library grid that contains the face you want to search for.
-2. Open *Find Similar Faces* from the menu.
+2. Open *Find Similar Photos* from the menu, choose **Same person (faces)** next to *Find by* and click **Find Similar**.
 3. The dialog lists every face detected in that photo, with a thumbnail and the
    person's name where one is known. Pick the one to search for.
 4. The plugin queries the backend for photos with matching face embeddings
@@ -223,8 +223,7 @@ the whole indexed catalog.
 ## Choosing the face recognizer: FaceNet or AuraFace
 
 Which faces belong to the same person is decided by a *face recognizer*. Two are
-available, under **Face recognition** in the plugin settings (*On-device AI
-models*):
+available, under **Advanced: Face recognition** in the Plug-in Manager:
 
 - **FaceNet** — the default, part of **Download AI models**. Good for telling
   family and friends apart.
@@ -239,8 +238,8 @@ so after a switch:
 
 - Faces found with the other recognizer are left **unassigned** by **Cluster
   faces** — except the ones you placed by hand, which keep their person — and
-  are not offered by **Find Similar Faces**, which says how many it left out.
-- Their photos count as unprocessed again, so **Analyze & Index Photos** with
+  are not offered by **Find Similar Photos**, which says how many it left out.
+- Their photos count as unprocessed again, so **Tag & Describe Photos** with
   *New or unprocessed photos* and *Enable face detection* recognises them anew.
 - **Names you gave are kept.** The face *detector* is the same for both, so a
   re-detected face lands on the same spot of the photo and takes over the person
@@ -262,7 +261,7 @@ faces detected by the old models are not silently reused:
   clusters, which would produce confident nonsense. Faces you placed by hand
   keep their person.
 - Photos holding them are reported as needing processing again, so a normal
-  **Analyze & Index Photos** run with *Enable face detection* on re-detects them.
+  **Tag & Describe Photos** run with *Enable face detection* on re-detects them.
 - Nothing is deleted, and names you have given people are kept. As each photo is
   re-detected, its faces reclaim the person they were assigned to.
 

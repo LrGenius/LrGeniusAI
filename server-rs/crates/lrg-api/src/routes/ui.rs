@@ -13,7 +13,7 @@
 //! be rebuilt. A page re-renders.
 //!
 //! `/v1/ui/search` is the browser search page (`TaskSearchBrowser.lua`): the
-//! same `/v1/search` the Advanced Search dialog calls, re-run live as the
+//! same `/v1/search` the Search Photos dialog calls, re-run live as the
 //! options change, with each result's stored preview
 //! (`GET /v1/photos/thumbnail`). Its task posts Lightroom's current view and
 //! selection as the page's context (`/v1/ui/search/context`), and turns the

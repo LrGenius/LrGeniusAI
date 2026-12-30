@@ -2,149 +2,60 @@
 -- Unified task for analyzing photos with AI metadata and indexing them.
 -- Combines the old TaskAnalyzeImage and TaskManageIndex into one streamlined workflow.
 
+-- What "Advanced options..." can change, in the order Cancel puts it back.
+-- A control added to that dialog needs its property here.
+local ADVANCED_KEYS = {
+	"customFieldSet",
+	"useKeywordHierarchy",
+	"useCatalogKeywordStructure",
+	"useTopLevelKeyword",
+	"topLevelKeyword",
+	"bilingualKeywords",
+	"keywordSecondaryLanguage",
+	"keywordAliases",
+	"keywordVocabulary",
+	"speciesPrefilter",
+	"speciesKeywords",
+	"speciesLinkLang",
+	"temperature",
+	"reasoningEffort",
+	"maxTokens",
+	"replaceSS",
+	"prompts",
+	"promptTitles",
+	"prompt",
+	"selectedPrompt",
+	"submitKeywords",
+	"submitFaceNames",
+	"submitFolderName",
+	"submitGps",
+	"showPhotoContextDialog",
+	"saveDataToCatalog",
+	"enableImportBeforeIndex",
+	"regenerateMetadata",
+	"appendMetadata",
+}
+
 ---
--- Shows the main configuration dialog for analyze and index task.
--- @param ctx The LrFunctionContext for the dialog.
--- @return table with configuration options or nil if canceled.
+-- Everything the first dialog leaves out: the settings most people set once or
+-- never. Works on the same property table, so "Start" there saves these too;
+-- cancelling puts back what was there when this dialog opened.
 --
-local function showAnalyzeAndIndexDialog(ctx)
+-- @param props table The property table of showAnalyzeAndIndexDialog.
+-- @param loadCustomFieldSets function Reads the custom field sets again.
+--
+local function showAdvancedOptionsDialog(props, loadCustomFieldSets)
 	local f = LrView.osFactory()
 	local bind = LrView.bind
 	local share = LrView.share
 
-	local props = LrBinding.makePropertyTable(ctx)
-
-	-- Scope settings
-	props.scope = prefs.indexScope or "selected"
-
-	-- Check if CLIP model is ready on server
-	props.clipReady = SearchIndexAPI.isClipReady() and prefs.useClip
-	-- Same "files on disk" question for BioCLIP. No `useX` preference gate:
-	-- unlike CLIP, having the species model downloaded *is* the opt-in.
-	props.bioclipReady = SearchIndexAPI.isBioclipReady()
-
-	-- Tasks to perform
-	props.enableEmbeddings = (prefs.enableEmbeddings ~= false) and props.clipReady -- default true
-	props.enableMetadata = prefs.enableMetadata ~= false -- default true
-	props.enableFaces = prefs.enableFaces or false
-	props.enableSpecies = (prefs.enableSpecies or false) and props.bioclipReady
-	props.speciesPrefilter = prefs.speciesPrefilter ~= false -- default true
-	props.speciesKeywords = prefs.speciesKeywords or Defaults.speciesKeywords
-	props.speciesLinkLang = prefs.speciesLinkLang or Defaults.speciesLinkLang
-	props.speciesMinConfidence = prefs.speciesMinConfidence or Defaults.speciesMinConfidence
-	props.enableImportBeforeIndex = prefs.enableImportBeforeIndex or false
-	props.regenerateMetadata = prefs.regenerateMetadata or false
-
-	-- Metadata generation options
-	props.promptTitles = Util.promptMenuItems(prefs.prompts, Defaults.defaultPromptName)
-
-	-- A copy, edited by the dialog and assigned back on OK: LrPrefs saves a key
-	-- when it is assigned, not when the table under it changes, and editing the
-	-- stored table itself would also keep edits the user cancelled -- in memory
-	-- until a restart, or for good once some later save assigned it.
-	props.prompts = Util.deepcopy(prefs.prompts)
-	-- The stored name can point at a prompt that is no longer there. Resolving
-	-- it here is what keeps the picker's value among its items; see
-	-- Util.resolvePromptName for what a dangling name does to the dialog.
-	props.prompt = Util.resolvePromptName(prefs.prompts, prefs.prompt, Defaults.defaultPromptName)
-
-	props.selectedPrompt = props.prompt and prefs.prompts[props.prompt] or ""
-
-	props:addObserver("prompt", function(properties, key, newValue)
-		properties.selectedPrompt = (newValue ~= nil and properties.prompts[newValue]) or ""
-	end)
-
-	props:addObserver("selectedPrompt", function(properties, key, newValue)
-		Util.storePromptText(properties.prompts, properties.prompt, newValue)
-	end)
-
-	props.generateKeywords = prefs.generateKeywords ~= false
-	props.generateCaption = prefs.generateCaption ~= false
-	props.generateTitle = prefs.generateTitle ~= false
-	props.generateAltText = prefs.generateAltText or false
-	props.useKeywordHierarchy = prefs.useKeywordHierarchy or false
-	props.useCatalogKeywordStructure = prefs.useCatalogKeywordStructure or false
-	props.useTopLevelKeyword = prefs.useTopLevelKeyword or false
-	props.topLevelKeyword = prefs.topLevelKeyword or "LrGeniusAI"
-	props.bilingualKeywords = prefs.bilingualKeywords or false
-	props.keywordSecondaryLanguage = prefs.keywordSecondaryLanguage or Defaults.defaultKeywordSecondaryLanguage
-	props.keywordAliases = prefs.keywordAliases or false
-	props.keywordVocabulary = prefs.keywordVocabulary or Defaults.defaultKeywordVocabulary
-
-	-- AI Model selection (unified across providers)
-	props.modelKey = prefs.modelKey -- format: "provider::model"
-	props.language = prefs.generateLanguage or "English"
-	props.temperature = prefs.temperature or Defaults.defaultTemperature
-	props.reasoningEffort = prefs.reasoningEffort or Defaults.defaultReasoningEffort
-	props.maxTokens = prefs.maxTokens or Defaults.defaultMaxTokens
-	props.replaceSS = prefs.replaceSS or false
-
-	-- The model picker: every provider's models in AiProviders' order. A saved
-	-- choice that is not offered right now stays selected, marked as such, so
-	-- opening this dialog never quietly moves a run to another provider.
-	local modelsResp, modelsErr = SearchIndexAPI.getModels({ includeCloud = true })
-	local savedModelKey = AiProviders.resolveSavedKey(modelsResp, prefs.modelKey)
-	local modelItems = AiProviders.modelItems(modelsResp, savedModelKey)
-	props.modelKey = AiProviders.initialKey(modelItems, savedModelKey)
-
-	-- What Automatic means depends on the model, which is picked on another tab.
-	local function refreshVocabularyHint(properties)
-		properties.keywordVocabularyHint =
-			AiProviders.keywordVocabularyHint(properties.keywordVocabulary, properties.modelKey)
-	end
-	refreshVocabularyHint(props)
-	props:addObserver("modelKey", refreshVocabularyHint)
-	props:addObserver("keywordVocabulary", refreshVocabularyHint)
-	-- Problems listing a provider the user set up (an Other AI server that
-	-- cannot be reached, a rejected key) are shown right under the picker, as
-	-- is a backend that did not answer at all.
-	local modelWarnings = SearchIndexAPI.condenseMessages(modelsResp and modelsResp.warnings)
-	if not modelsResp then
-		modelWarnings = "The list of AI models could not be loaded: " .. tostring(modelsErr or "no answer")
+	-- Copied, not referenced: `prompts` is edited in place.
+	local before = {}
+	for _, key in ipairs(ADVANCED_KEYS) do
+		before[key] = Util.deepcopy(props[key])
 	end
 
-	-- Context options
-	props.submitKeywords = prefs.submitKeywords or false
-	-- Its own switch since #321: whether the names Lightroom put on the faces
-	-- may be sent is a different question from how much scenery vocabulary the
-	-- model gets, and a name is the one piece of context here that identifies a
-	-- person. Init.lua seeds it from submitKeywords so upgrades change nothing.
-	props.submitFaceNames = prefs.submitFaceNames ~= false
-	props.submitFolderName = prefs.submitFolderName or false
-	-- Defaults on: the backend has always read the photo's GPS and put the
-	-- place name in the prompt, so switching it off by default would silently
-	-- take context away from existing users. The checkbox is what makes it a
-	-- choice rather than something that just happens.
-	props.submitGps = prefs.submitGps ~= false
-	props.showPhotoContextDialog = prefs.showPhotoContextDialog or false
-
-	-- SaveDataToCatalog
-	props.saveDataToCatalog = prefs.saveDataToCatalog ~= false -- default true
-	props.appendMetadata = prefs.appendMetadata or false
-
-	-- Validation
-	props.enableValidation = prefs.enableValidation or false
-
-	-- Custom fields: the sets are edited on a browser page, one is picked here.
-	local function loadCustomFieldSets()
-		local sets, setsErr = SearchIndexAPI.getCustomFieldSets()
-		props.customFieldProblem = setsErr and ("The custom fields could not be loaded: " .. setsErr) or ""
-		if not sets then
-			return
-		end
-		props.customFieldItems = CustomFields.menuItems(sets)
-		-- A value without an entry leaves the menu blank, so a set that was
-		-- deleted on the page turns into "None".
-		if not CustomFields.findSet(sets, props.customFieldSet) then
-			props.customFieldSet = ""
-		end
-		props.customFieldsLoaded = true
-	end
-	props.customFieldSet = prefs.customFieldSet or ""
-	props.customFieldItems = CustomFields.menuItems(nil)
-	props.customFieldsLoaded = false
-	loadCustomFieldSets()
-
+	-- Made anew each time: a view belongs to one dialog.
 	props.promptTitleMenu = f:popup_menu({
 		items = bind("promptTitles"),
 		value = bind("prompt"),
@@ -158,295 +69,13 @@ local function showAnalyzeAndIndexDialog(ctx)
 		f:tab_view({
 			fill_horizontal = 1,
 
-			--------------------------------------------------------
-			-- GENERAL TAB
-			--------------------------------------------------------
 			f:tab_view_item({
-				title = LOC("$$$/LrGeniusAI/UI/TabGeneral=General"),
-				identifier = "general",
-
-				-- Scope Selection
-				f:group_box({
-					title = LOC("$$$/LrGeniusAI/AnalyzeAndIndex/Scope=Scope"),
-					fill_horizontal = 1,
-					f:row({
-						f:static_text({
-							title = LOC("$$$/LrGeniusAI/AnalyzeAndIndex/Scope=Scope:"),
-							width = share("labelWidth"),
-						}),
-						f:popup_menu({
-							value = bind("scope"),
-							width = 300,
-							items = {
-								{
-									title = LOC("$$$/LrGeniusAI/common/ScopeSelected=Selected photos only"),
-									value = "selected",
-								},
-								{
-									title = LOC("$$$/LrGeniusAI/common/ScopeView=Current view"),
-									value = "view",
-								},
-								{
-									title = LOC("$$$/LrGeniusAI/AnalyzeAndIndex/ScopeAll=All photos in catalog"),
-									value = "all",
-								},
-								{
-									title = LOC(
-										"$$$/LrGeniusAI/AnalyzeAndIndex/ScopeMissing=New or unprocessed photos"
-									),
-									value = "missing",
-								},
-							},
-						}),
-					}),
-				}),
-
-				-- Core Tasks
-				f:group_box({
-					title = LOC("$$$/LrGeniusAI/AnalyzeAndIndex/Tasks=Primary Tasks"),
-					fill_horizontal = 1,
-					f:row({
-						f:checkbox({
-							value = bind("enableMetadata"),
-							title = LOC(
-								"$$$/LrGeniusAI/AnalyzeAndIndex/EnableMetadata=Generate AI metadata (Keywords, Title, Caption)"
-							),
-						}),
-					}),
-					f:row({
-						f:checkbox({
-							value = bind("enableEmbeddings"),
-							title = LOC("$$$/LrGeniusAI/AnalyzeAndIndex/EnableEmbeddings=Enable smart photo search"),
-							enabled = props.clipReady,
-						}),
-						f:static_text({
-							title = LOC(
-								"$$$/LrGeniusAI/AnalyzeAndIndex/ClipNotReady=(The AI search model is missing. Download it in the Plug-in Manager)"
-							),
-							text_color = LrColor(1, 0, 0),
-							visible = not props.clipReady,
-							size = "small",
-						}),
-					}),
-					f:row({
-						f:checkbox({
-							value = bind("enableFaces"),
-							title = LOC("$$$/LrGeniusAI/AnalyzeAndIndex/EnableFaces=Enable face detection"),
-						}),
-					}),
-					f:row({
-						f:checkbox({
-							value = bind("enableSpecies"),
-							title = LOC(
-								"$$$/LrGeniusAI/AnalyzeAndIndex/EnableSpecies=Identify animal and plant species"
-							),
-							enabled = props.bioclipReady,
-						}),
-						f:static_text({
-							title = LOC(
-								"$$$/LrGeniusAI/AnalyzeAndIndex/BioclipNotReady=(Species model is missing. Please download it in the Plugin Manager)"
-							),
-							text_color = LrColor(1, 0, 0),
-							visible = not props.bioclipReady,
-							size = "small",
-						}),
-					}),
-					f:row({
-						f:spacer({ width = 20 }),
-						f:checkbox({
-							value = bind("speciesPrefilter"),
-							title = LOC(
-								"$$$/LrGeniusAI/AnalyzeAndIndex/SpeciesPrefilter=Only where an animal or plant is detected (much faster)"
-							),
-							enabled = bind("enableSpecies"),
-						}),
-					}),
-					f:row({
-						f:spacer({ width = 20 }),
-						f:checkbox({
-							value = bind("speciesKeywords"),
-							title = LOC(
-								"$$$/LrGeniusAI/AnalyzeAndIndex/SpeciesKeywords=Also write the taxonomy as keywords"
-							),
-							enabled = bind("enableSpecies"),
-						}),
-					}),
-					-- The identification is language-independent; this only picks
-					-- which Wikipedia edition the Metadata panel's link opens,
-					-- and which language iNaturalist reports the common name in.
-					f:row({
-						f:spacer({ width = 20 }),
-						f:static_text({
-							title = LOC("$$$/LrGeniusAI/AnalyzeAndIndex/SpeciesLinkLang=Look-up links in:"),
-							enabled = bind("enableSpecies"),
-						}),
-						f:popup_menu({
-							value = bind("speciesLinkLang"),
-							items = Defaults.speciesLinkLanguages,
-							enabled = bind("enableSpecies"),
-						}),
-					}),
-				}),
-			}), -- end General tab
-
-			--------------------------------------------------------
-			-- METADATA TAB
-			--------------------------------------------------------
-			f:tab_view_item({
-				title = LOC("$$$/LrGeniusAI/UI/TabMetadata=Metadata Options"),
-				identifier = "metadata",
-
-				-- The LLM settings live here rather than on the General tab: they
-				-- only matter when metadata generation is on, and that is what this
-				-- tab is about. Embeddings, faces and species identification all run
-				-- without ever touching a language model.
-				-- AI Model Settings
-				f:group_box({
-					title = LOC("$$$/LrGeniusAI/AnalyzeAndIndex/AISettings=AI Model"),
-					fill_horizontal = 1,
-					f:row({
-						f:static_text({
-							title = LOC("$$$/lrc-ai-assistant/PluginInfoDialogSections/aiModel=AI Model:"),
-							width = share("labelWidth"),
-						}),
-						f:column({
-							f:popup_menu({
-								value = bind("modelKey"),
-								items = modelItems,
-								width = 300,
-							}),
-							-- Only there when there is something to say; an
-							-- empty text would still take up its row.
-							modelWarnings and f:static_text({
-								title = modelWarnings,
-								text_color = LrColor(0.8, 0, 0),
-								size = "small",
-								wrap = true,
-								width = 300,
-							}) or nil,
-						}),
-					}),
-					-- Which of the two settings below reaches the model
-					-- depends on the provider: see AiProviders.appliesTemperature.
-					f:row({
-						f:static_text({
-							title = LOC("$$$/LrGeniusAI/AnalyzeAndIndex/Temperature=Temperature:"),
-							width = share("labelWidth"),
-						}),
-						f:slider({
-							value = bind("temperature"),
-							enabled = bind({
-								key = "modelKey",
-								transform = function(v)
-									return AiProviders.appliesTemperature(v)
-								end,
-							}),
-							min = 0.0,
-							max = 0.5,
-							integral = false,
-							width = 300,
-						}),
-						f:static_text({
-							title = bind({
-								key = "temperature",
-								transform = function(v)
-									return string.format("%.2f", tonumber(v) or 0)
-								end,
-							}),
-							width = 40,
-						}),
-					}),
-					f:row({
-						f:static_text({
-							title = "Analysis depth:",
-							width = share("labelWidth"),
-						}),
-						f:popup_menu({
-							value = bind("reasoningEffort"),
-							items = Defaults.reasoningEffortItems,
-							enabled = bind({
-								key = "modelKey",
-								transform = function(v)
-									return AiProviders.appliesReasoningEffort(v)
-								end,
-							}),
-							width = 300,
-						}),
-					}),
-					f:row({
-						f:static_text({
-							title = "",
-							width = share("labelWidth"),
-						}),
-						f:static_text({
-							title = bind({
-								key = "modelKey",
-								transform = function(v)
-									return AiProviders.generationSettingsHint(v)
-								end,
-							}),
-							size = "small",
-							wrap = true,
-							-- Sized for the longest hint up front: the view is laid
-							-- out once, and the hint changes with the model.
-							height_in_lines = 2,
-							width = 300,
-						}),
-					}),
-					f:row({
-						f:static_text({
-							title = LOC("$$$/LrGeniusAI/AnalyzeAndIndex/MaxTokens=Max Tokens:"),
-							width = share("labelWidth"),
-						}),
-						f:edit_field({
-							value = bind("maxTokens"),
-							width = 80,
-							min = 256,
-							max = 32768,
-							increment = 256,
-						}),
-					}),
-					f:row({
-						f:static_text({
-							title = LOC("$$$/lrc-ai-assistant/PluginInfoDialogSections/generateLanguage=Language:"),
-							width = share("labelWidth"),
-						}),
-						f:combo_box({
-							value = bind("language"),
-							immediate = true,
-							items = Defaults.generateLanguages,
-						}),
-						f:checkbox({
-							value = bind("replaceSS"),
-							title = LOC("$$$/lrc-ai-assistant/PluginInfoDialogSections/replaceSS=Replace ß with ss"),
-						}),
-					}),
-				}),
+				title = "Keywords",
+				identifier = "keywords",
 
 				f:group_box({
-					title = LOC("$$$/LrGeniusAI/AnalyzeAndIndex/MetadataOptions=Metadata Tasks"),
+					title = "Custom fields",
 					fill_horizontal = 1,
-					f:row({
-						f:checkbox({
-							value = bind("generateKeywords"),
-							title = LOC("$$$/lrc-ai-assistant/PluginInfoDialogSections/keywords=Keywords"),
-						}),
-						f:spacer({ width = 10 }),
-						f:checkbox({
-							value = bind("generateTitle"),
-							title = LOC("$$$/lrc-ai-assistant/PluginInfoDialogSections/title=Title"),
-						}),
-						f:spacer({ width = 10 }),
-						f:checkbox({
-							value = bind("generateCaption"),
-							title = LOC("$$$/lrc-ai-assistant/PluginInfoDialogSections/caption=Caption"),
-						}),
-						f:spacer({ width = 10 }),
-						f:checkbox({
-							value = bind("generateAltText"),
-							title = LOC("$$$/lrc-ai-assistant/PluginInfoDialogSections/alttext=Alt Text"),
-						}),
-					}),
 					f:row({
 						f:static_text({
 							title = "Custom fields:",
@@ -594,6 +223,145 @@ local function showAnalyzeAndIndexDialog(ctx)
 				}),
 
 				f:group_box({
+					title = "Animals and plants",
+					fill_horizontal = 1,
+					f:row({
+						f:spacer({ width = 20 }),
+						f:checkbox({
+							value = bind("speciesPrefilter"),
+							title = LOC(
+								"$$$/LrGeniusAI/AnalyzeAndIndex/SpeciesPrefilter=Only where an animal or plant is detected (much faster)"
+							),
+							enabled = bind("enableSpecies"),
+						}),
+					}),
+					f:row({
+						f:spacer({ width = 20 }),
+						f:checkbox({
+							value = bind("speciesKeywords"),
+							title = LOC(
+								"$$$/LrGeniusAI/AnalyzeAndIndex/SpeciesKeywords=Also write the taxonomy as keywords"
+							),
+							enabled = bind("enableSpecies"),
+						}),
+					}),
+					-- The identification is language-independent; this only picks
+					-- which Wikipedia edition the Metadata panel's link opens,
+					-- and which language iNaturalist reports the common name in.
+					f:row({
+						f:spacer({ width = 20 }),
+						f:static_text({
+							title = LOC("$$$/LrGeniusAI/AnalyzeAndIndex/SpeciesLinkLang=Look-up links in:"),
+							enabled = bind("enableSpecies"),
+						}),
+						f:popup_menu({
+							value = bind("speciesLinkLang"),
+							items = Defaults.speciesLinkLanguages,
+							enabled = bind("enableSpecies"),
+						}),
+					}),
+				}),
+			}),
+
+			f:tab_view_item({
+				title = "AI & Prompt",
+				identifier = "ai",
+
+				-- Only the language model has these. Search, faces and species
+				-- run without one.
+				f:group_box({
+					title = "AI model",
+					fill_horizontal = 1,
+					-- Which of the two settings below reaches the model
+					-- depends on the provider: see AiProviders.appliesTemperature.
+					f:row({
+						f:static_text({
+							title = LOC("$$$/LrGeniusAI/AnalyzeAndIndex/Temperature=Temperature:"),
+							width = share("labelWidth"),
+						}),
+						f:slider({
+							value = bind("temperature"),
+							enabled = bind({
+								key = "modelKey",
+								transform = function(v)
+									return AiProviders.appliesTemperature(v)
+								end,
+							}),
+							min = 0.0,
+							max = 0.5,
+							integral = false,
+							width = 300,
+						}),
+						f:static_text({
+							title = bind({
+								key = "temperature",
+								transform = function(v)
+									return string.format("%.2f", tonumber(v) or 0)
+								end,
+							}),
+							width = 40,
+						}),
+					}),
+					f:row({
+						f:static_text({
+							title = "Analysis depth:",
+							width = share("labelWidth"),
+						}),
+						f:popup_menu({
+							value = bind("reasoningEffort"),
+							items = Defaults.reasoningEffortItems,
+							enabled = bind({
+								key = "modelKey",
+								transform = function(v)
+									return AiProviders.appliesReasoningEffort(v)
+								end,
+							}),
+							width = 300,
+						}),
+					}),
+					f:row({
+						f:static_text({
+							title = "",
+							width = share("labelWidth"),
+						}),
+						f:static_text({
+							title = bind({
+								key = "modelKey",
+								transform = function(v)
+									return AiProviders.generationSettingsHint(v)
+								end,
+							}),
+							size = "small",
+							wrap = true,
+							-- Sized for the longest hint up front: the view is laid
+							-- out once, and the hint changes with the model.
+							height_in_lines = 2,
+							width = 300,
+						}),
+					}),
+					f:row({
+						f:static_text({
+							title = LOC("$$$/LrGeniusAI/AnalyzeAndIndex/MaxTokens=Max Tokens:"),
+							width = share("labelWidth"),
+						}),
+						f:edit_field({
+							value = bind("maxTokens"),
+							width = 80,
+							min = 256,
+							max = 32768,
+							increment = 256,
+						}),
+					}),
+					f:row({
+						f:spacer({ width = share("labelWidth") }),
+						f:checkbox({
+							value = bind("replaceSS"),
+							title = LOC("$$$/lrc-ai-assistant/PluginInfoDialogSections/replaceSS=Replace ß with ss"),
+						}),
+					}),
+				}),
+
+				f:group_box({
 					title = LOC("$$$/LrGeniusAI/UI/PromptTitle=Instructions / Prompt"),
 					fill_horizontal = 1,
 					f:row({
@@ -634,13 +402,10 @@ local function showAnalyzeAndIndexDialog(ctx)
 						}),
 					}),
 				}),
-			}), -- end Metadata tab
+			}),
 
-			--------------------------------------------------------
-			-- CONTEXT & SAVE TAB
-			--------------------------------------------------------
 			f:tab_view_item({
-				title = LOC("$$$/LrGeniusAI/UI/TabContext=Context & Save"),
+				title = "Context",
 				identifier = "context",
 
 				-- Section 1: What context to send to the AI
@@ -701,6 +466,11 @@ local function showAnalyzeAndIndexDialog(ctx)
 						}),
 					}),
 				}),
+			}),
+
+			f:tab_view_item({
+				title = "Saving",
+				identifier = "saving",
 
 				-- Section 2: What to do with the results
 				f:group_box({
@@ -718,16 +488,6 @@ local function showAnalyzeAndIndexDialog(ctx)
 							),
 						}),
 					}),
-					f:row({
-						f:spacer({ width = share("ctxLabelWidth") }),
-						f:checkbox({
-							enabled = bind("saveDataToCatalog"),
-							value = bind("enableValidation"),
-							title = LOC(
-								"$$$/lrc-ai-assistant/PluginInfoDialogSections/validation=Review/Edit each photo before saving"
-							),
-						}),
-					}),
 					f:separator({ fill_horizontal = 1 }),
 					f:row({
 						f:static_text({
@@ -737,7 +497,7 @@ local function showAnalyzeAndIndexDialog(ctx)
 						f:checkbox({
 							value = bind("enableImportBeforeIndex"),
 							title = LOC(
-								"$$$/LrGeniusAI/AnalyzeAndIndex/EnableImportBeforeIndex=Import metadata from catalog before indexing"
+								"$$$/LrGeniusAI/AnalyzeAndIndex/EnableImportBeforeIndex=First read titles, captions and keywords from the catalog"
 							),
 						}),
 					}),
@@ -755,7 +515,7 @@ local function showAnalyzeAndIndexDialog(ctx)
 						f:radio_button({
 							value = bind("regenerateMetadata"),
 							title = LOC(
-								"$$$/LrGeniusAI/AnalyzeAndIndex/RegenerateMetadata=Regenerate all (overwrite existing AI data)"
+								"$$$/LrGeniusAI/AnalyzeAndIndex/RegenerateMetadata=Create everything again, replacing existing AI data"
 							),
 							checked_value = true,
 						}),
@@ -764,7 +524,7 @@ local function showAnalyzeAndIndexDialog(ctx)
 						f:spacer({ width = share("ctxLabelWidth") }),
 						f:radio_button({
 							value = bind("regenerateMetadata"),
-							title = "Keep existing AI data, only add what is missing (Default)",
+							title = "Keep existing AI data, only add what is missing (default)",
 							checked_value = false,
 						}),
 					}),
@@ -777,17 +537,360 @@ local function showAnalyzeAndIndexDialog(ctx)
 						f:checkbox({
 							value = bind("appendMetadata"),
 							title = LOC(
-								"$$$/LrGeniusAI/AnalyzeAndIndex/AppendMetadata=Append to existing values instead of replacing"
+								"$$$/LrGeniusAI/AnalyzeAndIndex/AppendMetadata=Add to existing titles and captions instead of replacing them"
 							),
 						}),
 					}),
 				}),
-			}), -- end Context & Save tab
-		}), -- end tab_view
+			}),
+		}),
 	})
 
 	local result = LrDialogs.presentModalDialog({
-		title = LOC("$$$/LrGeniusAI/AnalyzeAndIndex/WindowTitle=Analyze and Index Photos"),
+		title = "Advanced Options",
+		contents = contents,
+		actionVerb = "OK",
+		cancelVerb = "Cancel",
+		resizable = true,
+	})
+	props.promptTitleMenu = nil
+
+	if result ~= "ok" then
+		-- In the order of ADVANCED_KEYS: the prompt texts before the choice of
+		-- one, because the observers copy between them.
+		for _, key in ipairs(ADVANCED_KEYS) do
+			props[key] = before[key]
+		end
+	end
+end
+
+---
+-- Shows the main configuration dialog for analyze and index task.
+-- @param ctx The LrFunctionContext for the dialog.
+-- @return table with configuration options or nil if canceled.
+--
+local function showAnalyzeAndIndexDialog(ctx)
+	local f = LrView.osFactory()
+	local bind = LrView.bind
+	local share = LrView.share
+
+	local props = LrBinding.makePropertyTable(ctx)
+
+	-- Scope settings
+	props.scope = prefs.indexScope or "selected"
+
+	-- Check if CLIP model is ready on server
+	props.clipReady = SearchIndexAPI.isClipReady() and prefs.useClip
+	-- Same "files on disk" question for BioCLIP. No `useX` preference gate:
+	-- unlike CLIP, having the species model downloaded *is* the opt-in.
+	props.bioclipReady = SearchIndexAPI.isBioclipReady()
+
+	-- Tasks to perform
+	props.enableEmbeddings = (prefs.enableEmbeddings ~= false) and props.clipReady -- default true
+	props.enableMetadata = prefs.enableMetadata ~= false -- default true
+	props.enableFaces = prefs.enableFaces or false
+	props.enableSpecies = (prefs.enableSpecies or false) and props.bioclipReady
+	props.speciesPrefilter = prefs.speciesPrefilter ~= false -- default true
+	props.speciesKeywords = prefs.speciesKeywords or Defaults.speciesKeywords
+	props.speciesLinkLang = prefs.speciesLinkLang or Defaults.speciesLinkLang
+	props.speciesMinConfidence = prefs.speciesMinConfidence or Defaults.speciesMinConfidence
+	props.enableImportBeforeIndex = prefs.enableImportBeforeIndex or false
+	props.regenerateMetadata = prefs.regenerateMetadata or false
+
+	-- Metadata generation options
+	props.promptTitles = Util.promptMenuItems(prefs.prompts, Defaults.defaultPromptName)
+
+	-- A copy, edited by the dialog and assigned back on OK: LrPrefs saves a key
+	-- when it is assigned, not when the table under it changes, and editing the
+	-- stored table itself would also keep edits the user cancelled -- in memory
+	-- until a restart, or for good once some later save assigned it.
+	props.prompts = Util.deepcopy(prefs.prompts)
+	-- The stored name can point at a prompt that is no longer there. Resolving
+	-- it here is what keeps the picker's value among its items; see
+	-- Util.resolvePromptName for what a dangling name does to the dialog.
+	props.prompt = Util.resolvePromptName(prefs.prompts, prefs.prompt, Defaults.defaultPromptName)
+
+	props.selectedPrompt = props.prompt and prefs.prompts[props.prompt] or ""
+
+	props:addObserver("prompt", function(properties, key, newValue)
+		properties.selectedPrompt = (newValue ~= nil and properties.prompts[newValue]) or ""
+	end)
+
+	props:addObserver("selectedPrompt", function(properties, key, newValue)
+		Util.storePromptText(properties.prompts, properties.prompt, newValue)
+	end)
+
+	props.generateKeywords = prefs.generateKeywords ~= false
+	props.generateCaption = prefs.generateCaption ~= false
+	props.generateTitle = prefs.generateTitle ~= false
+	props.generateAltText = prefs.generateAltText or false
+	props.useKeywordHierarchy = prefs.useKeywordHierarchy or false
+	props.useCatalogKeywordStructure = prefs.useCatalogKeywordStructure or false
+	props.useTopLevelKeyword = prefs.useTopLevelKeyword or false
+	props.topLevelKeyword = prefs.topLevelKeyword or "LrGeniusAI"
+	props.bilingualKeywords = prefs.bilingualKeywords or false
+	props.keywordSecondaryLanguage = prefs.keywordSecondaryLanguage or Defaults.defaultKeywordSecondaryLanguage
+	props.keywordAliases = prefs.keywordAliases or false
+	props.keywordVocabulary = prefs.keywordVocabulary or Defaults.defaultKeywordVocabulary
+
+	-- AI Model selection (unified across providers)
+	props.modelKey = prefs.modelKey -- format: "provider::model"
+	props.language = prefs.generateLanguage or "English"
+	props.temperature = prefs.temperature or Defaults.defaultTemperature
+	props.reasoningEffort = prefs.reasoningEffort or Defaults.defaultReasoningEffort
+	props.maxTokens = prefs.maxTokens or Defaults.defaultMaxTokens
+	props.replaceSS = prefs.replaceSS or false
+
+	-- The model picker: every provider's models in AiProviders' order. A saved
+	-- choice that is not offered right now stays selected, marked as such, so
+	-- opening this dialog never quietly moves a run to another provider.
+	local modelsResp, modelsErr = SearchIndexAPI.getModels({ includeCloud = true })
+	local savedModelKey = AiProviders.resolveSavedKey(modelsResp, prefs.modelKey)
+	local modelItems = AiProviders.modelItems(modelsResp, savedModelKey)
+	props.modelKey = AiProviders.initialKey(modelItems, savedModelKey)
+
+	-- What Automatic means depends on the model, which is picked on another tab.
+	local function refreshVocabularyHint(properties)
+		properties.keywordVocabularyHint =
+			AiProviders.keywordVocabularyHint(properties.keywordVocabulary, properties.modelKey)
+	end
+	refreshVocabularyHint(props)
+	props:addObserver("modelKey", refreshVocabularyHint)
+	props:addObserver("keywordVocabulary", refreshVocabularyHint)
+	-- Problems listing a provider the user set up (an Other AI server that
+	-- cannot be reached, a rejected key) are shown right under the picker, as
+	-- is a backend that did not answer at all.
+	local modelWarnings = SearchIndexAPI.condenseMessages(modelsResp and modelsResp.warnings)
+	if not modelsResp then
+		modelWarnings = "The list of AI models could not be loaded: " .. tostring(modelsErr or "no answer")
+	end
+
+	-- Context options
+	props.submitKeywords = prefs.submitKeywords or false
+	-- Its own switch since #321: whether the names Lightroom put on the faces
+	-- may be sent is a different question from how much scenery vocabulary the
+	-- model gets, and a name is the one piece of context here that identifies a
+	-- person. Init.lua seeds it from submitKeywords so upgrades change nothing.
+	props.submitFaceNames = prefs.submitFaceNames ~= false
+	props.submitFolderName = prefs.submitFolderName or false
+	-- Defaults on: the backend has always read the photo's GPS and put the
+	-- place name in the prompt, so switching it off by default would silently
+	-- take context away from existing users. The checkbox is what makes it a
+	-- choice rather than something that just happens.
+	props.submitGps = prefs.submitGps ~= false
+	props.showPhotoContextDialog = prefs.showPhotoContextDialog or false
+
+	-- SaveDataToCatalog
+	props.saveDataToCatalog = prefs.saveDataToCatalog ~= false -- default true
+	props.appendMetadata = prefs.appendMetadata or false
+
+	-- Validation
+	props.enableValidation = prefs.enableValidation or false
+
+	-- Custom fields: the sets are edited on a browser page, one is picked here.
+	local function loadCustomFieldSets()
+		local sets, setsErr = SearchIndexAPI.getCustomFieldSets()
+		props.customFieldProblem = setsErr and ("The custom fields could not be loaded: " .. setsErr) or ""
+		if not sets then
+			return
+		end
+		props.customFieldItems = CustomFields.menuItems(sets)
+		-- A value without an entry leaves the menu blank, so a set that was
+		-- deleted on the page turns into "None".
+		if not CustomFields.findSet(sets, props.customFieldSet) then
+			props.customFieldSet = ""
+		end
+		props.customFieldsLoaded = true
+	end
+	props.customFieldSet = prefs.customFieldSet or ""
+	props.customFieldItems = CustomFields.menuItems(nil)
+	props.customFieldsLoaded = false
+	loadCustomFieldSets()
+
+	local function refreshSavingHint(properties)
+		properties.savingHint = Util.savingHint(properties)
+	end
+	refreshSavingHint(props)
+	for _, key in ipairs({ "saveDataToCatalog", "regenerateMetadata" }) do
+		props:addObserver(key, refreshSavingHint)
+	end
+
+	local contents = f:column({
+		bind_to_object = props,
+		spacing = f:control_spacing(),
+		width = 560, -- Fixed width for predictability
+
+		-- Scope Selection
+		f:group_box({
+			title = LOC("$$$/LrGeniusAI/AnalyzeAndIndex/Scope=Scope"),
+			fill_horizontal = 1,
+			f:row({
+				f:static_text({
+					title = LOC("$$$/LrGeniusAI/AnalyzeAndIndex/Scope=Scope:"),
+					width = share("labelWidth"),
+				}),
+				f:popup_menu({
+					value = bind("scope"),
+					width = 300,
+					items = {
+						{
+							title = LOC("$$$/LrGeniusAI/common/ScopeSelected=Selected photos only"),
+							value = "selected",
+						},
+						{
+							title = LOC("$$$/LrGeniusAI/common/ScopeView=Current view"),
+							value = "view",
+						},
+						{
+							title = LOC("$$$/LrGeniusAI/AnalyzeAndIndex/ScopeAll=All photos in catalog"),
+							value = "all",
+						},
+						{
+							title = LOC("$$$/LrGeniusAI/AnalyzeAndIndex/ScopeMissing=New or unprocessed photos"),
+							value = "missing",
+						},
+					},
+				}),
+			}),
+		}),
+
+		f:group_box({
+			title = "What to do",
+			fill_horizontal = 1,
+			f:row({
+				f:checkbox({
+					value = bind("enableMetadata"),
+					title = "Let the AI write:",
+				}),
+			}),
+			f:row({
+				f:spacer({ width = 20 }),
+				f:checkbox({
+					value = bind("generateKeywords"),
+					enabled = bind("enableMetadata"),
+					title = LOC("$$$/lrc-ai-assistant/PluginInfoDialogSections/keywords=Keywords"),
+				}),
+				f:spacer({ width = 10 }),
+				f:checkbox({
+					value = bind("generateTitle"),
+					enabled = bind("enableMetadata"),
+					title = LOC("$$$/lrc-ai-assistant/PluginInfoDialogSections/title=Title"),
+				}),
+				f:spacer({ width = 10 }),
+				f:checkbox({
+					value = bind("generateCaption"),
+					enabled = bind("enableMetadata"),
+					title = LOC("$$$/lrc-ai-assistant/PluginInfoDialogSections/caption=Caption"),
+				}),
+				f:spacer({ width = 10 }),
+				f:checkbox({
+					value = bind("generateAltText"),
+					enabled = bind("enableMetadata"),
+					title = LOC("$$$/lrc-ai-assistant/PluginInfoDialogSections/alttext=Alt Text"),
+				}),
+			}),
+			f:row({
+				f:checkbox({
+					value = bind("enableEmbeddings"),
+					title = LOC("$$$/LrGeniusAI/AnalyzeAndIndex/EnableEmbeddings=Enable smart photo search"),
+					enabled = props.clipReady,
+				}),
+				f:static_text({
+					title = LOC(
+						"$$$/LrGeniusAI/AnalyzeAndIndex/ClipNotReady=(The AI search model is missing. Download it in the Plug-in Manager)"
+					),
+					text_color = LrColor(1, 0, 0),
+					visible = not props.clipReady,
+					size = "small",
+				}),
+			}),
+			f:row({
+				f:checkbox({
+					value = bind("enableFaces"),
+					title = LOC("$$$/LrGeniusAI/AnalyzeAndIndex/EnableFaces=Enable face detection"),
+				}),
+			}),
+			f:row({
+				f:checkbox({
+					value = bind("enableSpecies"),
+					title = LOC("$$$/LrGeniusAI/AnalyzeAndIndex/EnableSpecies=Identify animal and plant species"),
+					enabled = props.bioclipReady,
+				}),
+				f:static_text({
+					title = LOC(
+						"$$$/LrGeniusAI/AnalyzeAndIndex/BioclipNotReady=(Species model is missing. Please download it in the Plugin Manager)"
+					),
+					text_color = LrColor(1, 0, 0),
+					visible = not props.bioclipReady,
+					size = "small",
+				}),
+			}),
+		}),
+
+		f:group_box({
+			title = "AI",
+			fill_horizontal = 1,
+			f:row({
+				f:static_text({
+					title = LOC("$$$/lrc-ai-assistant/PluginInfoDialogSections/aiModel=AI Model:"),
+					width = share("labelWidth"),
+				}),
+				f:column({
+					f:popup_menu({
+						value = bind("modelKey"),
+						items = modelItems,
+						width = 300,
+					}),
+					-- Only there when there is something to say; an
+					-- empty text would still take up its row.
+					modelWarnings and f:static_text({
+						title = modelWarnings,
+						text_color = LrColor(0.8, 0, 0),
+						size = "small",
+						wrap = true,
+						width = 300,
+					}) or nil,
+				}),
+			}),
+			f:row({
+				f:static_text({
+					title = LOC("$$$/lrc-ai-assistant/PluginInfoDialogSections/generateLanguage=Language:"),
+					width = share("labelWidth"),
+				}),
+				f:combo_box({
+					value = bind("language"),
+					immediate = true,
+					items = Defaults.generateLanguages,
+				}),
+			}),
+		}),
+
+		f:row({
+			f:checkbox({
+				enabled = bind("saveDataToCatalog"),
+				value = bind("enableValidation"),
+				title = "Let me review each photo before saving",
+			}),
+		}),
+		-- Both settings behind it are in the Advanced dialog and are remembered, so
+		-- say here what this run will do with texts that are already there.
+		f:static_text({
+			title = bind("savingHint"),
+			size = "small",
+			width = 540,
+		}),
+		f:row({
+			f:push_button({
+				title = "Advanced options...",
+				action = function()
+					showAdvancedOptionsDialog(props, loadCustomFieldSets)
+				end,
+			}),
+		}),
+	})
+
+	local result = LrDialogs.presentModalDialog({
+		title = "Tag & Describe Photos",
 		contents = contents,
 		actionVerb = LOC("$$$/LrGeniusAI/common/Start=Start"),
 		cancelVerb = LOC("$$$/LrGeniusAI/common/Cancel=Cancel"),
@@ -968,13 +1071,13 @@ LrTasks.startAsyncTask(function()
 			return
 		end
 
-		-- Warn when "New or unprocessed photos" scope is combined with "Regenerate all":
+		-- Warn when "New or unprocessed photos" scope is combined with "Create everything again":
 		-- the backend will treat every photo as needing processing, so delta filtering has no effect.
 		if props.scope == "missing" and props.regenerateMetadata then
 			local confirm = LrDialogs.confirm(
 				LOC("$$$/LrGeniusAI/AnalyzeAndIndex/RegenerateWithDeltaTitle=Scope conflict"),
 				LOC(
-					'$$$/LrGeniusAI/AnalyzeAndIndex/RegenerateWithDeltaMessage=You selected "New or unprocessed photos" but "Regenerate all" is also enabled. All photos will be processed — the delta filter has no effect. Continue?'
+					'$$$/LrGeniusAI/AnalyzeAndIndex/RegenerateWithDeltaMessage=You selected "New or unprocessed photos" but "Create everything again" is also on (Advanced options > Saving). All photos will be processed — the delta filter has no effect. Continue?'
 				),
 				LOC("$$$/LrGeniusAI/common/Continue=Continue"),
 				LOC("$$$/LrGeniusAI/common/Cancel=Cancel")

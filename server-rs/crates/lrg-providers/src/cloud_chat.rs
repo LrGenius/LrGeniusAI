@@ -95,21 +95,21 @@ pub fn build_chat_model(
         "anthropic" => {
             let key = key.ok_or(
                 "The Anthropic API key is not set. Enter it under Plug-in \
-                                 Manager → Optional AI providers.",
+                                 Manager → Cloud AI and other servers.",
             )?;
             Ok(Arc::new(AnthropicChat::new(ANTHROPIC_API, key, model)))
         }
         "gemini" => {
             let key = key.ok_or(
                 "The Google Gemini API key is not set. Enter it under Plug-in \
-                                 Manager → Optional AI providers.",
+                                 Manager → Cloud AI and other servers.",
             )?;
             Ok(Arc::new(GeminiChat::new(GEMINI_API, key, model)))
         }
         "chatgpt" | "openai" => {
             let key = key.ok_or(
                 "The OpenAI API key is not set. Enter it under Plug-in Manager \
-                                 → Optional AI providers.",
+                                 → Cloud AI and other servers.",
             )?;
             Ok(Arc::new(OpenAiResponsesChat::new(OPENAI_API, key, model)))
         }
@@ -139,8 +139,8 @@ pub fn build_chat_model(
                 .map(str::trim)
                 .filter(|u| !u.is_empty())
                 .ok_or(
-                    "No AI server address is set. Enter it under Plug-in Manager → Optional \
-                        AI providers → Other AI server.",
+                    "No AI server address is set. Enter it under Plug-in Manager → Cloud AI \
+                        and other servers → Other AI server.",
                 )?;
             let url = ServerUrl::parse(address)?;
             let label = url.label.clone();
@@ -253,16 +253,16 @@ fn status_message(name: &str, status: u16, detail: &str, key_set: bool) -> Strin
         || detail.to_ascii_lowercase().contains("api_key");
     match status {
         401 | 403 if key_set => format!(
-            "{name} rejected the API key. Check it under Plug-in Manager → Optional AI \
-             providers.{detail_suffix}"
+            "{name} rejected the API key. Check it under Plug-in Manager → Cloud AI \
+             and other servers.{detail_suffix}"
         ),
         401 | 403 => format!(
-            "{name} needs an API key. Enter it under Plug-in Manager → Optional AI \
-             providers.{detail_suffix}"
+            "{name} needs an API key. Enter it under Plug-in Manager → Cloud AI \
+             and other servers.{detail_suffix}"
         ),
         400 if key_problem => format!(
-            "{name} rejected the API key. Check it under Plug-in Manager → Optional AI \
-             providers.{detail_suffix}"
+            "{name} rejected the API key. Check it under Plug-in Manager → Cloud AI \
+             and other servers.{detail_suffix}"
         ),
         404 => format!(
             "{name} does not know this model. Pick another one for the chat.{detail_suffix}"

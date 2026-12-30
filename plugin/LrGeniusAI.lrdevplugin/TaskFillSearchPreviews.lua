@@ -152,7 +152,7 @@ local function run(context)
 	end
 	if #missing == 0 then
 		scope:done()
-		local note = indexed == 0 and "None of these photos is indexed yet. Analyze & Index Photos adds the preview."
+		local note = indexed == 0 and "None of these photos is indexed yet. Tag & Describe Photos adds the preview."
 			or "All " .. indexed .. " indexed photos in this scope already have a preview."
 		LrDialogs.message("Add Missing Search Previews", note, "info")
 		return

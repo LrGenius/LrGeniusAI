@@ -61,7 +61,7 @@ describe("MetadataManager write gates that Lightroom aborts", function()
 
 		assert.is_false(written)
 		assert.is_truthy(warning:find("aesthetic score and genre were not saved", 1, true))
-		assert.is_truthy(warning:find("Retrieve Metadata from Backend", 1, true))
+		assert.is_truthy(warning:find("Restore Saved AI Metadata", 1, true))
 	end)
 
 	it("applyAesthetic still has nothing to say when there was nothing to write", function()

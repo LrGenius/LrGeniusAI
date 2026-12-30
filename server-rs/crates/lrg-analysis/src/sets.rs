@@ -27,7 +27,7 @@ use crate::culling_config::{IntentionalSet, SetDetectionConfig};
 /// Everything here is optional because it comes from three different places
 /// with three different availability stories: `exposure_bias` needs a plugin
 /// new enough to send it, `sharp_region` needs a re-index for
-/// `cull_sharp_region_*`, and `embedding` needs a full Analyze & Index rather
+/// `cull_sharp_region_*`, and `embedding` needs a full Tag & Describe rather
 /// than the fast cull pass. A detector that demanded all three would never
 /// fire; one that guessed from none would fire constantly. Each rule below
 /// names exactly which fields it requires and declines when they are missing.

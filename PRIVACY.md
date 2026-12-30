@@ -25,7 +25,7 @@ When using local models like **Ollama** or **LM Studio**, all analysis, tagging,
 If you choose to enable cloud providers (OpenAI, Google Gemini, Anthropic, or a cloud service such as OpenRouter entered as the *Other AI server*), only the necessary data is sent to these services:
 - **Image Content**: Temporary transmission of image pixels or descriptive prompts for analysis.
 - **Contextual Hints**: Any manual photo context you provide.
-- **Location**: When *Location* is ticked under **AI Context** in Analyze & Index, the place recorded in the photo's own EXIF is described in words in the prompt ("Photo taken in ..."). Raw coordinates are never transmitted. Untick it and nothing about where the photo was taken leaves your machine.
+- **Location**: When *Location* is ticked under **AI Context** in Tag & Describe, the place recorded in the photo's own EXIF is described in words in the prompt ("Photo taken in ..."). Raw coordinates are never transmitted. Untick it and nothing about where the photo was taken leaves your machine.
 - **Existing Keywords / Folder Names**: Only when the matching **AI Context** boxes are ticked.
 - **API Keys**: Stored locally and sent only to the respective provider.
 

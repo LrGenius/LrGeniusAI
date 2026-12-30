@@ -40,7 +40,7 @@ Behind those requests the agent uses these tools:
 | Tool | What it does |
 |---|---|
 | `get_status` | Whether Lightroom is connected, the open catalog, the selection, how much is indexed |
-| `search_photos` | Semantic search: describe what is in the picture. Can also rank by aesthetic score, keep only some genres, and ask of the faces (eyes open, smiling, looking at the camera); with no description it returns your best photos (see [Advanced Search](Help-Advanced-Search#ranking)) |
+| `search_photos` | Semantic search: describe what is in the picture. Can also rank by aesthetic score, keep only some genres, and ask of the faces (eyes open, smiling, looking at the camera); with no description it returns your best photos (see [Search Photos](Help-Advanced-Search#ranking)) |
 | `find_similar_photos` | Photos that look alike, or near-duplicates |
 | `list_people`, `find_photos_of_people` | People from LrGeniusAI's face recognition, also narrowed by what their face shows (eyes open, smiling, looking at the camera) or to their best portraits |
 | `find_photos_in_catalog` | Lightroom's own filters: rating, flag, label, keywords, folder, dates, camera, lens |
@@ -111,10 +111,10 @@ You do not need another app to try this. **Library → Plug-in Extras → Chat w
 Your Catalog...** opens a chat page in your browser, and an AI model works with
 the same tools.
 
-The chat starts with **the model chosen for Analyze & Index**:
+The chat starts with **the model chosen for Tag & Describe**:
 
-- **A model on this computer** (`Plug-in Manager → LrGeniusAI → Local AI
-  Model`), LM Studio or Ollama: nothing leaves your computer.
+- **A model on this computer** (`Plug-in Manager → LrGeniusAI → AI on this
+  computer`), LM Studio or Ollama: nothing leaves your computer.
 - **A cloud model** (OpenAI, Anthropic, Google Gemini) or **your own AI
   server**: the chat uses the key or address you entered for it. What the
   model reads — your messages, photo previews, metadata and the names of
@@ -122,7 +122,7 @@ The chat starts with **the model chosen for Analyze & Index**:
   its terms, and it costs what that provider charges. LrGeniusAI asks once per
   provider before the first such chat, and the chat page says where it runs.
 
-If the model for Analyze & Index cannot chat, the chat uses a local model if
+If the model for Tag & Describe cannot chat, the chat uses a local model if
 one is installed. It also needs the **agent bridge** (Step 1). You do not
 need the token or Step 2.
 
@@ -213,7 +213,7 @@ there for that.
   them with `analyze_photos`.
 - `analyze_photos` computes search embeddings, faces, species and culling
   signals. It does **not** write AI titles, captions or keywords. Those come
-  from *Analyze & Index Photos*, which lets you review them first. An agent can
+  from *Tag & Describe Photos*, which lets you review them first. An agent can
   also write metadata itself after looking at the photos.
 - "The photos Lightroom is showing" (`set: "view"`) means every photo in the
   selected folders or collections. The Library filter bar is not applied.
@@ -233,7 +233,7 @@ LrGeniusAI:
 - `run_plugin_tests` runs the plugin's tests inside Lightroom. They cover the
   Lua environment, the backend connection, the catalog, photo identity and
   every bridge command. Catalog-writing tests are optional and put every change
-  back. The same tests run from `Help → Developer: Run Automated Tests...`.
+  back. The same tests run from *Plug-in Manager → Developer tools*.
 - `get_logs` reads the plugin's and the backend's logs.
 - With the plugin installed from its `.lrdevplugin` folder and **Allow
   developer commands** ticked, `eval_lua` runs Lua inside the plugin and

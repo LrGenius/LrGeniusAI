@@ -1537,6 +1537,44 @@ function Util.getOllamaLogfilePath()
 	end
 end
 
+---
+-- What a Tag & Describe run does with photos that already have AI data, in one
+-- line for its first dialog: the settings behind it are in Advanced options.
+--
+-- @param options table { saveDataToCatalog, regenerateMetadata }
+-- @return string
+--
+function Util.savingHint(options)
+	if options.saveDataToCatalog == false then
+		return "The results stay in LrGeniusAI's index; no texts are written to Lightroom (see Advanced options)."
+	end
+	if options.regenerateMetadata then
+		return "Everything is created again, also for photos that already have AI data (see Advanced options)."
+	end
+	return "Photos that already have AI data keep it; only what is missing is added."
+end
+
+---
+-- Runs one of the plug-in's Task*.lua files the way its menu item would, for
+-- tasks that have a button instead. Read each time, like Lightroom does, since
+-- `require` runs a file only once.
+--
+-- @param name string The file name, e.g. "TaskExportCullFixture.lua".
+--
+function Util.runTaskFile(name)
+	local path = LrPathUtils.child(_PLUGIN.path, name)
+	local ok, err = LrTasks.pcall(function()
+		local chunk, compileError = loadstring(LrFileUtils.readFile(path), "@" .. path)
+		if not chunk then
+			error(compileError)
+		end
+		chunk()
+	end)
+	if not ok then
+		ErrorHandler.handleError("Could not start " .. name, tostring(err))
+	end
+end
+
 function Util.deepcopy(o, seen)
 	seen = seen or {}
 	if o == nil then
@@ -2296,7 +2334,7 @@ function Util.showDiagnosticFailureDialog(diag)
 	local f = LrView.osFactory()
 
 	local message =
-		LOC("$$$/LrGeniusAI/Health/BackendCritical=The local backend server is not running and could not be started.")
+		LOC("$$$/LrGeniusAI/Health/BackendCritical=The LrGeniusAI service is not running and could not be started.")
 	local hint
 
 	if diag.binaryMissing then
@@ -2356,7 +2394,7 @@ function Util.showDiagnosticFailureDialog(diag)
 	})
 
 	if result == "ok" then
-		OnboardingWizard.show(true)
+		OnboardingWizard.show()
 	end
 end
 
@@ -2375,9 +2413,9 @@ function Util.checkPluginHealth(options)
 		report.critical = true
 		report.diagnostics = SearchIndexAPI.diagnoseStartupFailure()
 		table.insert(report.issues, {
-			title = LOC("$$$/LrGeniusAI/Health/BackendFailed=Backend server is not reachable."),
+			title = LOC("$$$/LrGeniusAI/Health/BackendFailed=The LrGeniusAI service is not reachable."),
 			hint = LOC(
-				"$$$/LrGeniusAI/Health/BackendCritical=The local backend server is not running and could not be started."
+				"$$$/LrGeniusAI/Health/BackendCritical=The LrGeniusAI service is not running and could not be started."
 			),
 			critical = true,
 		})
@@ -2399,7 +2437,7 @@ function Util.checkPluginHealth(options)
 		table.insert(report.issues, {
 			title = LOC("$$$/LrGeniusAI/Health/ApiKeysMissing=No AI providers configured for AI generation."),
 			hint = "Download a local AI model, start Ollama or LM Studio, or add a key or your own AI server "
-				.. "under Plug-in Manager → Optional AI providers to generate keywords and descriptions.",
+				.. "under Plug-in Manager → Cloud AI and other servers to generate keywords and descriptions.",
 			critical = options.requireProviders == true,
 		})
 		if options.requireProviders then
@@ -2475,13 +2513,13 @@ function Util.showHealthIssuesDialog(report)
 
 	if result == "ok" then
 		if report.critical then
-			OnboardingWizard.show(true)
+			OnboardingWizard.show()
 			return false
 		else
 			return true -- Ignored and continue
 		end
 	elseif result == "other" then
-		OnboardingWizard.show(true)
+		OnboardingWizard.show()
 		return false
 	end
 
@@ -2511,7 +2549,7 @@ function Util.addPhotoToRejectedDescriptionsCollection(photo, writeOptions)
 	-- it in the same withWriteAccessDo call can fail with a "can't get collection
 	-- info" error because the object isn't fully committed until the write-access
 	-- block exits. Use separate blocks, matching the pattern used elsewhere
-	-- (TaskFindSimilarFaces.lua, TaskFindSimilarImages.lua, TaskPeople.lua, TaskSemanticSearch.lua).
+	-- (FindSimilarFaces.lua, TaskFindSimilarImages.lua, TaskPeople.lua, TaskSemanticSearch.lua).
 	local collectionSet
 	local setWrite = catalog:withWriteAccessDo(
 		LOC("$$$/LrGeniusAI/Rejected/CreateCollectionSet=Create LrGeniusAI Collection Set"),

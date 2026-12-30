@@ -103,7 +103,7 @@ profiles) and `xmp-corpus` (`LRG_XMP_CORPUS_DIR`, a private sidecar corpus); see
 
 ### Plugin — load into Lightroom
 
-Add (or symlink) `plugin/LrGeniusAI.lrdevplugin` via Lightroom **Plug-in Manager**. Smoke tests run inside Lightroom via `TaskAutomatedTests.lua` (the suites live in `PluginTests.lua`).
+Add (or symlink) `plugin/LrGeniusAI.lrdevplugin` via Lightroom **Plug-in Manager**. Smoke tests run inside Lightroom via *Plug-in Manager → Developer tools → Run Automated Tests...* (`TaskAutomatedTests.lua`) (the suites live in `PluginTests.lua`).
 
 ### Plugin — test inside Lightroom over MCP
 
@@ -139,7 +139,7 @@ Entry point: `Init.lua` — sets up globals, imports all Lightroom SDK modules, 
 **`API*.lua` files** together build one table, `SearchIndexAPI`, the plugin's whole access to the backend. `APISearchIndex.lua` is the core: the backend's address and access token, the `ENDPOINTS` table, the request functions. Each of the others adds the wrappers of one area:
 - `APICatalog.lua` — catalog ID, catalog migrations, photo IDs, index cleanup
 - `APIPhotos.lua` — what the index holds about a photo, unprocessed photos, previews
-- `APIIndexing.lua` — export and Analyze & Index
+- `APIIndexing.lua` — export and Tag & Describe
 - `APISearch.lua`, `APICulling.lua`, `APIKeywords.lua`, `APIPeople.lua` — one feature each
 - `APIEdit.lua` — AI Edit and its training examples
 - `APIModels.lua` — installed models, providers' models, downloads
@@ -148,7 +148,7 @@ Entry point: `Init.lua` — sets up globals, imports all Lightroom SDK modules, 
 
 `Init.lua` loads the core first, then the areas; specs get the whole table from `requireSearchIndexAPI()`. `plugin/spec/search_index_api_files_spec.lua` fails when a file is not loaded, a function is defined twice, or the plugin calls one that does not exist.
 
-**`Task*.lua` files** are the top-level actions triggered from *Library → Plug-in Extras*:
+**`Task*.lua` files** are the top-level actions. `Info.lua` lists the everyday ones under *Library → Plug-in Extras* and the occasional ones under *Help → Plug-in Extras*; developer tools are buttons in the Plug-in Manager. Keep the Library menu short: a new entry there has to be something a photographer uses regularly, and an option of an existing dialog belongs behind its *Advanced options...*:
 - `TaskAnalyzeAndIndex.lua` — AI tagging & description
 - `TaskAiEditPhotos.lua` — generate & apply Lightroom develop edits
 - `TaskSemanticSearch.lua` — semantic free-text search

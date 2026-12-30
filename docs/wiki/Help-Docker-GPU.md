@@ -164,17 +164,17 @@ the `latest-vulkan` image.
    docker exec geniusai-server /app/geniusai-server token
    ```
 
-2. In Lightroom, open *File → Plug-in Manager → LrGeniusAI → Backend Server*.
+2. In Lightroom, open *File → Plug-in Manager → LrGeniusAI → Advanced: LrGeniusAI service*.
    Set the URL to the Docker host's address, e.g. `http://192.168.1.50:19819`,
    and paste the token under **Access token**.
 3. Click **Download AI models** for the search, face and species models. They
    are stored on the Docker host, in `models/`.
-4. Further down, the **Local AI Model — llama.cpp** box now belongs to the
+4. Further down, the **AI writing model** box now belongs to the
    container — on a Mac too, where a backend on the same computer would show
    MLX instead. Pick a model and click **Download**; it goes to `models/llm`
    on the Docker host. [Local AI Models](Help-Local-AI-Models) explains the
    choices.
-5. In *Analyze & Index Photos*, choose the model from the **AI Model**
+5. In *Tag & Describe Photos*, choose the model from the **AI Model**
    dropdown. It is listed under *On this Mac* or *On this PC*, as a model on
    this computer would be, although it runs in the container.
 
@@ -214,7 +214,7 @@ so later starts are fast.
 | `running on CPU` with `-vulkan` on an NVIDIA card | The Container Toolkit mounts NVIDIA's Vulkan driver only for the `graphics` capability. The image asks for it; if you set `NVIDIA_DRIVER_CAPABILITIES` yourself, include `graphics`. With `docker run`, you can also ask explicitly: `--gpus 'all,"capabilities=compute,utility,graphics"'`. |
 | `running on CPU` with `-vulkan` on AMD or Intel | `/dev/dri` was not passed to the container, or the host has no render device (`ls /dev/dri`). In a VM, pass the GPU through to the VM first. |
 | Compose refuses the GPU block | `capabilities: [gpu]` is required, and the block has to be indented under the service like `ports:` and `volumes:`. |
-| A Mac shows the MLX box, not llama.cpp | The Backend Server URL is `localhost` or `127.0.0.1`, which the plug-in takes for a backend on this Mac. Use the Docker host's network address. |
+| A Mac offers MLX models, not llama.cpp | The Backend server URL is `localhost` or `127.0.0.1`, which the plug-in takes for a backend on this Mac. Use the Docker host's network address. |
 | The model loads, then fails or runs out of memory | It is too large for the card's memory. Pick a smaller model, or lower **Layers on the GPU** in the [advanced settings](Help-Local-AI-Models#3-advanced-settings-llamacpp-only). |
 | Analysis fails with "database not initialized" | An older backend that did not open its database at start. Update the image. |
 

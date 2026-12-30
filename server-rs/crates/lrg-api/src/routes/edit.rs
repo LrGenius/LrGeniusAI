@@ -383,7 +383,7 @@ impl NoTrainingExamples {
         match self {
             NoTrainingExamples::PhotoNotIndexed => {
                 "Style matching was skipped: this photo is not indexed yet, so there is no \
-                 embedding to compare your saved edits against. Run Analyze & Index with \
+                 embedding to compare your saved edits against. Run Tag & Describe with \
                  \"Enable smart photo search\" on it first."
             }
             NoTrainingExamples::NoneStored => {

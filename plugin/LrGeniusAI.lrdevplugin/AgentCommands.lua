@@ -1397,7 +1397,7 @@ function handlers.analyze_photos(args, env)
 	for _, task in ipairs(type(args.tasks) == "table" and args.tasks or { "embeddings" }) do
 		if task == "metadata" then
 			error(
-				"AI titles, captions and keywords are written by Analyze & Index's own dialog, which "
+				"AI titles, captions and keywords are written by Tag & Describe's own dialog, which "
 					.. "offers review before anything is saved. Ask the user to run it, or write metadata "
 					.. "yourself with update_photos after looking at the photos."
 			)

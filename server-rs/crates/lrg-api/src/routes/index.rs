@@ -836,7 +836,7 @@ async fn put_thumbnail(State(state): State<Arc<AppState>>, mut multipart: Multip
             return (
                 StatusCode::NOT_FOUND,
                 Json(json!({
-                    "error": "This photo is not indexed, so it gets its preview when Analyze & Index Photos runs on it.",
+                    "error": "This photo is not indexed, so it gets its preview when Tag & Describe Photos runs on it.",
                     "error_code": "not_indexed",
                 })),
             )

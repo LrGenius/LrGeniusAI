@@ -1,7 +1,7 @@
 -- The index cleanup: takes the photos deleted from a catalog out of its search
 -- index. It runs on its own — a couple of minutes after Lightroom starts, then
 -- once a day, and soon after a search turned up photos the catalog no longer
--- has — and from Plug-in Manager > Backend Server > Clean up index now.
+-- has — and from Plug-in Manager > Advanced: LrGeniusAI service > Clean up index now.
 --
 -- The work is the backend's (SearchIndexAPI.syncCleanup and the
 -- /v1/photos/catalogs/cleanup route). This module decides when to run, what to

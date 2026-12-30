@@ -34,7 +34,7 @@ photos, so it works best on frames shot with AEB.
 ## Prerequisites
 
 - The backend server is running and reachable from Lightroom.
-- The photos have been processed with **Analyze & Index Photos** so the backend has embeddings and culling metrics for them.
+- The photos have been processed with **Tag & Describe Photos** so the backend has embeddings and culling metrics for them.
 
 ## How to run culling
 
@@ -174,8 +174,8 @@ for some photos or for all of them, the plugin tells you why and what to do.
 
 > The emotion questions and weights are a first version and are still being
 > measured against hand-culled shoots. If a preset keeps picking the wrong
-> frame, export a culling fixture (`Library → Plug-in Extras → Export Culling
-> Fixture...`) from a shoot you culled by hand and share it.
+> frame, export a culling fixture (`File → Plug-in Manager → LrGeniusAI →
+> Updates and support → Export Culling Fixture...`) from a shoot you culled by hand and share it.
 
 ## Focus on the eyes
 
@@ -352,7 +352,7 @@ subject is sharp it is not suggested for rejection for that.
 ## Your culling style
 
 Every photographer culls a little differently: one always takes the broader
-smile, another the sharper frame, a third the stronger moment. **Library →
+smile, another the sharper frame, a third the stronger moment. **Help →
 Plug-in Extras → Learn My Culling Style...** learns yours from photos you
 culled yourself — select a few shoots where you set flags, rejects or stars
 and start it.
@@ -536,7 +536,7 @@ orders frames *within* a group, so a photo that scores low is not rejected for
 that alone. Photos indexed before it existed, or scored by an older version of
 the model, have none; the culling warning then says how many and that they were
 ranked on a simpler contrast-and-colour estimate instead, which can compare
-unevenly with scored frames in the same group. Run **Analyze & Index Photos** on
+unevenly with scored frames in the same group. Run **Tag & Describe Photos** on
 them to fill it in.
 
 ## Capture time and grouping
@@ -566,6 +566,6 @@ clipped in every frame of its burst and loses nothing.
 ## Tips for best results
 
 - Run culling after you have narrowed down an initial selection for a shoot (for example by folder or date range).
-- Use **Analyze & Index Photos** with face detection enabled if you want face-aware ranking (eyes open, sharpness, occlusion).
+- Use **Tag & Describe Photos** with face detection enabled if you want face-aware ranking (eyes open, sharpness, occlusion).
 - Start with conservative presets (`default`) and treat the result as a review aid, not an automatic delete list.
 

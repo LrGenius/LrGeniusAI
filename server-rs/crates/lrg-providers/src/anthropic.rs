@@ -343,7 +343,7 @@ fn http_error(status: u16, kind: &str, message: &str, model: &str) -> String {
     match status {
         401 => format!(
             "Anthropic rejected the API key. Check the Anthropic key under Plug-in Manager → \
-             Optional AI providers.{detail}"
+             Cloud AI and other servers.{detail}"
         ),
         403 => format!(
             "The Anthropic API key is not allowed to do this. Check the key's workspace and \
@@ -359,7 +359,7 @@ fn http_error(status: u16, kind: &str, message: &str, model: &str) -> String {
         ),
         413 => format!(
             "The photo is too large for Anthropic. Lower the export size under Plug-in Manager → \
-             Indexing and export, then try again.{detail}"
+             Advanced: Photo export for the AI, then try again.{detail}"
         ),
         429 => format!(
             "Anthropic is rate limiting requests. Wait a little and run the task again.{detail}"

@@ -23,7 +23,7 @@ the MCP tools and the chat call in-process.
   image keeps the file in its `/data` volume.
 - **How the plugin gets it.** For a backend on this computer it reads the
   file (that it can is the proof of being the same user). For one elsewhere
-  the user pastes it under *Plug-in Manager → Backend Server → Access token*
+  the user pastes it under *Plug-in Manager → Advanced: LrGeniusAI service → Access token*
   (`Secrets.BACKEND_TOKEN`); a "local" address without a file, such as a
   container's published port, falls back to that too. When the backend
   refuses the token, the plugin reads the file once more and retries once
@@ -609,7 +609,7 @@ review, so text the photo had before the run stays. `generated_fields` loses the
 The index cleanup: takes photos deleted from a catalog out of its index. The
 plugin runs it on its own (a couple of minutes after Lightroom starts, then once
 a day, and when a search turns up photos the catalog no longer has) and from
-*Plug-in Manager → Backend Server → Clean up index now* (`IndexCleanup.lua`).
+*Plug-in Manager → Advanced: LrGeniusAI service → Clean up index now* (`IndexCleanup.lua`).
 The logic is `lrg_store::cleanup`.
 
 **Request:** `catalog_id` (required), `photo_ids` — every photo ID in the
@@ -908,7 +908,7 @@ seconds, and a first cull must stay inside the plugin's request timeout.
 The user's custom fields as one document, `{revision, sets: [{id, name, fields}]}`; a field has the keys
 listed under *Custom fields* above. Kept in `custom_fields.json` next to the database, so it belongs to
 the backend, not to a catalog. A damaged file is a 500 that names it, never an empty list. The plugin
-picks one set per Analyze & Index run and sends its `fields` as `custom_fields`.
+picks one set per Tag & Describe run and sends its `fields` as `custom_fields`.
 
 ### `PUT /v1/custom-fields`
 Replaces the document and answers with what was stored, `revision` raised by one. The request carries the
@@ -1515,8 +1515,8 @@ People dialog.
 
 ### `GET /v1/ui/search`
 Serves the browser search page (`src/ui/search.html`, opened by
-`TaskSearchBrowser.lua` — *Search (browser)...* in the Library and File menus).
-It runs the same `POST /v1/search` as the Advanced Search dialog, again as the
+`TaskSearchBrowser.lua` — *Open in Browser* in the *Search Photos* dialog).
+It runs the same `POST /v1/search` as the Search Photos dialog, again as the
 options change (typing, debounced; sliders and menus at once, an older request
 cancelled by the newer one): term with the search history, scope (all indexed
 photos, current view, selection), sort, minimum aesthetic score, genre,
@@ -1535,7 +1535,7 @@ page it shows pictures from the catalog and keeps the access token in
 
 ### `GET /v1/ui/custom-fields`
 Serves the editor for custom fields (`src/ui/custom_fields.html`, opened by `TaskCustomFields.lua` and by
-*Edit...* in Analyze & Index): sets, their fields and values, and templates to start from, which are part
+*Edit...* in Tag & Describe): sets, their fields and values, and templates to start from, which are part
 of the page. It reads and saves through `/v1/custom-fields` and queues nothing for the plugin. Sent with
 the same headers as the search page.
 
@@ -1567,7 +1567,8 @@ plugin being there.
 the same search as all indexed photos (resolving every photo's ID first would
 take minutes). `unresolved` counts photos whose ID could not be worked out (an
 offline file) and that are therefore not in the scope; the page says so.
-`defaults` are the Advanced Search dialog's saved settings; `notices` are what
+`defaults` are the Search Photos dialog's saved settings, plus `term` when a search
+was typed there before *Open in Browser* (the page then starts with it); `notices` are what
 that dialog says before it opens — no search model, photos never indexed or
 indexed with the previous model. `catalog_id` absent means searches cannot be
 limited to this catalog, which the page says too.
@@ -1604,7 +1605,7 @@ Returns `plugin_connected` as it was *before* the enqueue — the answer to "wil
 anything pick this up".
 
 `show_search_results` becomes a collection under **Search Results**, named like
-the Advanced Search dialog's, with the photos in the page's rank order.
+the Search Photos dialog's, with the photos in the page's rank order.
 Results the catalog does not have are counted in a warning: with the search
 limited to this catalog they are photos deleted since they were indexed, and the
 index cleanup is started; without a catalog ID they may belong to another
@@ -1818,7 +1819,7 @@ Imports existing Lightroom catalog metadata (title, caption, alt text and keywor
 `metadata_items[].keywords` is the photo's keyword hierarchy
 (`MetadataManager.getPhotoKeywordHierarchy`) without the plugin's top-level
 container keyword ("LrGeniusAI", "ChatGPT", ...). Analysis results have no such
-root either, and "Retrieve Metadata" writes a stored hierarchy back underneath
+root either, and "Restore Saved AI Metadata" writes a stored hierarchy back underneath
 the container, so a root left in would come back nested inside itself.
 
 ---

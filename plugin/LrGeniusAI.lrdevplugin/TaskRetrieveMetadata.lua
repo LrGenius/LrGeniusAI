@@ -121,7 +121,7 @@ local function showRetrieveMetadataDialog(ctx)
 				f:combo_box({
 					value = bind("topLevelKeyword"),
 					immediate = true,
-					-- Shares its history with Analyze & Index: it is the same
+					-- Shares its history with Tag & Describe: it is the same
 					-- keyword, and both dialogs write the same preference.
 					items = Util.historyItems(prefs.topLevelKeywordHistory, prefs.knownTopLevelKeywords),
 					width_in_chars = 20,
@@ -132,7 +132,7 @@ local function showRetrieveMetadataDialog(ctx)
 	})
 
 	local result = LrDialogs.presentModalDialog({
-		title = LOC("$$$/LrGeniusAI/RetrieveMetadata/DialogTitle=Retrieve Metadata from Backend"),
+		title = LOC("$$$/LrGeniusAI/RetrieveMetadata/DialogTitle=Restore Saved AI Metadata"),
 		contents = dialogView,
 		actionVerb = LOC("$$$/LrGeniusAI/RetrieveMetadata/ActionVerb=Retrieve"),
 	})

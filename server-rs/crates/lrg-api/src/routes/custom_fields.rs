@@ -1,5 +1,5 @@
 //! `/v1/custom-fields`: the user's custom fields, in named sets ("Travel",
-//! "Football"), one of which the user picks for an Analyze & Index run.
+//! "Football"), one of which the user picks for a Tag & Describe run.
 //!
 //! The browser page (`/v1/ui/custom-fields`) edits them and the plugin reads
 //! them. They are read and written as one document: a set is only a few

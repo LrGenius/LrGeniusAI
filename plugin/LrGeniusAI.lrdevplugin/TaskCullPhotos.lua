@@ -374,7 +374,7 @@ local function cullPrepare(missingIds, photoById, progressScope, tasks)
 		-- leave it out, so every photo it prepared was undated to the backend
 		-- and the grouper matched it against the whole selection by hash and
 		-- embedding alone: on a real ceremony that chained 123 frames into one
-		-- group with a single pick. Same fields as Analyze & Index sends.
+		-- group with a single pick. Same fields as Tag & Describe sends.
 		local datetime = photo:getRawMetadata("dateTime")
 		if type(datetime) == "number" then
 			indexOptions.date_time = LrDate.timeToW3CDate(datetime)
@@ -668,7 +668,7 @@ LrTasks.startAsyncTask(function()
 				prepMessage = string.format(
 					"%d of %d selected photos are not fully prepared for culling. Prepare them now?\n\n"
 						.. "This only computes the culling signals, so it is much faster than a full "
-						.. "Analyze & Index. Without it, photos with no culling data are skipped and the rest "
+						.. "Tag & Describe. Without it, photos with no culling data are skipped and the rest "
 						.. "are ranked without the signals they are missing (for example eye focus).",
 					#missing,
 					#photoIds
@@ -682,7 +682,7 @@ LrTasks.startAsyncTask(function()
 				skipVerb
 			)
 			if answer == "ok" then
-				-- Same gate as Analyze & Index, for the same reason: the prep
+				-- Same gate as Tag & Describe, for the same reason: the prep
 				-- pass scores face quality, and for a moment preset reads the
 				-- image model too. Without either it produces photos culling
 				-- can only grade on technical metrics.

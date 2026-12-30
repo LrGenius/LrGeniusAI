@@ -46,7 +46,7 @@ end
 -- the path below — the same one `lrg_common::api_token::token_dir` builds.
 -- Reading it is how the plug-in proves it runs as the same user, so nobody
 -- types anything. A backend elsewhere (another computer, a Docker container)
--- has its file there; the user pastes its token into the Backend Server
+-- has its file there; the user pastes its token into the "Advanced: LrGeniusAI service"
 -- settings, from `geniusai-server token`.
 
 function SearchIndexAPI.localTokenFilePath()
@@ -135,7 +135,8 @@ end
 --- What to tell the user when the backend refuses the token: what to do about
 --- it, which depends on where the backend runs.
 function SearchIndexAPI.tokenRefusedMessage()
-	local paste = "paste what it prints under Plug-in Manager → LrGeniusAI → Backend Server → Access token."
+	local paste =
+		"paste what it prints under Plug-in Manager → LrGeniusAI → Advanced: LrGeniusAI service → Access token."
 	if SearchIndexAPI.isLocalBackend() then
 		local path = SearchIndexAPI.localTokenFilePath()
 		if LrFileUtils.exists(path) ~= "file" then
@@ -160,7 +161,7 @@ end
 -- Whether the names Lightroom's face recognition put on a photo may be sent
 -- with this request.
 --
--- A caller that asked the user -- the Analyze & Index dialog has the checkbox
+-- A caller that asked the user -- the Tag & Describe dialog has the checkbox
 -- -- passes the answer in `options.submit_face_tags`. Any other caller (the AI
 -- edit task, an automated test) says nothing, and then the saved preference
 -- decides: unticking the box in the one dialog that owns it must not be undone

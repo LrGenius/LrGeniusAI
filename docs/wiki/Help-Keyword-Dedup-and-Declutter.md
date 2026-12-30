@@ -3,7 +3,7 @@
 LrGeniusAI offers two complementary keyword management features to keep your Lightroom catalog clean:
 
 - **Deduplicate Keyword Synonyms** — an interactive workflow to find and merge near-duplicate or synonym keywords that already exist in your catalog.
-- **Auto De-Clutter during Indexing** — an automatic step inside Analyze & Index Photos that reuses existing catalog keywords instead of creating duplicates of them.
+- **Auto De-Clutter during Indexing** — an automatic step inside Tag & Describe Photos that reuses existing catalog keywords instead of creating duplicates of them.
 
 ---
 
@@ -79,17 +79,17 @@ A summary is shown at the end: how many keywords were merged, how many pairs wer
 
 ### What it does
 
-Enable **Keyword aliases** ("Reduce catalog clutter by reusing existing keywords") in the Analyze & Index dialog. The AI then returns, for each keyword, a short list of same-language aliases — words that mean exactly the same thing. Before a keyword is written to Lightroom, it is looked up against your existing keywords by its own name *and* by each of those aliases. On a hit, the existing keyword is reused instead of a new one being created.
+Enable **Keyword aliases** ("Reduce catalog clutter by reusing existing keywords") in the Tag & Describe dialog. The AI then returns, for each keyword, a short list of same-language aliases — words that mean exactly the same thing. Before a keyword is written to Lightroom, it is looked up against your existing keywords by its own name *and* by each of those aliases. On a hit, the existing keyword is reused instead of a new one being created.
 
 This means: if your catalog already has `Car` and the AI generates `Automobile` (with `Car` among its aliases), the photo receives `Car`, not a second keyword entry.
 
 Matching is exact (case-insensitive) on names and aliases — there is no similarity threshold and no embedding step, so it adds no latency to indexing.
 
-Keyword aliases act on what the model returns. The other half — telling the model beforehand which keywords the catalog already uses — is the separate **Catalog vocabulary** setting next to it, which is off for models on this computer unless you set it to *Always*; see [Analyze & Index](Help-Analyze-and-Index#hierarchy--language). The two are independent: *Keyword aliases* has no say in whether the vocabulary is sent.
+Keyword aliases act on what the model returns. The other half — telling the model beforehand which keywords the catalog already uses — is the separate **Catalog vocabulary** setting next to it, which is off for models on this computer unless you set it to *Always*; see [Tag & Describe](Help-Analyze-and-Index#hierarchy--language). The two are independent: *Keyword aliases* has no say in whether the vocabulary is sent.
 
 ### When it runs
 
-Automatically, as part of the **Apply Metadata** phase inside Analyze & Index Photos — no separate action needed. It only runs when new keywords are being written and the option is enabled.
+Automatically, as part of the **Apply Metadata** phase inside Tag & Describe Photos — no separate action needed. It only runs when new keywords are being written and the option is enabled.
 
 ### How the winning keyword is chosen
 

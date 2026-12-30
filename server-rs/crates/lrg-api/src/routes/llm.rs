@@ -164,7 +164,7 @@ async fn catalog(State(state): State<Arc<AppState>>) -> Json<Value> {
         .collect();
 
     // The MLX half is reported alongside rather than as a separate route: the
-    // plugin renders one "Local AI Model" panel and needs both backends'
+    // plugin renders one "AI writing model" box and needs both backends'
     // availability to decide what to offer, and two round-trips to draw one
     // panel would only invite the two halves to disagree.
     let mlx_installed = mlx_models::discover_local_models();

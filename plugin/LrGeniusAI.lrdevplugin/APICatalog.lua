@@ -265,7 +265,7 @@ local function ensureDbMigrationsDone()
 							tostring(err or LOC("$$$/LrGeniusAI/common/UnknownError=Unknown error"))
 								.. "\n\n"
 								.. LOC(
-									"$$$/LrGeniusAI/SearchIndexAPI/ClaimPhotosRetryHint=You can try again from Plug-in Manager → LrGeniusAI → Backend Server → Claim photos for this catalog."
+									"$$$/LrGeniusAI/SearchIndexAPI/ClaimPhotosRetryHint=You can try again from Plug-in Manager → LrGeniusAI → Advanced: LrGeniusAI service → Claim photos for this catalog."
 								),
 							"critical"
 						)

@@ -3,7 +3,7 @@
 //!
 //! The choice is the backend's, not a request option, because it decides what
 //! every stored face row means: `lrg_ml::faces::Recognizer::model_id` is
-//! stamped on each row, clustering and "Find Similar Faces" only compare rows
+//! stamped on each row, clustering and "Find Similar Photos" only compare rows
 //! of the active model, and `/v1/index/unprocessed` re-queues photos whose
 //! faces another model found. So a switch is safe — nothing is mixed — but it
 //! only takes full effect once the photos with faces are indexed again (with
@@ -192,7 +192,7 @@ async fn select(State(state): State<Arc<AppState>>, body: Option<Json<Value>>) -
     if before != wanted {
         warnings.push(json!(format!(
             "Faces found with {} are set aside until their photos are indexed again with \
-             face detection on. Run Analyze & Index Photos with \"New or unprocessed photos\" \
+             face detection on. Run Tag & Describe Photos with \"New or unprocessed photos\" \
              to do that; the names you gave carry over.",
             name_of(before)
         )));

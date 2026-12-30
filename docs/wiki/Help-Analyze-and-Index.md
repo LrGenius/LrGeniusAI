@@ -1,4 +1,4 @@
-# Help: Analyze and Index
+# Help: Tag & Describe
 
 This is the task that does the actual AI work: it sends your photos to a model,
 gets keywords, titles, captions and alt text back, and builds the search index
@@ -13,13 +13,17 @@ the other features rely on.
 
 In Lightroom Classic:
 
-- `Library → Plug-in Extras → Analyze & Index Photos...`
+- `Library → Plug-in Extras → Tag & Describe Photos...`
 
-The dialog has three tabs.
+The dialog shows what a run needs: which photos, what to do with them, the AI
+model, the language, and whether you want to review each photo before saving.
+Everything else is behind **Advanced options...**, in four tabs: *Keywords*,
+*AI & Prompt*, *Context* and *Saving*. All settings are remembered. A line above
+the button says what the run does with photos that already have AI data.
 
 ---
 
-## General
+## The first dialog
 
 ### Scope
 
@@ -33,26 +37,8 @@ The dialog has three tabs.
 
 ### AI Model
 
-Picks the provider and model, plus **Temperature**, **Analysis depth**, **Max
-Tokens**, output **Language**, and **Replace ß with ss** for German output.
-
-Which of the two generation settings applies depends on the model; one that
-does not is greyed out, and a line under them says why:
-
-- **Analysis depth** (*Fast* / *Balanced* / *Thorough*) applies to the cloud
-  models that think before they answer — GPT-5 and later, the o-series,
-  Gemini 2.5 and later, and Claude — and sets how long they think. *Fast* is the default and
-  is enough for most photos; *Thorough* can help with hard cases (naming a bird
-  or a plant, reading a sign, a busy scene) but is slower and uses more tokens,
-  which the cloud providers bill. The plug-in raises the token limit for
-  thinking on its own, so a higher depth usually does not need a higher **Max
-  Tokens**.
-- **Temperature** applies to the local models — the built-in llama.cpp engine,
-  Ollama, LM Studio and an Other AI server — and to the cloud models that do
-  not reason (`gpt-4.1`, Gemini 2.x). Lower values give more consistent
-  wording. Models that reason set their own temperature (several refuse any
-  other value); Gemini 2.5 takes both settings. The models *On this Mac* (MLX)
-  use their own sampling settings, so neither setting applies to those.
+Picks the provider and model. **Language** sets the language of the texts. The
+model's own settings are under [Advanced options](#ai-model-settings).
 
 Which providers
 appear depends on what is configured in the Plug-in Manager — see
@@ -69,12 +55,13 @@ not be asked for its models (an Other AI server that cannot be reached, a
 rejected key), the reason is shown in red under the list. The model is only
 needed for metadata: embeddings, faces and species run without one.
 
-### Primary Tasks
+### What to do
 
-- **Generate AI metadata (Keywords, Title, Caption)** — the LLM pass. Which of
-  the four fields are actually produced is set on the *Metadata Options* tab.
+- **Let the AI write** — the language model pass, with one checkbox each for
+  **Keywords**, **Title**, **Caption** and **Alt Text**; see
+  [Keywords, titles, captions, alt text](#keywords-titles-captions-alt-text).
 - **Enable smart photo search** — computes the SigLIP embedding that
-  [Advanced Search](Help-Advanced-Search) and
+  [Search Photos](Help-Advanced-Search) and
   [Find Similar](Help-Find-Similar) need. Greyed out until the search model has
   been downloaded in the Plug-in Manager. It also gives each photo an
   **Aesthetic score** (1 to 9, from a model trained to judge how good a photo
@@ -95,9 +82,9 @@ needed for metadata: embeddings, faces and species run without one.
   next time you run this with face detection on them, and keep the people you named.
 - **Identify animal and plant species** — runs BioCLIP 2 and writes a
   taxonomic identification. Greyed out until the models have been downloaded
-  in the Plug-in Manager, under *On-device AI models* — one **Download AI
+  in the Plug-in Manager, under *AI on this computer* — one **Download AI
   models** button fetches everything that is missing, so there is nothing to
-  pick per feature. Two sub-options:
+  pick per feature. Two more options are under *Advanced options → Keywords*:
   - *Only where an animal or plant is detected* (on by default) — checks the
     already-computed search embedding first and skips photos with no organism
     in them. BioCLIP is a large model and most of a general photo library is
@@ -106,11 +93,16 @@ needed for metadata: embeddings, faces and species run without one.
     is all wildlife.
   - *Also write the taxonomy as keywords* (off by default) — see below.
 
+### Let me review each photo before saving
+
+Opens a window per photo with what the AI wrote; see
+[Saving](#advanced-options-saving).
+
 ### A preview for the browser search
 
 Whatever tasks you pick, every photo the run processes also gets a small preview
 (256 pixels on the long side, about 13 KB) stored beside the search index, which
-[Search (browser)](Help-Advanced-Search#search-in-your-browser) shows for each
+[Search Photos ▸ Open in Browser](Help-Advanced-Search#search-in-your-browser) shows for each
 result. It is made from the image the run reads anyway, and also when *Keep
 existing AI data* skips everything else for a photo. If one cannot be
 saved, the completion dialog lists it as a warning; the photo is indexed all the
@@ -119,14 +111,14 @@ same.
 Photos indexed before previews existed get theirs from **Help ▸ Add Missing
 Search Previews...**: choose selected photos, the current
 view or the whole catalog, and it adds a preview to every indexed photo that has
-none, from a small export of each photo, without analyzing anything again. (A run of Analyze & Index
+none, from a small export of each photo, without analyzing anything again. (A run of Tag & Describe
 that processes a photo adds one too, but *New or unprocessed photos* leaves
 these photos out, because nothing a search, a cull or a face lookup needs is
 missing.)
 
 ### Turning off AI metadata makes the rest of the run faster
 
-Unchecking **Generate AI metadata** does more than skip the language model.
+Unticking **Let the AI write** does more than skip the language model.
 With no model in the loop there is nothing that has to see one photo at a time,
 so — when *Submit original files* is on in the Plug-in Manager and the backend
 runs on this machine — the plugin hands over a group of photos per request and
@@ -155,7 +147,7 @@ actually on disk, and asks before spending the indexing time if one is not:
   processed with everything you selected.
 - **Continue without it** — indexes anyway. The photos are processed without
   that model's contribution, and the completion dialog reports it as a warning
-  naming the **Download AI models** button. Running Analyze & Index over the
+  naming the **Download AI models** button. Running Tag & Describe over the
   same photos later fills in what was skipped.
 - **Cancel** — nothing runs.
 
@@ -208,8 +200,8 @@ language. The identification itself is language-independent — this only change
 which article opens.
 
 Both fields are filled in as photos are analyzed, so photos identified before
-this feature existed have them empty; re-running *Analyze & Index* over them,
-or *Retrieve Metadata from Backend*, fills them in.
+this feature existed have them empty; re-running *Tag & Describe* over them,
+or *Restore Saved AI Metadata*, fills them in.
 
 ### The AI model is told what the classifier found
 
@@ -285,11 +277,9 @@ what keeps those cases at a coarse rank instead of a confidently wrong species.
 
 ---
 
-## Metadata Options
+## Keywords, titles, captions, alt text
 
-### Metadata Tasks
-
-One checkbox each for **Keywords**, **Title**, **Caption**, **Alt Text**.
+One checkbox each in the first dialog, under **Let the AI write**.
 
 **Caption** and **Alt Text** are two separate texts, each written into its own
 Lightroom field (*Caption* and *Alt Text* in the Metadata panel). The caption
@@ -299,6 +289,10 @@ are and how they relate. A screen reader reads both, so with both boxes ticked
 the model is asked not to repeat the caption in the alt text. Each one costs
 the model its own text, so leave the alt text off if you do not need it.
 
+---
+
+## Advanced options: Keywords
+
 ### Custom fields
 
 A custom field is a question of your own about every photo, with the answers
@@ -307,7 +301,7 @@ number on a player's shirt, the kind of room. The answer is written as a
 keyword, so you can filter and build smart collections on it.
 
 **Set the fields up.** Click *Edit...* next to **Custom fields**, or choose
-*Library → Plug-in Extras → Custom Fields...*. The page opens in your browser.
+*Help → Plug-in Extras → Custom Fields...*. The page opens in your browser.
 Fields are kept in sets, such as one for travel and one for sports; start from
 a template or from an empty set, and press **Save**. Each field has:
 
@@ -326,7 +320,7 @@ a template or from an empty set, and press **Save**. Each field has:
 you added a set while the dialog was open, press *Reload* first. To ask only
 your own questions, untick Keywords, Title, Caption and Alt Text. Photos that
 already have text are included; a photo is asked again only when it has no
-valid answer yet, or with *Regenerate all*.
+valid answer yet, or with *Create everything again*.
 
 **What is written.** The answer goes to *parent keyword > value*, under the
 top-level keyword if you use one. A new answer replaces the one LrGeniusAI
@@ -357,7 +351,7 @@ also makes the request longer; a set can have 20 fields, a list 100 values.
 - **Top-level Keyword** — nests everything generated under one keyword of your
   choosing, so AI keywords stay separable from your own. Its drop-down menu
   offers the ones you used recently, then the other top-level keywords
-  LrGeniusAI knows about; *Retrieve Metadata from Backend* shares the same list.
+  LrGeniusAI knows about; *Restore Saved AI Metadata* shares the same list.
 - **Bilingual Keywords** — additionally produces keywords in a second language.
 - **Keyword aliases** — reuses keywords already in your catalog instead of
   creating near-duplicates ("bicycle" vs "bike"): the model names synonyms for
@@ -377,6 +371,33 @@ also makes the request longer; a set can have 20 fields, a list 100 values.
   model you picked. Two kinds of keyword are never sent: the *Species* branch
   the species model writes, and the top-level keywords LrGeniusAI files its
   keywords under.
+
+---
+
+## Advanced options: AI & Prompt
+
+### AI model settings
+
+**Temperature**, **Analysis depth** and **Max Tokens**, and **Replace ß with ss**
+for German output.
+
+Which of the two generation settings applies depends on the model; one that
+does not is greyed out, and a line under them says why:
+
+- **Analysis depth** (*Fast* / *Balanced* / *Thorough*) applies to the cloud
+  models that think before they answer — GPT-5 and later, the o-series,
+  Gemini 2.5 and later, and Claude — and sets how long they think. *Fast* is the default and
+  is enough for most photos; *Thorough* can help with hard cases (naming a bird
+  or a plant, reading a sign, a busy scene) but is slower and uses more tokens,
+  which the cloud providers bill. The plug-in raises the token limit for
+  thinking on its own, so a higher depth usually does not need a higher **Max
+  Tokens**.
+- **Temperature** applies to the local models — the built-in llama.cpp engine,
+  Ollama, LM Studio and an Other AI server — and to the cloud models that do
+  not reason (`gpt-4.1`, Gemini 2.x). Lower values give more consistent
+  wording. Models that reason set their own temperature (several refuse any
+  other value); Gemini 2.5 takes both settings. The models *On this Mac* (MLX)
+  use their own sampling settings, so neither setting applies to those.
 
 ### Instructions / Prompt
 
@@ -458,9 +479,7 @@ re-offer, and it leaves the templates you deleted deleted.
 
 ---
 
-## Context & Save
-
-### AI Context
+## Advanced options: Context
 
 Extra information sent alongside the photo to improve accuracy:
 
@@ -508,12 +527,16 @@ Extra information sent alongside the photo to improve accuracy:
 - **Ask for context before each batch** — opens a dialog where you can type
   context for the upcoming photos by hand
 
+---
+
+## Advanced options: Saving
+
 ### Catalog Integration
 
 - **Write generated data to Lightroom catalog** — off means results are stored
-  in the backend only, and you apply them later with *Retrieve Metadata from
-  Backend*.
-- **Review/Edit each photo before saving** — opens a validation dialog per
+  in the backend only, and you apply them later with *Help →
+  Plug-in Extras → Restore Saved AI Metadata...*.
+- **Let me review each photo before saving** (in the first dialog) — opens a validation dialog per
   photo. A species identification appears there too, read-only (there is
   nothing to reword in a taxonomic name) with its own *Save species* tickbox.
   **Discard** and **Cancel** now drop the species along with everything else —
@@ -528,14 +551,14 @@ Extra information sent alongside the photo to improve accuracy:
   shown, and **Discard** removes only what the run generated. Warnings are listed however the run
   ends: a run you stop from the progress bar, and one in which every photo
   failed, now show what the run had already found as well.
-- **Import metadata from catalog before indexing** — pushes the metadata you
+- **First read titles, captions and keywords from the catalog** — pushes the metadata you
   already have into the backend first, so the AI does not overwrite it blindly.
 
 ### Data Handling
 
-- **Mode: Regenerate all (overwrite existing AI data)** vs **Keep existing AI
+- **Mode: Create everything again, replacing existing AI data** vs **Keep existing AI
   data, only add what is missing** (default).
-- **Write: Append to existing values instead of replacing** — adds the new text
+- **Write: Add to existing titles and captions instead of replacing them** — adds the new text
   below what is already in the field rather than overwriting it.
 
 **Photos that have only some of the text.** Suppose your photos have keywords
@@ -550,8 +573,8 @@ you ticked, and asks before it sends anything:
 
 A field counts as missing only when it is empty both in LrGeniusAI's index and
 in Lightroom, so a title you typed yourself is never generated over. Generated
-keywords are added to the ones a photo has. With *Import metadata from catalog
-before indexing* ticked, keywords you already have in Lightroom count as
+keywords are added to the ones a photo has. With *First read titles, captions and
+keywords from the catalog* ticked, keywords you already have in Lightroom count as
 keywords, and none are generated for that photo.
 
 Keeping existing data also protects your edits in Lightroom: text the run did
@@ -561,7 +584,7 @@ not generate is written only into fields that are empty there.
 
 ## Related tasks
 
-- **Retrieve Metadata from Backend** — apply stored results to the catalog
+- **Restore Saved AI Metadata** — apply stored results to the catalog
   later, or after a failed write.
 - **Import Metadata from Catalog** — one-way sync of your Lightroom metadata
   into the backend database. The top-level keyword is left out of the keywords

@@ -20,7 +20,7 @@ a catalog between a Mac and a PC, since each machine needs its own download.
 
 LrGeniusAI is released for Apple silicon Macs and 64-bit Windows, and its
 backend as Docker images for Linux (amd64 and arm64). The engine follows the
-backend, not Lightroom: a Mac whose Backend Server URL points at a Docker image
+backend, not Lightroom: a Mac whose Backend server URL points at a Docker image
 or a PC gets the llama.cpp box, since MLX can only run on a backend on this
 Mac. The default Docker image has no local engine; the `-vulkan` and `-cuda` ones
 run llama.cpp on the Docker host's GPU — see
@@ -31,14 +31,15 @@ run llama.cpp on the Docker host's GPU — see
 ## 1. Download a model
 
 1. Open `File → Plug-in Manager → LrGeniusAI`.
-2. Scroll to **AI model (on this computer)**. It carries one box: **Local AI
-   Model — MLX (Apple silicon)** on a Mac whose backend runs on that Mac,
-   **Local AI Model — llama.cpp** on Windows and for a backend elsewhere.
+2. Scroll to **AI on this computer** and its **AI writing model** box. It offers
+   MLX models on a Mac whose backend runs on that Mac, and llama.cpp models on
+   Windows and for a backend elsewhere. (New installation? The Setup Wizard's
+   **Download Everything Recommended** does this step for you.)
 3. Pick an entry from the dropdown and click **Download**. The list shows the
    approximate download size; the models are several gigabytes, so this takes a
    while on a slow connection.
 4. When the download finishes, the **Installed** line lists the model.
-5. In *Analyze & Index Photos*, choose the model from the **AI Model**
+5. In *Tag & Describe Photos*, choose the model from the **AI Model**
    dropdown — it appears as `On this Mac · <model>` (MLX) or
    `On this PC · <model>` (llama.cpp). When the download finishes, the
    plug-in also offers to make it the model for AI metadata right away.
@@ -180,7 +181,7 @@ processes one photo at a time.
   every keyword into an object rather than a plain string, and small local
   models handle that structure badly — measured on Gemma 4 E4B, the same photo
   produced 19 keywords with plain strings and *zero* with the object form. The
-  Analyze & Index dialog warns when you combine them.
+  Tag & Describe dialog warns when you combine them.
 - **Leave Catalog vocabulary on Automatic.** Automatic does not send your
   catalog's keywords to models on this computer. Five hundred of them are most
   of what a photo's request carries, and a small model copies from the list

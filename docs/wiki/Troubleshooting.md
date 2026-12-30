@@ -34,13 +34,13 @@ Several features run their own model on the backend machine: smart photo
 search (SigLIP2), photo quality scoring, species identification (BioCLIP 2),
 face detection, and the eye and expression analysis culling uses. None of them
 ships with the installer — you fetch them once from *Plug-in Manager →
-LrGeniusAI → **On-device AI models*** → **Download AI models**, which is also
+LrGeniusAI → **AI on this computer*** → **Download AI models**, which is also
 where their readiness is reported. A few GB in total.
 
-- **Symptom:** *Enable smart photo search* or *Identify animal and plant species* is greyed out in the Analyze & Index dialog, an indicator under *On-device AI models* stays red, or indexing reports `species: model not downloaded`.
+- **Symptom:** *Enable smart photo search* or *Identify animal and plant species* is greyed out in the Tag & Describe dialog, an indicator under *AI on this computer* stays red, or indexing reports `species: model not downloaded`.
 - **Resolution:**
   1. Click **Download AI models** and leave the progress bar running. It fetches only what is missing, so it is safe to press again after a failed attempt — an installation that already has some of the models downloads only the others.
-  2. If some models arrive and others do not, the dialog at the end (*Not all AI models could be downloaded*) names each model that is still missing and why. Each model downloads on its own, so one that cannot be fetched no longer holds the others back: every model the dialog does not name is ready to use. Press **Download AI models** again later to fetch the rest; *All AI models are ready* under *On-device AI models* turns green once the last one is in.
+  2. If some models arrive and others do not, the dialog at the end (*Not all AI models could be downloaded*) names each model that is still missing and why. Each model downloads on its own, so one that cannot be fetched no longer holds the others back: every model the dialog does not name is ready to use. Press **Download AI models** again later to fetch the rest; *All AI models are ready* under *AI on this computer* turns green once the last one is in.
   3. Check your internet connection **on the machine running the backend**, not the one running Lightroom. If they are different machines, the models must be downloaded on the server.
   4. Make sure the backend has write permission to its model cache: `~/.cache/lrgenius/models/`, or `%USERPROFILE%\.cache\lrgenius\models\` on Windows. It is the home directory of the account the *backend* runs as, which is not necessarily yours if you installed it as a service.
   5. Read the reason given for each missing model before retrying; it is also in the backend log. A 404 (*"the release may not exist yet"*) means that model's files could not be found on GitHub, not that anything is wrong with your setup. It typically happens to a model a newer version has just added, before its files are published. The other models work in the meantime; try again later.
@@ -91,7 +91,7 @@ If you are using cloud providers (Gemini, ChatGPT, Anthropic) or an Other AI ser
 
 - **Symptom:** "Unauthorized", 401/403 HTTP errors, or "Gemini API not configured" despite entering a key.
 - **Resolution:**
-  1. Paste the key again in *Plug-in Manager → Optional AI providers*, copied directly from the provider dashboard. The field shows dots instead of the key, so pasting it fresh is the way to be sure it is right; surrounding spaces are removed when you save.
+  1. Paste the key again in *Plug-in Manager → Cloud AI and other servers*, copied directly from the provider dashboard. The field shows dots instead of the key, so pasting it fresh is the way to be sure it is right; surrounding spaces are removed when you save.
   2. Ensure the key has not expired and has sufficient billing quota attached.
   3. For Gemini: make sure the Gemini API is enabled in your Google Cloud project.
   4. For Anthropic: the task's model list shows why the key was not accepted (rejected, no credit left) right under the picker. Anthropic keys go in the **Anthropic key** field — not the Other AI server, where `https://api.anthropic.com/v1` fails with *"HTTP 400 (anthropic-version: header is required)"*.
@@ -106,7 +106,7 @@ The backend can run models itself, in two independent engines: `llamacpp`
 llama.cpp on Windows — so you only ever see the section that applies. See
 [Local AI Models](Help-Local-AI-Models) for the full guide.
 
-- **Symptom:** The **Local AI Model** section says *"This backend does not
+- **Symptom:** The *AI on this computer* section says *"This backend does not
   support MLX"*.
   - **Resolution:** Expected on Windows, where the section is llama.cpp instead
     and offers the same model families as GGUF. On macOS it means a build
@@ -167,16 +167,16 @@ Local AI models can take significantly longer than cloud APIs, especially withou
 
 - **Symptom:** Analysis completes without errors but no keywords/title/caption appear in Lightroom.
 - **Resolution:**
-  1. In the Analyze & Index dialog, confirm **Generate AI metadata** is enabled.
-  2. With **Keep existing AI data** selected, text a photo already has is not generated again. If a photo has only some of the text, the run asks whether to fill in the empty fields; choose **Fill in empty fields**. Select **Regenerate all** to force a fresh run.
+  1. In the Tag & Describe dialog, make sure **Let the AI write** and the texts you want under it are ticked.
+  2. With **Keep existing AI data** selected, text a photo already has is not generated again. If a photo has only some of the text, the run asks whether to fill in the empty fields; choose **Fill in empty fields**. Select **Create everything again** (*Advanced options → Saving*) to force a fresh run.
   3. Check that **Apply to Lightroom catalog** (or equivalent write option) is enabled — without it, metadata is generated on the backend but never written to Lightroom.
-  4. After generation, you can always use *Retrieve Metadata from Backend* to pull generated data back into Lightroom manually.
+  4. After generation, you can always use *Restore Saved AI Metadata* to pull generated data back into Lightroom manually.
 
 ---
 
 ### 11. Search Returns No Results
 
-- **Symptom:** Advanced Search runs but the results collection is empty or sparse.
+- **Symptom:** Search Photos runs but the results collection is empty or sparse.
 - **Resolution:**
   1. Make sure photos were indexed with **Create search embeddings** enabled.
   2. Set the Lightroom collection sort order to **Custom Order** — without this, best matches are not sorted to the top.
@@ -252,7 +252,7 @@ failures are about the style profile, not about models or prompts.
 - **Resolution:**
   1. Ensure the plugin and backend are the **same version** (see [Version Mismatch](#pluginbackend-version-mismatch)).
   2. Check that the backend has write access to the configured data directory.
-  3. If the path was changed in a previous version, verify the new path in *Plug-in Manager → Backend Server*.
+  3. If the path was changed in a previous version, verify the new path in *Plug-in Manager → Advanced: LrGeniusAI service*.
   4. As a last resort, create a **DB backup** first (*Plug-in Manager → Download DB backup*), then let the backend re-initialize with a fresh database.
 
 ---

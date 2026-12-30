@@ -526,7 +526,7 @@ async fn search(
                         warnings.push(format!(
                             "{outdated} photo(s) were analyzed with an earlier AI search model \
                              and could only be searched by keywords, titles and captions. Run \
-                             'Analyze & Index Photos' on them again to include them."
+                             'Tag & Describe Photos' on them again to include them."
                         ));
                     }
                     let (kept, missed) = select_semantic(candidates, n_results, strictness);
@@ -637,7 +637,7 @@ async fn search(
         if unscored > 0 {
             warnings.push(format!(
                 "{unscored} photo(s) in scope have no aesthetic score from the current model, so \
-                 they are not in these results. Run 'Analyze & Index Photos' on them to score \
+                 they are not in these results. Run 'Tag & Describe Photos' on them to score \
                  them."
             ));
         }
@@ -674,7 +674,7 @@ async fn search(
     if dropped.no_score > 0 {
         warnings.push(format!(
             "{} matching photo(s) have no aesthetic score from the current model and were left \
-             out by the minimum aesthetic score. Run 'Analyze & Index Photos' on them to score \
+             out by the minimum aesthetic score. Run 'Tag & Describe Photos' on them to score \
              them.",
             dropped.no_score
         ));
@@ -682,7 +682,7 @@ async fn search(
     if dropped.no_genre > 0 {
         warnings.push(format!(
             "{} matching photo(s) have no genre yet and were left out by the genre filter. Run \
-             'Analyze & Index Photos' with smart photo search on them.",
+             'Tag & Describe Photos' with smart photo search on them.",
             dropped.no_genre
         ));
     }
@@ -691,7 +691,7 @@ async fn search(
             "{} matching photo(s) could not be judged for {} and were left out. A face too small \
              or turned too far cannot be read. One analysed before the eye and expression model \
              was on disk can: choose 'Prepare now' in 'Cull Similar Photos' for those photos, or \
-             run 'Analyze & Index Photos' with face detection, after \"Download AI models\" in \
+             run 'Tag & Describe Photos' with face detection, after \"Download AI models\" in \
              Plug-in Manager.",
             dropped.no_face_state,
             restrictions.expression.describe()
@@ -711,7 +711,7 @@ async fn search(
         if unscored > 0 {
             warnings.push(format!(
                 "{unscored} matching photo(s) have no aesthetic score from the current model, so \
-                 they come last. Run 'Analyze & Index Photos' on them to score them."
+                 they come last. Run 'Tag & Describe Photos' on them to score them."
             ));
         }
     }

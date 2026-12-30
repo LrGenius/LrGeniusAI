@@ -1,4 +1,4 @@
--- Search and Find Similar Images.
+-- Search and Find Similar Photos.
 -- Part of SearchIndexAPI; the request code it uses is in APISearchIndex.lua.
 
 -- `quality_sort` used to be the second parameter. `/search` never read it —

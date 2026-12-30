@@ -18,6 +18,7 @@ globals = {
     "Util",
     "AiProviders",
     "ErrorHandler",
+    "FindSimilarFaces",
     "IndexCleanup",
     "Info",
     "UpdateCheck",
