@@ -2,6 +2,7 @@
 //! OpenAI REST API (`/v1/chat/completions`, `/v1/models`) rather than
 //! the `openai` Python SDK.
 
+use std::cmp::Reverse;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -35,23 +36,46 @@ const CACHE_TTL: Duration = Duration::from_secs(3600);
 /// provider offers accepts the new name, so we always send that one.
 const TOKEN_LIMIT_FIELD: &str = "max_completion_tokens";
 
-/// GPT-5 and the o-series are reasoning models: they accept only the
-/// default temperature, they take a `reasoning_effort`, and they spend
-/// part of the completion budget on hidden reasoning tokens.
-fn is_reasoning_model(model: &str) -> bool {
-    ["gpt-5", "o1", "o3", "o4"]
-        .iter()
-        .any(|prefix| model.starts_with(prefix))
+/// The model for text requests that name none: OpenAI's cheapest current
+/// model, and its replacement for the retired `gpt-4.1`.
+const DEFAULT_TEXT_MODEL: &str = "gpt-6-luna";
+
+/// The oldest GPT version offered for photos.
+const OLDEST_VERSION: (u32, u32) = (4, 1);
+
+/// `(major, minor)` of a `gpt-…` id: `gpt-6.3-astra` is `(6, 3)`,
+/// `gpt-6-luna` `(6, 0)`. `None` for ids without a plain version number
+/// (`gpt-4o`, `gpt-image-…`, the o-series).
+fn gpt_version(model: &str) -> Option<(u32, u32)> {
+    let version = model.strip_prefix("gpt-")?.split('-').next()?;
+    match version.split_once('.') {
+        Some((major, minor)) => Some((major.parse().ok()?, minor.parse().ok()?)),
+        None => Some((version.parse().ok()?, 0)),
+    }
+}
+
+/// GPT-5 and later and the o-series are reasoning models: they accept only
+/// the default temperature, they take a `reasoning_effort`, and they spend
+/// part of the completion budget on hidden reasoning tokens. Read from the
+/// version, so that the next generation is not taken for `gpt-4.1`.
+pub(crate) fn is_reasoning_model(model: &str) -> bool {
+    gpt_version(model).is_some_and(|(major, _)| major >= 5)
+        || ["o1", "o3", "o4"]
+            .iter()
+            .any(|prefix| model.starts_with(prefix))
 }
 
 /// Fill in the tuning knobs every chat call shares: the completion-token
-/// cap (under the name the model accepts — see [`TOKEN_LIMIT_FIELD`]), a
-/// temperature the model will not reject, and reasoning effort.
+/// cap (under the name the model accepts — see [`TOKEN_LIMIT_FIELD`]), the
+/// temperature, and reasoning effort.
 ///
 /// A reasoning model gets the plug-in's Analysis depth as its
 /// `reasoning_effort`, and room for that reasoning on top of the user's Max
 /// Tokens: the hidden reasoning tokens come out of the same budget as the
-/// answer. Returns the limit actually sent.
+/// answer. It gets no temperature, as OpenAI asks for models that require the
+/// default. `low`, `medium` and `high` are the levels every reasoning model
+/// takes; `none` and `minimal` are a 400 on some GPT-6 models. Returns the
+/// limit actually sent.
 fn apply_model_tuning(
     body: &mut Value,
     model: &str,
@@ -60,7 +84,6 @@ fn apply_model_tuning(
     max_tokens: u32,
 ) -> u32 {
     let limit = if is_reasoning_model(model) {
-        body["temperature"] = json!(1.0);
         body["reasoning_effort"] = json!(effort.as_str());
         max_tokens.saturating_add(effort.thinking_headroom())
     } else {
@@ -78,14 +101,13 @@ fn length_error(model: &str, max_tokens: u32) -> String {
     );
     if is_reasoning_model(model) {
         msg.push_str(
-            " GPT-5 and o-series models also spend part of that budget on internal reasoning (the limit above already includes extra room for it); a lower Analysis depth leaves more of it for the answer.",
+            " Models that reason (GPT-5 and later, the o-series) also spend part of that budget on internal reasoning (the limit above already includes extra room for it); a lower Analysis depth leaves more of it for the answer.",
         );
     }
     msg
 }
 
-const ALLOWED_PREFIXES: [&str; 2] = ["gpt-4.1", "gpt-5"];
-const BLOCKED_SUBSTRINGS: [&str; 9] = [
+const BLOCKED_SUBSTRINGS: [&str; 11] = [
     "-instruct",
     "-audio",
     "-realtime",
@@ -95,25 +117,26 @@ const BLOCKED_SUBSTRINGS: [&str; 9] = [
     "-moderation",
     "-codex",
     "-chat",
+    "-cyber",
+    "-healthcare",
 ];
-const EXCLUDED_IDS: [&str; 1] = ["chatgpt-4o-latest"];
-const EXCLUDED_PREFIXES: [&str; 1] = ["o1-mini"];
 
 fn snapshot_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"-(\d{4}-\d{2}-\d{2}|\d{4})$").unwrap())
 }
 
-fn family_rank(model_id: &str) -> i32 {
-    for (i, prefix) in ["gpt-5", "gpt-4.1", "gpt-4o", "o4", "o3"]
-        .iter()
-        .enumerate()
-    {
-        if model_id.starts_with(prefix) {
-            return i as i32;
-        }
-    }
-    99
+/// The ids of `/v1/models` that can describe a photo, newest version first.
+/// Chosen by version rather than by a list of families, so a new generation
+/// shows up without a release.
+fn photo_models<'a>(ids: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut models: Vec<&str> = ids
+        .filter(|id| gpt_version(id).is_some_and(|v| v >= OLDEST_VERSION))
+        .filter(|id| !BLOCKED_SUBSTRINGS.iter().any(|s| id.contains(s)))
+        .filter(|id| !snapshot_re().is_match(id))
+        .collect();
+    models.sort_by_key(|id| (Reverse(gpt_version(id)), *id));
+    models.into_iter().map(str::to_string).collect()
 }
 
 type ModelCache = std::collections::HashMap<String, (Instant, Vec<String>)>;
@@ -154,7 +177,7 @@ impl OpenAiProvider {
         system_prompt: &str,
         user_prompt: &str,
     ) -> Option<String> {
-        let model = model.unwrap_or("gpt-4.1");
+        let model = model.unwrap_or(DEFAULT_TEXT_MODEL);
         let mut body = json!({
             "model": model,
             "messages": [
@@ -446,8 +469,8 @@ impl OpenAiProvider {
         }
     }
 
-    /// Port of `list_available_models`: fetch `/v1/models`, apply the
-    /// vision-family allowlist + blocklist, cache 1h per api_key.
+    /// Port of `list_available_models`: fetch `/v1/models`, keep the
+    /// models that can describe a photo ([`photo_models`]), cache 1h per api_key.
     pub async fn list_available_models(&self) -> Vec<String> {
         if self.api_key.is_empty() {
             return Vec::new();
@@ -481,17 +504,10 @@ impl OpenAiProvider {
             return Vec::new();
         };
 
-        let mut filtered: Vec<String> = data
-            .iter()
-            .filter_map(|m| m.get("id").and_then(Value::as_str))
-            .filter(|id| ALLOWED_PREFIXES.iter().any(|p| id.starts_with(p)))
-            .filter(|id| !EXCLUDED_IDS.contains(id))
-            .filter(|id| !EXCLUDED_PREFIXES.iter().any(|p| id.starts_with(p)))
-            .filter(|id| !BLOCKED_SUBSTRINGS.iter().any(|s| id.contains(s)))
-            .filter(|id| !snapshot_re().is_match(id))
-            .map(str::to_string)
-            .collect();
-        filtered.sort_by(|a, b| family_rank(a).cmp(&family_rank(b)).then(a.cmp(b)));
+        let filtered = photo_models(
+            data.iter()
+                .filter_map(|m| m.get("id").and_then(Value::as_str)),
+        );
 
         if !filtered.is_empty() {
             let mut cache = model_cache().lock().await;
@@ -527,36 +543,68 @@ mod tests {
     use super::*;
 
     #[test]
-    fn model_filter_keeps_vision_families_and_drops_snapshots_and_blocked() {
-        let ids = vec![
+    fn model_list_keeps_photo_models_newest_first() {
+        let ids = [
             "gpt-4.1",
             "gpt-4.1-mini",
             "gpt-4.1-2025-04-14",
+            "gpt-4.1-audio",
             "gpt-4o",
+            "gpt-4-turbo",
             "gpt-5",
             "gpt-5-chat",
+            "gpt-5.4-mini",
+            "gpt-5.4-mini-2026-03-17",
+            "gpt-5.6-terra",
+            "gpt-6-cyber",
+            "gpt-6-luna",
+            "gpt-6-luna-healthcare",
+            "gpt-6.1-terra",
+            "gpt-6.2-cyber",
+            "gpt-6.2-sol",
+            "gpt-6.3-astra",
+            "gpt-image-2.6-flare",
+            "gpt-live-1.2",
+            "gpt-realtime-2.1",
+            "gpt-transcribe",
             "chatgpt-4o-latest",
             "o1-mini",
-            "gpt-4.1-audio",
         ];
-        let filtered: Vec<&str> = ids
-            .into_iter()
-            .filter(|id| ALLOWED_PREFIXES.iter().any(|p| id.starts_with(p)))
-            .filter(|id| !EXCLUDED_IDS.contains(id))
-            .filter(|id| !EXCLUDED_PREFIXES.iter().any(|p| id.starts_with(p)))
-            .filter(|id| !BLOCKED_SUBSTRINGS.iter().any(|s| id.contains(s)))
-            .filter(|id| !snapshot_re().is_match(id))
-            .collect();
-        // gpt-5 itself is a legitimate standalone model (only "gpt-5-chat"
-        // is blocked via the "-chat" substring).
-        assert_eq!(filtered, vec!["gpt-4.1", "gpt-4.1-mini", "gpt-5"]);
+        assert_eq!(
+            photo_models(ids.into_iter()),
+            [
+                "gpt-6.3-astra",
+                "gpt-6.2-sol",
+                "gpt-6.1-terra",
+                "gpt-6-luna",
+                "gpt-5.6-terra",
+                "gpt-5.4-mini",
+                "gpt-5",
+                "gpt-4.1",
+                "gpt-4.1-mini",
+            ]
+        );
+    }
+
+    #[test]
+    fn versions_decide_which_models_reason() {
+        assert_eq!(gpt_version("gpt-6.3-astra"), Some((6, 3)));
+        assert_eq!(gpt_version("gpt-6-luna"), Some((6, 0)));
+        assert_eq!(gpt_version("gpt-4o"), None);
+        for model in ["gpt-5-mini", "gpt-6-luna", "gpt-6.3-astra", "gpt-7", "o3"] {
+            assert!(is_reasoning_model(model), "{model}");
+        }
+        for model in ["gpt-4.1", "gpt-4.1-mini", "gpt-4o"] {
+            assert!(!is_reasoning_model(model), "{model}");
+        }
+        assert!(is_reasoning_model(DEFAULT_TEXT_MODEL));
     }
 
     #[test]
     fn body_sends_max_completion_tokens_not_the_rejected_max_tokens() {
         // Issue #324: GPT-5 answers `max_tokens` with "Unsupported
         // parameter ... Use 'max_completion_tokens' instead".
-        for model in ["gpt-5-mini", "gpt-4.1", "o3"] {
+        for model in ["gpt-6-luna", "gpt-5-mini", "gpt-4.1", "o3"] {
             let mut body = json!({"model": model});
             let sent = apply_model_tuning(&mut body, model, 0.2, ReasoningEffort::Low, 1234);
             assert_eq!(body["max_completion_tokens"], json!(sent), "{model}");
@@ -565,19 +613,21 @@ mod tests {
     }
 
     #[test]
-    fn reasoning_models_get_default_temperature_and_the_chosen_effort() {
-        for effort in [
-            ReasoningEffort::Low,
-            ReasoningEffort::Medium,
-            ReasoningEffort::High,
-        ] {
-            let mut body = json!({});
-            let sent = apply_model_tuning(&mut body, "gpt-5.6-luna", 0.2, effort, 2048);
-            assert_eq!(body["temperature"], json!(1.0));
-            assert_eq!(body["reasoning_effort"], json!(effort.as_str()));
-            // The reasoning comes out of the same budget as the answer.
-            assert_eq!(sent, 2048 + effort.thinking_headroom());
-            assert_eq!(body["max_completion_tokens"], json!(sent));
+    fn reasoning_models_get_no_temperature_and_the_chosen_effort() {
+        for model in ["gpt-5.6-luna", "gpt-6-luna", "gpt-6.3-astra"] {
+            for effort in [
+                ReasoningEffort::Low,
+                ReasoningEffort::Medium,
+                ReasoningEffort::High,
+            ] {
+                let mut body = json!({});
+                let sent = apply_model_tuning(&mut body, model, 0.2, effort, 2048);
+                assert!(body.get("temperature").is_none(), "{model}");
+                assert_eq!(body["reasoning_effort"], json!(effort.as_str()));
+                // The reasoning comes out of the same budget as the answer.
+                assert_eq!(sent, 2048 + effort.thinking_headroom());
+                assert_eq!(body["max_completion_tokens"], json!(sent));
+            }
         }
 
         // A model that does not reason keeps the user's temperature and
@@ -598,12 +648,5 @@ mod tests {
         // Reasoning models burn part of the same budget invisibly, so the
         // advice to raise the limit needs that context.
         assert!(length_error("gpt-5-mini", 2048).contains("internal reasoning"));
-    }
-
-    #[test]
-    fn family_rank_orders_newest_first() {
-        assert!(family_rank("gpt-5") < family_rank("gpt-4.1"));
-        assert!(family_rank("gpt-4.1") < family_rank("gpt-4o"));
-        assert_eq!(family_rank("unknown-model"), 99);
     }
 }

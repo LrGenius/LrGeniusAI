@@ -25,7 +25,7 @@ browser page ──fetch + event stream, chat token──► lrg-chat routes (/v
      ├ LocalChatModel ─► LocalEngine::chat                └► LrGeniusMcp — the same tools as /mcp
      │    ├ lrg-llama (worker thread, llguidance)              ├ index tools ─► REST routes in-process
      │    └ lrg-mlx ─► lrgenius-mlx sidecar (XGrammar)         └ Lightroom tools ─► agent bridge ─► plugin
-     └ cloud_chat: OpenAiChat · AnthropicChat · GeminiChat ─► the provider's API
+     └ cloud_chat: OpenAiResponsesChat · OpenAiChat · AnthropicChat · GeminiChat ─► the provider's API
 ```
 
 | Where | What |
@@ -115,23 +115,29 @@ re-serialized without indentation, and only the last two photos stay pixels.
 ## Cloud models and AI servers
 
 These call tools the way their APIs do (`cloud_chat.rs`), so none of the
-grammar above applies. Three formats cover every provider:
+grammar above applies. Four formats cover every provider:
 
-* **OpenAI's Chat Completions** (`OpenAiChat`) — OpenAI, LM Studio, Ollama at
+* **OpenAI's Responses** (`OpenAiResponsesChat`) — OpenAI itself. From GPT-5.4
+  on, its Chat Completions takes tools only with reasoning off, which GPT-6 Sol
+  and Astra do not allow. Requests go out with `store: false`, so
+  OpenAI keeps no response to continue from and the reasoning travels encrypted
+  with the conversation; a photo rides in the `function_call_output` itself. No temperature is sent, and
+  tools say `strict: false`, since strict mode would make every optional
+  argument required.
+* **OpenAI's Chat Completions** (`OpenAiChat`) — LM Studio, Ollama at
   its `/v1` endpoint, and the user's own server. A `tool` message takes text
-  only, so a photo a tool returned follows in a user message. OpenAI itself
-  gets `max_completion_tokens` and no temperature (its reasoning models reject
-  one); servers get `max_tokens` and the chat's temperature.
+  only, so a photo a tool returned follows in a user message. The limit goes as
+  `max_tokens`, with the chat's temperature.
 * **Anthropic's Messages** (`AnthropicChat`) — the system prompt and the
   conversation up to its last block are marked for prompt caching, so a turn
   pays full price only for what is new.
 * **Gemini's `generateContent`** (`GeminiChat`) — tools as
   `parametersJsonSchema`, and every `functionResponse` carries the id and name
-  of the call it answers, which Gemini 3 needs to pair them.
+  of the call it answers, which Gemini 3 and later need to pair them.
 
-**A turn goes back as its API wrote it.** Claude's thinking blocks and
-Gemini's thought signatures must return unchanged with the tool results, and
-the neutral parts cannot carry them. So a turn keeps its API's own form
+**A turn goes back as its API wrote it.** Claude's thinking blocks,
+Gemini's thought signatures and OpenAI's encrypted reasoning must return
+unchanged with the tool results, and the neutral parts cannot carry them. So a turn keeps its API's own form
 (`ChatPart::Native`), the same adapter sends that back, and every other model
 ignores it.
 

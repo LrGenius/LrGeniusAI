@@ -23,28 +23,32 @@ Choose based on:
 
 Configure in *Plug-in Manager → Optional AI providers → Google Gemini key*. Models exposed today:
 
-- `gemini-2.5-flash-lite` — cheapest and fastest; good for bulk keywording.
-- `gemini-2.5-flash` — balanced default for analyze-and-index runs.
-- `gemini-2.5-pro` — highest 2.5-tier quality; use for tricky scenes or when
-  description quality matters more than throughput.
-- `gemini-3-flash-preview`, `gemini-3.1-flash-lite-preview`,
-  `gemini-3.1-pro-preview` — latest preview tier. Expect higher quality and
-  better instruction following, but preview pricing/quotas can change.
+- `gemini-3.5-flash-lite` — cheapest and fastest; good for bulk keywording.
+- `gemini-3.8-flash` — balanced default for analyze-and-index runs.
+- `gemini-helium`, `gemini-4-hydrogen` — the fast Gemini 4 models.
+- `gemini-4-neon` — a step up in quality and price; use for tricky scenes or
+  when description quality matters more than throughput.
+- `gemini-4-carbon` — Google's strongest and most expensive model, built for
+  long reasoning; rarely worth it for describing photos.
+
+Google retired `gemini-2.5-pro` and `gemini-2.5-flash` on 1 December 2026:
+requests for them are answered by `gemini-3.8-flash` and
+`gemini-3.5-flash-lite`. Pick one of those directly.
 
 How much a Gemini model thinks follows **Analysis depth** in the Analyze &
-Index dialog: every Gemini 3 model (`gemini-3-*`, `gemini-3.x-*`) gets the
-matching thinking level (*Fast* = `low`, *Balanced* = `medium`, *Thorough* =
-`high`), and `gemini-2.5-*` a thinking budget (the smallest the model takes at
-*Fast*, 2048 tokens at *Balanced*, the model's own choice at *Thorough*).
-Thinking tokens count against the token limit, so the backend adds room for
-them on top of **Max Tokens** (4096 / 8192 / 16384 tokens by depth) whenever
-the model thinks; they are billed as output and included in the token totals
-the server logs. A Gemini 3 model that does not offer *Balanced* is asked again
-at *Thorough*, and the run says so.
+Index dialog: every model from Gemini 3 on (`gemini-3.x-*`, `gemini-4-*`,
+`gemini-helium`) gets the matching thinking level (*Fast* = `low`, *Balanced* =
+`medium`, *Thorough* = `high`), and `gemini-2.5-*` a thinking budget (the
+smallest the model takes at *Fast*, 2048 tokens at *Balanced*, the model's own
+choice at *Thorough*). Thinking tokens count against the token limit, so the
+backend adds room for them on top of **Max Tokens** (4096 / 8192 / 16384 tokens
+by depth) whenever the model thinks; they are billed as output and included in
+the token totals the server logs. A model that does not offer *Balanced* is
+asked again at *Thorough*, and the run says so.
 
-Gemini 3 is sent no temperature: Google asks for its default there, and lower
-values can make it repeat itself. The **Temperature** slider still applies to
-`gemini-2.5-*`.
+Models from Gemini 3 on are sent no temperature: the newer ones ignore it, and
+on Gemini 3 lower values than Google's default can make the model repeat
+itself. The **Temperature** slider still applies to `gemini-2.5-*`.
 
 If a Gemini model reports that it stopped because the token limit was reached,
 raise Max Tokens to 4096 or higher. If the same photo keeps failing at a higher
@@ -61,22 +65,27 @@ picked up by running Analyze & Index again with **New or unprocessed photos**.
 
 Configure in *Plug-in Manager → Optional AI providers → OpenAI key*. Models exposed:
 
-- `gpt-4.1` — proven vision quality; the safe baseline.
-- `gpt-5-nano`, `gpt-5-mini`, `gpt-5` — current GPT-5 tier; pick `nano`/`mini`
-  for batch jobs and `gpt-5` for higher-fidelity descriptions.
-- `gpt-5.4-nano`, `gpt-5.4-mini`, `gpt-5.4`, `gpt-5.4-pro` — newest GPT-5.4
-  tier; `gpt-5.4-pro` is the highest-quality option but the most expensive.
+- `gpt-6-luna` — by far the cheapest; good for bulk keywording.
+- `gpt-6.1-terra` — balanced default for analyze-and-index runs.
+- `gpt-6.2-sol` — higher-fidelity descriptions.
+- `gpt-6.3-astra` — OpenAI's flagship, and the most expensive.
 
-Note: GPT-5 and GPT-5.4 models ignore the **Temperature** slider. Their
+The list shows every GPT model from 4.1 on that your key can use, so newer ones
+appear without a plugin update, and older GPT-5 models stay listed for as long
+as OpenAI serves them. Do not start with `gpt-4.1` or `gpt-4.1-mini`: OpenAI
+shuts them down on 14 January 2027 and names `gpt-6-luna` as the replacement.
+`gpt-5.1` and `gpt-5.4-nano` follow on 1 April 2027.
+
+Note: GPT-5 and later models ignore the **Temperature** slider. Their
 `reasoning_effort` follows **Analysis depth** instead (*Fast* = `low`,
 *Balanced* = `medium`, *Thorough* = `high`). `gpt-4.1` does not reason: it
 uses the temperature and ignores Analysis depth.
 
-GPT-5 models spend part of the token limit on internal reasoning before
-writing a single word of the answer, so the backend adds room for it on top of
-**Max Tokens** (4096 / 8192 / 16384 tokens by depth). If a GPT-5 model still
-reports that it stopped because the token limit was reached, lower Analysis
-depth or raise Max Tokens.
+Models that reason spend part of the token limit on it before writing a single
+word of the answer, so the backend adds room for it on top of **Max Tokens**
+(4096 / 8192 / 16384 tokens by depth). If such a model still reports that it
+stopped because the token limit was reached, lower Analysis depth or raise Max
+Tokens.
 
 ### Anthropic Claude
 
@@ -86,9 +95,9 @@ list is not curated: it shows every Claude model your key can use that reads
 photos and supports structured outputs, as Anthropic's own model list reports
 them, so new Claude models appear without a plugin update. As a starting point:
 
-- `claude-haiku-4-5` — fastest and cheapest; good for bulk keywording.
-- `claude-sonnet-5-5` — balanced default for analyze-and-index runs.
-- `claude-opus-5-5` — highest description quality of the three.
+- `claude-haiku-5-5` — fastest and cheapest; good for bulk keywording.
+- `claude-sonnet-5-6` — balanced default for analyze-and-index runs.
+- `claude-opus-5-6` — highest description quality of the three.
 
 This uses Anthropic's own API, not its OpenAI-compatible endpoint. Entering
 `https://api.anthropic.com/v1` as the *Other AI server* does not work: that
@@ -115,7 +124,7 @@ What the backend does for you:
   price. This only kicks in once that part is long enough (roughly 500–4,000
   tokens, depending on the model).
 - **Safety filter.** If a model declines a photo, the task reports it with
-  Anthropic's reason. For the newest models (Opus 5.5, Opus 5, Sonnet 5.5,
+  Anthropic's reason. For some models (Opus 5.5, Opus 5, Sonnet 5.5,
   Fable 5/5.1) the request lets Anthropic retry a declined photo on the model
   it recommends; the photo is then indexed and the task tells you which model
   answered.
@@ -220,9 +229,9 @@ the server's name, e.g. `OpenRouter · google/gemini-2.5-flash`. See
 
 | Workflow                              | Suggested first try                              |
 | ------------------------------------- | ------------------------------------------------ |
-| Cheap bulk keywording (cloud)         | `gemini-2.5-flash-lite`, `gpt-5-nano` or `claude-haiku-4-5` |
-| Balanced default (cloud)              | `gemini-2.5-flash`, `gpt-5-mini` or `claude-sonnet-5-5`     |
-| Best description quality (cloud)      | `gemini-2.5-pro`, `gpt-5.4`, `gpt-5.4-pro` or `claude-opus-5-5` |
+| Cheap bulk keywording (cloud)         | `gemini-3.5-flash-lite`, `gpt-6-luna` or `claude-haiku-5-5` |
+| Balanced default (cloud)              | `gemini-3.8-flash`, `gpt-6.1-terra` or `claude-sonnet-5-6` |
+| Best description quality (cloud)      | `gemini-4-neon`, `gpt-6.2-sol` or `claude-opus-5-6` |
 | Privacy-first, simplest setup         | Built-in `llamacpp` with Gemma 4 E4B             |
 | Apple Silicon, local                  | Built-in `mlx` with Gemma 4 E4B (E2B if 8–16 GB) |
 | Windows with any discrete GPU, local  | Built-in `llamacpp` (Vulkan) with Gemma 4 E4B    |

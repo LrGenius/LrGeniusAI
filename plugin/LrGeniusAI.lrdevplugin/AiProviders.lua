@@ -70,8 +70,8 @@ end
 -- samples on its own settings.
 --
 -- The model checks mirror the backend's (`is_reasoning_model` in openai.rs,
--- `thinking_config` and `is_gemini_3` in gemini.rs), so a model the backend
--- does not recognise is treated the same way on both sides.
+-- `thinking_config` and `takes_thinking_level` in gemini.rs), so a new model
+-- generation is treated the same way on both sides.
 local LOCAL_SAMPLING = { llamacpp = true, ollama = true, lmstudio = true, openai_compatible = true }
 local CLOUD = { chatgpt = true, gemini = true, anthropic = true }
 
@@ -79,17 +79,26 @@ local function startsWith(text, prefix)
 	return string.sub(text, 1, #prefix) == prefix
 end
 
+-- GPT-5 and later, and the o-series.
 local function openAiReasons(model)
-	for _, prefix in ipairs({ "gpt-5", "o1", "o3", "o4" }) do
-		if startsWith(model, prefix) then
-			return true
-		end
+	local rest = string.match(model, "^gpt%-(.*)$")
+	if rest then
+		-- "6.3-astra", "6-luna", "5"; not "4o".
+		local major = string.match(rest .. "-", "^(%d+)[%.%-]")
+		return major ~= nil and tonumber(major) >= 5
 	end
-	return false
+	return startsWith(model, "o1") or startsWith(model, "o3") or startsWith(model, "o4")
 end
 
-local function isGemini3(model)
-	return startsWith(model, "gemini-3-") or startsWith(model, "gemini-3.")
+-- Gemini 3 and later. A model named without a version (gemini-helium) is a
+-- current one.
+local function geminiTakesThinkingLevel(model)
+	local rest = string.match(model, "^gemini%-(.*)$")
+	if not rest then
+		return false
+	end
+	local major = string.match(rest .. "-", "^(%d+)[%.%-]")
+	return major == nil or tonumber(major) >= 3
 end
 
 local GEMINI_25_THINKING = { ["gemini-2.5-pro"] = true, ["gemini-2.5-flash"] = true, ["gemini-2.5-flash-lite"] = true }
@@ -106,7 +115,7 @@ function AiProviders.appliesTemperature(key)
 	elseif provider == "chatgpt" then
 		return not openAiReasons(model or "")
 	elseif provider == "gemini" then
-		return not isGemini3(model or "")
+		return not geminiTakesThinkingLevel(model or "")
 	end
 	return false
 end
@@ -123,7 +132,7 @@ function AiProviders.appliesReasoningEffort(key)
 	elseif provider == "chatgpt" then
 		return openAiReasons(model or "")
 	elseif provider == "gemini" then
-		return isGemini3(model or "") or GEMINI_25_THINKING[model] == true
+		return geminiTakesThinkingLevel(model or "") or GEMINI_25_THINKING[model] == true
 	end
 	return false
 end

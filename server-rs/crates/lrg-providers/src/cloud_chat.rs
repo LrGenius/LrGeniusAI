@@ -1,12 +1,16 @@
 //! The agent chat on cloud models and AI servers, through each API's own tool
 //! calling — where [`crate::local_chat`] has to make do with a grammar.
 //!
-//! Three wire formats cover every provider the chat offers:
+//! Four wire formats cover every provider the chat offers:
 //!
-//! * **OpenAI's Chat Completions** ([`OpenAiChat`]): OpenAI itself, LM Studio,
-//!   Ollama (at its `/v1` endpoint) and the user's own AI server. Tool results
-//!   go back as `tool` messages, which take text only, so a photo a tool
-//!   returned follows in a user message.
+//! * **OpenAI's Responses** ([`OpenAiResponsesChat`]): OpenAI itself. Its Chat
+//!   Completions takes no tools from GPT-5.4 on unless reasoning is off, and
+//!   GPT-6 Sol and Astra cannot turn it off. It is told to store no
+//!   response, so the model's turn goes back as it came, encrypted reasoning included.
+//! * **OpenAI's Chat Completions** ([`OpenAiChat`]): the servers that copy it —
+//!   LM Studio, Ollama (at its `/v1` endpoint) and the user's own AI server.
+//!   Tool results go back as `tool` messages, which take text only, so a photo
+//!   a tool returned follows in a user message.
 //! * **Anthropic's Messages** ([`AnthropicChat`]): a turn with tool calls is
 //!   sent back exactly as it came ([`NativeTurn`]), since its thinking blocks
 //!   must return unchanged; the system prompt and the conversation so far are
@@ -31,6 +35,7 @@ use crate::chat::{
     ChatTurn, NativeTurn, ToolCall, ToolResult,
 };
 use crate::ollama::DEFAULT_BASE_URL as DEFAULT_OLLAMA;
+use crate::openai::is_reasoning_model;
 use crate::openai_compatible::{ServerUrl, DEFAULT_LMSTUDIO_HOST as DEFAULT_LMSTUDIO};
 use crate::provider::ProviderSelection;
 
@@ -106,13 +111,7 @@ pub fn build_chat_model(
                 "The OpenAI API key is not set. Enter it under Plug-in Manager \
                                  → Optional AI providers.",
             )?;
-            Ok(Arc::new(OpenAiChat::new(
-                &format!("{OPENAI_API}/chat/completions"),
-                Some(key),
-                model,
-                "OpenAI",
-                true,
-            )))
+            Ok(Arc::new(OpenAiResponsesChat::new(OPENAI_API, key, model)))
         }
         "lmstudio" => {
             let url = ServerUrl::parse(&base(&selection.lmstudio_base_url, DEFAULT_LMSTUDIO))?;
@@ -121,7 +120,6 @@ pub fn build_chat_model(
                 None,
                 model,
                 "LM Studio",
-                false,
             )))
         }
         "ollama" => {
@@ -132,7 +130,6 @@ pub fn build_chat_model(
                 None,
                 model,
                 "Ollama",
-                false,
             )))
         }
         "openai_compatible" => {
@@ -152,7 +149,6 @@ pub fn build_chat_model(
                 key,
                 model,
                 &label,
-                false,
             )))
         }
         other => Err(format!("The chat cannot use the provider '{other}'.")),
@@ -368,35 +364,24 @@ fn u32_at(value: &Value, pointer: &str) -> u32 {
 // OpenAI Chat Completions
 // ---------------------------------------------------------------------------
 
-/// OpenAI, LM Studio, Ollama and the user's own AI server.
+/// LM Studio, Ollama and the user's own AI server.
 pub struct OpenAiChat {
     client: reqwest::Client,
     url: String,
     api_key: Option<String>,
     model: String,
     label: String,
-    /// OpenAI itself: `max_completion_tokens`, and no temperature, which its
-    /// reasoning models reject. Other servers get `max_tokens` and the
-    /// chat's temperature.
-    official: bool,
 }
 
 impl OpenAiChat {
     #[must_use]
-    pub fn new(
-        url: &str,
-        api_key: Option<String>,
-        model: &str,
-        label: &str,
-        official: bool,
-    ) -> Self {
+    pub fn new(url: &str, api_key: Option<String>, model: &str, label: &str) -> Self {
         OpenAiChat {
             client: http_client(),
             url: url.to_string(),
             api_key,
             model: model.to_string(),
             label: label.to_string(),
-            official,
         }
     }
 
@@ -499,12 +484,8 @@ impl OpenAiChat {
                 })
                 .collect();
         }
-        if self.official {
-            body["max_completion_tokens"] = json!(request.max_tokens + THINKING_HEADROOM);
-        } else {
-            body["max_tokens"] = json!(request.max_tokens + SERVER_HEADROOM);
-            body["temperature"] = json!(request.temperature);
-        }
+        body["max_tokens"] = json!(request.max_tokens + SERVER_HEADROOM);
+        body["temperature"] = json!(request.temperature);
         body
     }
 
@@ -625,6 +606,245 @@ impl ChatModel for OpenAiChat {
             }
         }
         self.parse(&answer)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// OpenAI Responses
+// ---------------------------------------------------------------------------
+
+/// OpenAI's own models through its Responses API.
+pub struct OpenAiResponsesChat {
+    client: reqwest::Client,
+    api: String,
+    api_key: String,
+    model: String,
+}
+
+impl OpenAiResponsesChat {
+    #[must_use]
+    pub fn new(api: &str, api_key: String, model: &str) -> Self {
+        OpenAiResponsesChat {
+            client: http_client(),
+            api: api.trim_end_matches('/').to_string(),
+            api_key,
+            model: model.to_string(),
+        }
+    }
+
+    fn body(&self, request: &ChatRequest) -> Value {
+        let reasons = is_reasoning_model(&self.model);
+        let mut input: Vec<Value> = Vec::new();
+        for message in with_recent_images(&request.messages) {
+            input.extend(match message.role {
+                // A model that does not reason cannot take the reasoning items
+                // another one left in the turn.
+                ChatRole::Assistant => native_content(&message, "openai")
+                    .filter(|_| reasons)
+                    .unwrap_or_else(|| responses_assistant(&message)),
+                ChatRole::User => responses_user(&message),
+            });
+        }
+        let mut body = json!({
+            "model": self.model,
+            "instructions": request.system,
+            "input": input,
+            "store": false,
+            "max_output_tokens": request.max_tokens + THINKING_HEADROOM,
+        });
+        if reasons {
+            // With no response stored at OpenAI, the reasoning has to travel with
+            // the conversation.
+            body["include"] = json!(["reasoning.encrypted_content"]);
+        }
+        if !request.tools.is_empty() {
+            body["tools"] = request
+                .tools
+                .iter()
+                .map(|tool| {
+                    json!({
+                        "type": "function",
+                        "name": tool.name,
+                        "description": tool.description,
+                        "parameters": portable_tool_schema(&tool.input_schema),
+                        // Left out, the API tries strict mode, which would
+                        // make every optional argument required.
+                        "strict": false,
+                    })
+                })
+                .collect();
+        }
+        body
+    }
+
+    fn parse(answer: &Value) -> Result<ChatTurn, String> {
+        let output = answer["output"].as_array().cloned().unwrap_or_default();
+        let mut text = Vec::new();
+        let mut refusal = None;
+        let mut reasoning = Vec::new();
+        let mut tool_calls = Vec::new();
+        for item in &output {
+            match item["type"].as_str() {
+                Some("message") => {
+                    for part in item["content"].as_array().into_iter().flatten() {
+                        if let Some(t) = part["text"].as_str() {
+                            text.push(t.to_string());
+                        } else if let Some(r) = part["refusal"].as_str() {
+                            refusal = Some(r.to_string());
+                        }
+                    }
+                }
+                Some("reasoning") => reasoning.extend(
+                    item["summary"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|s| s["text"].as_str().map(str::to_string)),
+                ),
+                Some("function_call") => tool_calls.push(ToolCall {
+                    id: call_id(item["call_id"].as_str(), tool_calls.len() + 1),
+                    name: item["name"].as_str().unwrap_or_default().to_string(),
+                    // A broken one goes to the tool as no arguments, and the
+                    // tool says what is missing.
+                    arguments: item["arguments"]
+                        .as_str()
+                        .and_then(|raw| serde_json::from_str(raw).ok())
+                        .unwrap_or_else(|| Value::Object(Map::new())),
+                }),
+                _ => {}
+            }
+        }
+        let text = text.join("\n").trim().to_string();
+        let cut_off = answer
+            .pointer("/incomplete_details/reason")
+            .and_then(Value::as_str);
+        if text.is_empty() && tool_calls.is_empty() {
+            return Err(match (cut_off, refusal) {
+                (_, Some(refusal)) => format!("OpenAI declined to answer this ({refusal})."),
+                (Some("max_output_tokens"), _) => {
+                    "OpenAI ran out of room before it answered. Ask for less at once.".to_string()
+                }
+                (Some("content_filter"), _) => "OpenAI declined to answer this.".to_string(),
+                _ => match answer.pointer("/error/message").and_then(Value::as_str) {
+                    Some(error) => format!("OpenAI could not answer ({error}). Try again."),
+                    None => "OpenAI sent an empty answer. Try again.".to_string(),
+                },
+            });
+        }
+        if cut_off == Some("max_output_tokens") && !tool_calls.is_empty() {
+            return Err(
+                "OpenAI ran out of room in the middle of a step. Ask for less at once.".to_string(),
+            );
+        }
+        let reasoning = reasoning.join("\n").trim().to_string();
+        Ok(ChatTurn {
+            reasoning: (!reasoning.is_empty()).then_some(reasoning),
+            text,
+            tool_calls,
+            input_tokens: u32_at(answer, "/usage/input_tokens"),
+            output_tokens: u32_at(answer, "/usage/output_tokens"),
+            native: Some(NativeTurn {
+                api: "openai",
+                content: output,
+            }),
+        })
+    }
+}
+
+fn input_image(mime_type: &str, data: &[u8]) -> Value {
+    json!({
+        "type": "input_image",
+        "image_url": format!("data:{mime_type};base64,{}", base64(data)),
+    })
+}
+
+/// A turn rebuilt from neutral parts — only when another model wrote it.
+fn responses_assistant(message: &ChatMessage) -> Vec<Value> {
+    message
+        .parts
+        .iter()
+        .filter_map(|part| match part {
+            ChatPart::Text(text) if !text.is_empty() => {
+                Some(json!({"role": "assistant", "content": text}))
+            }
+            ChatPart::ToolCall(call) => Some(json!({
+                "type": "function_call",
+                "call_id": call.id,
+                "name": call.name,
+                "arguments": call.arguments.to_string(),
+            })),
+            _ => None,
+        })
+        .collect()
+}
+
+fn responses_user(message: &ChatMessage) -> Vec<Value> {
+    let mut items: Vec<Value> = tool_results(message)
+        .map(|result| {
+            let text = if result.is_error {
+                format!("Error: {}", result.text)
+            } else {
+                result.text.clone()
+            };
+            let mut output = vec![json!({"type": "input_text", "text": text})];
+            output.extend(
+                result
+                    .images
+                    .iter()
+                    .map(|image| input_image(&image.mime_type, &image.data)),
+            );
+            json!({
+                "type": "function_call_output",
+                "call_id": result.call_id,
+                "output": output,
+            })
+        })
+        .collect();
+    let content: Vec<Value> = message
+        .parts
+        .iter()
+        .filter_map(|part| match part {
+            ChatPart::Text(text) if !text.is_empty() => {
+                Some(json!({"type": "input_text", "text": text}))
+            }
+            ChatPart::Image(image) => Some(input_image(&image.mime_type, &image.data)),
+            _ => None,
+        })
+        .collect();
+    if !content.is_empty() {
+        items.push(json!({"role": "user", "content": content}));
+    }
+    items
+}
+
+#[async_trait]
+impl ChatModel for OpenAiResponsesChat {
+    fn name(&self) -> String {
+        format!("{} (OpenAI)", self.model)
+    }
+
+    fn context_window(&self) -> Option<u32> {
+        Some(CLOUD_BUDGET)
+    }
+
+    fn supports_images(&self) -> bool {
+        true
+    }
+
+    async fn complete(
+        &self,
+        request: &ChatRequest,
+        _deltas: Option<ChatDeltas>,
+    ) -> Result<ChatTurn, String> {
+        let url = format!("{}/responses", self.api);
+        let answer = post_json(
+            || self.client.post(&url).bearer_auth(&self.api_key),
+            &self.body(request),
+            "OpenAI",
+            true,
+        )
+        .await?;
+        Self::parse(&answer)
     }
 }
 

@@ -53,19 +53,19 @@ pub enum ChatPart {
     ToolCall(ToolCall),
     ToolResult(ToolResult),
     /// The turn as the API that produced it wrote it, for that API alone to
-    /// send back unchanged: Anthropic's thinking blocks and Gemini's thought
-    /// signatures must come back exactly as given, and the neutral parts
-    /// beside it cannot carry them. Every other model ignores it.
+    /// send back unchanged: Anthropic's thinking blocks, Gemini's thought
+    /// signatures and OpenAI's encrypted reasoning must come back exactly as
+    /// given, and the neutral parts beside it cannot carry them. Every other model ignores it.
     Native(NativeTurn),
 }
 
 /// See [`ChatPart::Native`].
 #[derive(Debug, Clone)]
 pub struct NativeTurn {
-    /// Which adapter wrote it (`"anthropic"`, `"gemini"`).
+    /// Which adapter wrote it (`"anthropic"`, `"gemini"`, `"openai"`).
     pub api: &'static str,
     /// Its own representation of the turn: Anthropic's content blocks,
-    /// Gemini's parts.
+    /// Gemini's parts, OpenAI's output items.
     pub content: Vec<Value>,
 }
 
