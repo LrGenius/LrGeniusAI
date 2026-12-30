@@ -106,8 +106,8 @@ echo "==> submitting to the notary service (this can take a few minutes)"
 if ! xcrun notarytool submit "$UPLOAD_ZIP" "${NOTARY_AUTH[@]}" --wait; then
     echo
     echo "Submission was not accepted. Get the details with:"
-    echo "    xcrun notarytool history ${NOTARY_AUTH[*]}"
-    echo "    xcrun notarytool log <submission-id> ${NOTARY_AUTH[*]}"
+    echo "    xcrun notarytool history <the same credentials>"
+    echo "    xcrun notarytool log <submission-id> <the same credentials>"
     die "notarization failed."
 fi
 

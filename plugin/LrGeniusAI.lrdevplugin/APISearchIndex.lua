@@ -564,13 +564,14 @@ function SearchIndexAPI.condenseMessages(messages)
 end
 
 ---
--- Builds a URL with optional query parameters.
+-- Builds a URL with optional query parameters. Encodes the values, so callers
+-- pass them as they are.
 --
 function SearchIndexAPI._buildUrlWithParams(baseUrl, params)
 	local queryParts = {}
 	for key, value in pairs(params) do
 		if value ~= nil then
-			table.insert(queryParts, key .. "=" .. tostring(value))
+			table.insert(queryParts, key .. "=" .. SearchIndexAPI._urlEncode(value))
 		end
 	end
 

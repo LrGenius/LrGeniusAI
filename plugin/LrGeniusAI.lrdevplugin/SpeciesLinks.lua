@@ -75,7 +75,7 @@ function SpeciesLinks.currentLanguage()
 	if type(configured) == "string" and configured ~= "" and configured ~= "auto" then
 		return SpeciesLinks.wikiLang(configured)
 	end
-	local ok, lang = pcall(function()
+	local ok, lang = LrTasks.pcall(function()
 		return LrLocalization.currentLanguage()
 	end)
 	if ok and type(lang) == "string" and lang ~= "" then

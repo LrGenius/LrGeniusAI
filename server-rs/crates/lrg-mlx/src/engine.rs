@@ -3,7 +3,9 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout};
@@ -38,29 +40,27 @@ pub struct EngineInfo {
     pub supports_vision: bool,
 }
 
-/// The live connection. Held behind a mutex so that one request completes
-/// before the next is written — the sidecar serves strictly in order.
-///
-/// `stdin` is an `Option` purely so [`Drop`] can take it: dropping the handle
-/// is what closes the pipe, and closing the pipe is how the sidecar is told to
-/// exit. There is no way to swap a `ChildStdin` for a placeholder.
-struct Connection {
-    stdin: Option<ChildStdin>,
-    stdout: BufReader<ChildStdout>,
-    child: Child,
-}
+/// How long the sidecar may say nothing at all before it counts as hung.
+/// Reading weights off a slow disk and decoding a photo to a long answer both
+/// take minutes; a model that is still working after this is not coming back.
+const LOAD_SILENCE: Duration = Duration::from_secs(15 * 60);
+/// Per photo of a batch, which is answered in one piece.
+const PHOTO_SILENCE: Duration = Duration::from_secs(10 * 60);
 
-impl Connection {
-    /// The write half, or a clear error if [`Drop`] has already closed it.
-    fn stdin(&mut self) -> Result<&mut ChildStdin, MlxError> {
-        self.stdin
-            .as_mut()
-            .ok_or_else(|| MlxError::Sidecar("the sidecar connection is closed".to_string()))
-    }
+/// The sidecar's pipes. Held behind a mutex so that one request completes
+/// before the next is written — the sidecar serves strictly in order.
+struct Connection {
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
 }
 
 pub struct MlxEngine {
-    connection: Mutex<Connection>,
+    connection: Arc<Mutex<Connection>>,
+    /// Apart from the pipes, so that [`Drop`] can end the process while an
+    /// abandoned exchange still holds those.
+    child: Arc<StdMutex<Child>>,
+    /// Set once the sidecar is gone or stopped making sense; never cleared.
+    broken: Arc<AtomicBool>,
     next_id: AtomicU64,
     info: EngineInfo,
 }
@@ -120,11 +120,12 @@ impl MlxEngine {
             .ok_or_else(|| MlxError::Sidecar("sidecar stdout was not piped".to_string()))?;
 
         let mut engine = MlxEngine {
-            connection: Mutex::new(Connection {
-                stdin: Some(stdin),
+            connection: Arc::new(Mutex::new(Connection {
+                stdin,
                 stdout: BufReader::new(stdout),
-                child,
-            }),
+            })),
+            child: Arc::new(StdMutex::new(child)),
+            broken: Arc::new(AtomicBool::new(false)),
             next_id: AtomicU64::new(1),
             info: EngineInfo {
                 model_path: config.model_dir.display().to_string(),
@@ -135,13 +136,18 @@ impl MlxEngine {
 
         let model_dir = config.model_dir.display().to_string();
         let response = engine
-            .call(Request {
-                id: 0, // replaced by `call`
-                op: "load",
-                model_dir: Some(&model_dir),
-                requests: None,
-                chat: None,
-            })
+            .call(
+                Request {
+                    id: 0, // replaced by `call`
+                    op: "load",
+                    model_dir: Some(&model_dir),
+                    requests: None,
+                    chat: None,
+                },
+                None,
+                Vec::new(),
+                LOAD_SILENCE,
+            )
             .await?;
 
         if !response.ok {
@@ -174,6 +180,13 @@ impl MlxEngine {
         &self.info
     }
 
+    /// Whether the sidecar can still answer. An engine that cannot must be
+    /// dropped and loaded again.
+    #[must_use]
+    pub fn is_usable(&self) -> bool {
+        !self.broken.load(Ordering::Relaxed)
+    }
+
     /// Generate for a batch of photos.
     ///
     /// Each entry gets its own `Result` so one undecodable photo does not sink
@@ -192,8 +205,8 @@ impl MlxEngine {
             return Ok(Vec::new());
         }
 
-        // Pixels are staged on disk; the guards delete them when this call
-        // returns, whether it succeeded or not.
+        // Pixels are staged on disk; the guards delete them once the sidecar
+        // has answered, whether it succeeded or not.
         let mut staged = Vec::new();
         let mut specs = Vec::with_capacity(requests.len());
         for request in requests {
@@ -221,15 +234,19 @@ impl MlxEngine {
 
         let count = specs.len();
         let response = self
-            .call(Request {
-                id: 0,
-                op: "generate",
-                model_dir: None,
-                requests: Some(specs),
-                chat: None,
-            })
+            .call(
+                Request {
+                    id: 0,
+                    op: "generate",
+                    model_dir: None,
+                    requests: Some(specs),
+                    chat: None,
+                },
+                None,
+                staged,
+                PHOTO_SILENCE.saturating_mul(u32::try_from(count).unwrap_or(u32::MAX)),
+            )
             .await?;
-        drop(staged);
 
         if !response.ok {
             return Err(MlxError::Inference(response.error.unwrap_or_else(|| {
@@ -256,7 +273,7 @@ impl MlxEngine {
     /// decodes it.
     ///
     /// Dropping the returned future does not stop the sidecar: it finishes
-    /// the answer, and the next request waits for that and skips the lines.
+    /// the answer, and the next request waits for that.
     ///
     /// # Errors
     /// Reports a photo that cannot be staged, a failed generation, or a
@@ -283,7 +300,7 @@ impl MlxEngine {
         }
 
         let response = self
-            .call_streaming(
+            .call(
                 Request {
                     id: 0,
                     op: "chat",
@@ -296,10 +313,11 @@ impl MlxEngine {
                         temperature: request.temperature,
                     }),
                 },
-                deltas.as_ref(),
+                deltas,
+                staged,
+                PHOTO_SILENCE,
             )
             .await?;
-        drop(staged);
 
         if !response.ok {
             return Err(MlxError::Inference(response.error.unwrap_or_else(|| {
@@ -313,20 +331,20 @@ impl MlxEngine {
         output_of(result, "the MLX model could not answer")
     }
 
-    async fn call(&self, request: Request<'_>) -> Result<Response, MlxError> {
-        self.call_streaming(request, None).await
-    }
-
-    /// Write one request and read replies until the matching id comes back,
-    /// handing `delta` lines for it to `deltas` on the way.
+    /// Send one request and wait for its answer, handing `delta` lines for it
+    /// to `deltas` on the way. `staged` is kept until the sidecar is done with
+    /// the files, `silence` is how long it may take between two lines.
     ///
-    /// Holding the connection lock for the whole exchange is what makes the
-    /// correlation safe: no other request can interleave, so a line with a
-    /// different id belongs to a request whose caller stopped waiting.
-    async fn call_streaming(
+    /// The exchange runs in a task of its own. A caller that goes away — a
+    /// closed page, a cancelled run — would otherwise stop it between the two
+    /// halves of a line, and every request after that would read or write the
+    /// wrong half.
+    async fn call(
         &self,
         mut request: Request<'_>,
-        deltas: Option<&UnboundedSender<String>>,
+        deltas: Option<UnboundedSender<String>>,
+        staged: Vec<StagedImage>,
+        silence: Duration,
     ) -> Result<Response, MlxError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         request.id = id;
@@ -334,27 +352,67 @@ impl MlxEngine {
             .map_err(|e| MlxError::Sidecar(format!("could not encode request: {e}")))?;
         line.push('\n');
 
-        let mut connection = self.connection.lock().await;
-        let stdin = connection.stdin()?;
-        stdin
-            .write_all(line.as_bytes())
+        let connection = self.connection.clone();
+        let child = self.child.clone();
+        let broken = self.broken.clone();
+        let exchange = tokio::spawn(async move {
+            let mut connection = connection.lock().await;
+            let answer = connection
+                .exchange(id, &line, deltas.as_ref(), silence, &child)
+                .await;
+            if answer.is_err() {
+                broken.store(true, Ordering::Relaxed);
+                // Hung or out of step: nothing it says from here on can be
+                // trusted, and it holds gigabytes.
+                let _ = child.lock().unwrap().start_kill();
+            }
+            drop(staged);
+            answer
+        });
+        exchange
             .await
+            .map_err(|e| MlxError::Sidecar(format!("the exchange with it failed: {e}")))?
+    }
+}
+
+impl Connection {
+    /// Write one request and read replies until the matching id comes back.
+    ///
+    /// Holding the connection for the whole exchange is what makes the
+    /// correlation safe: no other request can interleave. Any error here means
+    /// the connection is unusable; a request that merely failed is an answer.
+    async fn exchange(
+        &mut self,
+        id: u64,
+        line: &str,
+        deltas: Option<&UnboundedSender<String>>,
+        silence: Duration,
+        child: &StdMutex<Child>,
+    ) -> Result<Response, MlxError> {
+        let write = async {
+            self.stdin.write_all(line.as_bytes()).await?;
+            self.stdin.flush().await
+        };
+        tokio::time::timeout(silence, write)
+            .await
+            .map_err(|_| MlxError::Sidecar("it does not take requests any more".to_string()))?
             .map_err(|e| MlxError::Sidecar(format!("writing to the sidecar failed: {e}")))?;
-        stdin
-            .flush()
-            .await
-            .map_err(|e| MlxError::Sidecar(format!("flushing to the sidecar failed: {e}")))?;
 
         loop {
             let mut reply = String::new();
-            let read =
-                connection.stdout.read_line(&mut reply).await.map_err(|e| {
-                    MlxError::Sidecar(format!("reading from the sidecar failed: {e}"))
-                })?;
+            let read = tokio::time::timeout(silence, self.stdout.read_line(&mut reply))
+                .await
+                .map_err(|_| {
+                    MlxError::Sidecar(format!(
+                        "no answer for {} minutes, so it was stopped",
+                        silence.as_secs() / 60
+                    ))
+                })?
+                .map_err(|e| MlxError::Sidecar(format!("reading from the sidecar failed: {e}")))?;
             if read == 0 {
                 // EOF: the sidecar exited. Reap it so the exit status makes it
                 // into the log instead of leaving a zombie.
-                let status = connection.child.try_wait().ok().flatten();
+                let status = child.lock().unwrap().try_wait().ok().flatten();
                 return Err(MlxError::Sidecar(match status {
                     Some(status) => format!("the sidecar exited ({status})"),
                     None => "the sidecar closed its output".to_string(),
@@ -369,7 +427,9 @@ impl MlxEngine {
                     reply.trim().chars().take(200).collect::<String>()
                 ))
             })?;
-            if response.id == id {
+            // 0 is no request's id: the sidecar could not read the one it was
+            // sent, and only this one is under way.
+            if response.id == id || (response.id == 0 && !response.ok) {
                 match response.delta {
                     Some(delta) => {
                         if let Some(deltas) = deltas {
@@ -380,28 +440,21 @@ impl MlxEngine {
                 }
                 continue;
             }
-            // An abandoned chat streams a line per piece of text; one warning
-            // each would bury the log.
-            if response.delta.is_none() {
-                log::warn!(
-                    "Ignoring an MLX sidecar reply for request {} while awaiting {id}",
-                    response.id
-                );
-            }
+            log::warn!(
+                "Ignoring an MLX sidecar reply for request {} while awaiting {id}",
+                response.id
+            );
         }
     }
 }
 
 impl Drop for MlxEngine {
     fn drop(&mut self) {
-        // Closing stdin is the shutdown signal: the sidecar's read loop sees
-        // EOF and returns. Then kill unconditionally as a backstop, because a
-        // process wedged inside a Metal decode will not reach its read loop,
-        // and leaving it alive would hold gigabytes of weights resident long
-        // after the model was supposedly unloaded.
-        let connection = self.connection.get_mut();
-        drop(connection.stdin.take());
-        if let Err(e) = connection.child.start_kill() {
+        // Killed rather than only told to go by closing its stdin: a process
+        // wedged inside a Metal decode does not reach its read loop, and
+        // leaving it alive would hold gigabytes of weights resident long after
+        // the model was supposedly unloaded.
+        if let Err(e) = self.child.lock().unwrap().start_kill() {
             log::debug!("MLX sidecar was already gone: {e}");
         }
     }

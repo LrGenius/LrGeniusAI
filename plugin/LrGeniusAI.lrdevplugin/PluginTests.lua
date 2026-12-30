@@ -387,8 +387,15 @@ test("develop settings apply relatively and are restored", function(ctx)
 		settings = { Exposure2012 = 0.25 },
 		relative = true,
 	})
-	local changed = command(ctx, "get_develop_settings", { photo_id = id, keys = { "Exposure2012" } })
+	-- Restored whatever happens in between, then the failure goes on.
+	local readOk, changed = LrTasks.pcall(command, ctx, "get_develop_settings", {
+		photo_id = id,
+		keys = { "Exposure2012" },
+	})
 	command(ctx, "apply_develop_settings", { photo_ids = { id }, settings = { Exposure2012 = original } })
+	if not readOk then
+		error(changed, 0)
+	end
 	assertTrue(math.abs(changed.settings.Exposure2012 - (original + 0.25)) < 0.001, "exposure went up by 0.25")
 
 	-- The snapshots the two calls left behind.

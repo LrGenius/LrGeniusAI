@@ -132,10 +132,8 @@ async fn start_session(State(state): State<Arc<AppState>>, mut multipart: Multip
         filename,
         fields,
     } = form.into_single_photo();
-    if let Some(db_path) = fields.get("db_path") {
-        if let Err(e) = state.ensure_db_path(db_path).await {
-            log::error!("Auto-bind to db_path {db_path} failed: {e}");
-        }
+    if let Some(refused) = crate::middleware::bind_from_fields(&state, &fields).await {
+        return refused;
     }
     let (Some(image), [photo_id]) = (image_bytes, photo_ids.as_slice()) else {
         return error(
@@ -151,6 +149,7 @@ async fn start_session(State(state): State<Arc<AppState>>, mut multipart: Multip
         Ok(v) => v,
         Err(e) => return error(StatusCode::BAD_REQUEST, e),
     };
+    state.edit_sessions.purge_idle();
     let model = match chat_model_for(&state, &fields).await {
         Ok(model) => model,
         Err(e) => return error(StatusCode::BAD_REQUEST, e),

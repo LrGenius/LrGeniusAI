@@ -31,7 +31,7 @@ a Lightroom computer that has none, with no cloud account.
   slower. The default image plus a cloud provider or an
   [Other AI server](Help-Other-AI-Server) is usually the better choice there.
 
-`latest` follows the newest release. To stay on one, use its version instead:
+`latest` follows the newest release (never a beta). To stay on one, use its version instead:
 `v1.2.3`, `v1.2.3-vulkan`, `v1.2.3-cuda`.
 
 > [!NOTE]

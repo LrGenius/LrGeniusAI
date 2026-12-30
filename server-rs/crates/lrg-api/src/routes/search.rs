@@ -493,7 +493,7 @@ async fn search(
         // judgeable, so the metadata half neither repeats nor recounts them.
         let mut semantic_ids: HashSet<String> = HashSet::new();
         if semantic_siglip {
-            match state.siglip.embed_text(std::slice::from_ref(term)) {
+            match crate::cpu::heavy(|| state.siglip.embed_text(std::slice::from_ref(term))) {
                 Ok(mut batch) => {
                     let mut query_vec = batch.remove(0);
                     lrg_ml::siglip::l2_normalize(&mut query_vec);
@@ -502,10 +502,17 @@ async fn search(
                         Ok(r) => r,
                         Err(e) => return server_error(e),
                     };
+                    let mut outdated = 0usize;
                     let candidates: Vec<(ScoredResult, Judgement)> = records
                         .iter()
                         .filter(|r| meta::has_embedding(&r.metadata))
                         .filter(|r| in_scope(&r.id, &r.metadata))
+                        .filter(|r| {
+                            let old =
+                                meta::embedding_is_outdated(&r.metadata, lrg_ml::siglip::MODEL_ID);
+                            outdated += usize::from(old);
+                            !old
+                        })
                         .filter_map(|r| {
                             let v = r.vector.as_ref()?;
                             let scored = ScoredResult {
@@ -515,6 +522,13 @@ async fn search(
                             Some((scored, restrictions.judge(&r.metadata)))
                         })
                         .collect();
+                    if outdated > 0 {
+                        warnings.push(format!(
+                            "{outdated} photo(s) were analyzed with an earlier AI search model \
+                             and could only be searched by keywords, titles and captions. Run \
+                             'Analyze & Index Photos' on them again to include them."
+                        ));
+                    }
                     let (kept, missed) = select_semantic(candidates, n_results, strictness);
                     semantic_results = kept;
                     semantic_ids = semantic_results

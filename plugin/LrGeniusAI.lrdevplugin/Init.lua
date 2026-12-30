@@ -350,7 +350,13 @@ LrTasks.startAsyncTask(function()
 	--     OnboardingWizard.show()
 	-- end
 
-	if SearchIndexAPI.startServer() then
+	local started, startErr = SearchIndexAPI.startServer()
+	if not started and startErr then
+		-- Only a reason is worth a dialog here: without one the backend is just
+		-- not there yet, which each action reports when it needs it.
+		ErrorHandler.handleError("The LrGeniusAI database of this catalog could not be opened", tostring(startErr))
+	end
+	if started then
 		SearchIndexAPI.checkServerHealth()
 		if prefs.useClip then
 			SearchIndexAPI.isClipReady() -- To trigger load of the CLIP model.

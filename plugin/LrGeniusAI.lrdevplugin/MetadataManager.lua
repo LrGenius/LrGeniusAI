@@ -205,10 +205,19 @@ function MetadataManager.applyMetadata(photo, response, validatedData, options)
 		-- Skipped when a shared cache already carries an index from an earlier photo.
 		if options.generateAliases and not keywordSessionCache._aliasIndex then
 			local indexScope = nil
+			local scopeMissing = false
 			if options.useTopLevelKeyword and options.topLevelKeyword and options.topLevelKeyword ~= "" then
 				indexScope = findKeywordByNameInParent(nil, catalog, keywordSessionCache, nil, options.topLevelKeyword)
+				scopeMissing = indexScope == nil
 			end
-			keywordSessionCache._aliasIndex = MetadataManager.buildAliasIndex(catalog, indexScope)
+			if scopeMissing then
+				-- The keyword to stay under is only created below, so there is
+				-- nothing under it to merge with yet. Without a scope the index
+				-- would cover the whole catalog, hand-made branches included.
+				keywordSessionCache._aliasIndex = { byName = {}, bySynonym = {} }
+			else
+				keywordSessionCache._aliasIndex = MetadataManager.buildAliasIndex(catalog, indexScope)
+			end
 			local nameCount, synonymCount = 0, 0
 			for _ in pairs(keywordSessionCache._aliasIndex.byName) do
 				nameCount = nameCount + 1
@@ -440,7 +449,8 @@ end
 -- Existing synonyms are preserved; entries equal to the keyword name or already
 -- present (case-insensitive) are skipped. No-op when there is nothing to add.
 -- Must be called inside a catalog write-access gate (uses LrKeyword:setAttributes).
-mergeKeywordSynonyms = function(keywordObj, incomingSynonyms)
+-- @param warnings table|nil Gets a message for the user when it fails.
+mergeKeywordSynonyms = function(keywordObj, incomingSynonyms, warnings)
 	if not keywordObj or type(incomingSynonyms) ~= "table" or #incomingSynonyms == 0 then
 		return
 	end
@@ -497,6 +507,9 @@ mergeKeywordSynonyms = function(keywordObj, incomingSynonyms)
 	end)
 	if not ok then
 		log:warn("Failed to merge synonyms for keyword '" .. tostring(keywordName) .. "': " .. tostring(err))
+		if warnings then
+			table.insert(warnings, 'Could not add synonyms to the keyword "' .. tostring(keywordName) .. '".')
+		end
 	end
 end
 
@@ -819,7 +832,7 @@ function MetadataManager.addKeywordRecursively(
 			if resolvedKey and resolvedKey ~= nameLower then
 				table.insert(filteredLrSynonyms, Util.trim(candidateName))
 			end
-			mergeKeywordSynonyms(resolved, filteredLrSynonyms)
+			mergeKeywordSynonyms(resolved, filteredLrSynonyms, warnings)
 		else
 			resolved =
 				createKeywordSafely(catalog, candidateName, filteredLrSynonyms, true, currentParent, sessionCache)
@@ -1620,10 +1633,11 @@ function MetadataManager.getPhotoKeywordHierarchy(photo)
 
 	local paths = {}
 	for _, keyword in ipairs(keywords) do
-		local keywordName = keyword:getName()
-		-- Only process each keyword once
-		if not processedKeywords[keywordName] then
-			processedKeywords[keywordName] = true
+		-- Only process each keyword once. Not by name: two branches may each
+		-- have a keyword of that name.
+		local identity = keyword.localIdentifier or keyword
+		if not processedKeywords[identity] then
+			processedKeywords[identity] = true
 			table.insert(paths, MetadataManager.keywordPath(keyword, access))
 		end
 	end
@@ -1873,7 +1887,7 @@ function MetadataManager.applySpecies(photo, species, options)
 			-- matches, so a rank keyword created by an earlier run without
 			-- the binomial would never gain it.
 			if #entry.synonyms > 0 then
-				mergeKeywordSynonyms(keyword, entry.synonyms)
+				mergeKeywordSynonyms(keyword, entry.synonyms, warnings)
 			end
 			if isLeaf then
 				local okAdd, errAdd = LrTasks.pcall(function()

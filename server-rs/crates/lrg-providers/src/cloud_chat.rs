@@ -408,7 +408,7 @@ impl OpenAiChat {
                                 "type": "function",
                                 "function": {
                                     "name": call.name,
-                                    "arguments": call.arguments.to_string(),
+                                    "arguments": arguments_object(call).to_string(),
                                 },
                             })),
                             _ => None,
@@ -518,12 +518,8 @@ impl OpenAiChat {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string();
-            // Arguments arrive as a JSON string; a broken one goes to the tool
-            // as no arguments, and the tool says what is missing.
             let arguments = match call.pointer("/function/arguments") {
-                Some(Value::String(raw)) => {
-                    serde_json::from_str(raw).unwrap_or_else(|_| Value::Object(Map::new()))
-                }
+                Some(Value::String(raw)) => read_arguments(raw),
                 Some(Value::Object(object)) => Value::Object(object.clone()),
                 _ => Value::Object(Map::new()),
             };
@@ -543,14 +539,53 @@ impl OpenAiChat {
                 _ => format!("{} sent an empty answer. Try again.", self.label),
             });
         }
+        let cut_off = choice["finish_reason"].as_str() == Some("length");
+        if cut_off && !tool_calls.is_empty() {
+            return Err(format!(
+                "{} ran out of room in the middle of a step. Ask for less at once.",
+                self.label
+            ));
+        }
         Ok(ChatTurn {
             reasoning,
-            text,
+            text: mark_cut_off(text, cut_off),
             tool_calls,
             input_tokens: u32_at(answer, "/usage/prompt_tokens"),
             output_tokens: u32_at(answer, "/usage/completion_tokens"),
             native: None,
         })
+    }
+}
+
+/// A tool call's arguments, which arrive as a JSON string. Empty means none.
+/// Broken ones stay the string they are, so that whoever runs the call sees
+/// that it is not what the model meant — as "no arguments" it would run, and
+/// do something else.
+fn read_arguments(raw: &str) -> Value {
+    if raw.trim().is_empty() {
+        return Value::Object(Map::new());
+    }
+    match serde_json::from_str(raw) {
+        Ok(Value::Object(object)) => Value::Object(object),
+        Ok(Value::Null) => Value::Object(Map::new()),
+        _ => Value::String(raw.to_string()),
+    }
+}
+
+/// The arguments to send back as history: APIs take nothing but an object.
+fn arguments_object(call: &ToolCall) -> Value {
+    match &call.arguments {
+        Value::Object(_) => call.arguments.clone(),
+        _ => Value::Object(Map::new()),
+    }
+}
+
+/// An answer that stops in the middle says so, or it reads as complete.
+fn mark_cut_off(text: String, cut_off: bool) -> String {
+    if cut_off && !text.is_empty() {
+        format!("{text}\n\n[The answer was cut off here because it became too long.]")
+    } else {
+        text
     }
 }
 
@@ -704,12 +739,7 @@ impl OpenAiResponsesChat {
                 Some("function_call") => tool_calls.push(ToolCall {
                     id: call_id(item["call_id"].as_str(), tool_calls.len() + 1),
                     name: item["name"].as_str().unwrap_or_default().to_string(),
-                    // A broken one goes to the tool as no arguments, and the
-                    // tool says what is missing.
-                    arguments: item["arguments"]
-                        .as_str()
-                        .and_then(|raw| serde_json::from_str(raw).ok())
-                        .unwrap_or_else(|| Value::Object(Map::new())),
+                    arguments: read_arguments(item["arguments"].as_str().unwrap_or_default()),
                 }),
                 _ => {}
             }
@@ -739,7 +769,7 @@ impl OpenAiResponsesChat {
         let reasoning = reasoning.join("\n").trim().to_string();
         Ok(ChatTurn {
             reasoning: (!reasoning.is_empty()).then_some(reasoning),
-            text,
+            text: mark_cut_off(text, cut_off == Some("max_output_tokens")),
             tool_calls,
             input_tokens: u32_at(answer, "/usage/input_tokens"),
             output_tokens: u32_at(answer, "/usage/output_tokens"),
@@ -771,7 +801,7 @@ fn responses_assistant(message: &ChatMessage) -> Vec<Value> {
                 "type": "function_call",
                 "call_id": call.id,
                 "name": call.name,
-                "arguments": call.arguments.to_string(),
+                "arguments": arguments_object(call).to_string(),
             })),
             _ => None,
         })
@@ -972,7 +1002,7 @@ impl AnthropicChat {
         let reasoning = reasoning.join("\n").trim().to_string();
         Ok(ChatTurn {
             reasoning: (!reasoning.is_empty()).then_some(reasoning),
-            text,
+            text: mark_cut_off(text, stop == "max_tokens"),
             tool_calls,
             // What the context holds, cached or not.
             input_tokens: u32_at(answer, "/usage/input_tokens")
@@ -1006,7 +1036,7 @@ fn anthropic_assistant(message: &ChatMessage) -> Vec<Value> {
                 "type": "tool_use",
                 "id": call.id,
                 "name": call.name,
-                "input": call.arguments,
+                "input": arguments_object(call),
             })),
             _ => None,
         })
@@ -1197,10 +1227,15 @@ impl GeminiChat {
                 _ => "Gemini sent an empty answer. Try again.".to_string(),
             });
         }
+        if finish == "MAX_TOKENS" && !tool_calls.is_empty() {
+            return Err(
+                "Gemini ran out of room in the middle of a step. Ask for less at once.".to_string(),
+            );
+        }
         let reasoning = reasoning.join("").trim().to_string();
         Ok(ChatTurn {
             reasoning: (!reasoning.is_empty()).then_some(reasoning),
-            text,
+            text: mark_cut_off(text, finish == "MAX_TOKENS"),
             tool_calls,
             input_tokens: u32_at(answer, "/usageMetadata/promptTokenCount"),
             output_tokens: u32_at(answer, "/usageMetadata/candidatesTokenCount")
@@ -1225,7 +1260,7 @@ fn gemini_model(message: &ChatMessage) -> Vec<Value> {
         .filter_map(|part| match part {
             ChatPart::Text(text) if !text.is_empty() => Some(json!({"text": text})),
             ChatPart::ToolCall(call) => Some(json!({
-                "functionCall": {"id": call.id, "name": call.name, "args": call.arguments},
+                "functionCall": {"id": call.id, "name": call.name, "args": arguments_object(call)},
             })),
             _ => None,
         })
@@ -1294,5 +1329,24 @@ impl ChatModel for GeminiChat {
         )
         .await?;
         Self::parse(&answer)
+    }
+}
+
+#[cfg(test)]
+mod argument_tests {
+    use super::*;
+
+    #[test]
+    fn broken_arguments_do_not_pass_as_none() {
+        assert_eq!(read_arguments(""), json!({}));
+        assert_eq!(read_arguments(r#"{"set": "s1"}"#), json!({"set": "s1"}));
+        let broken = read_arguments(r#"{"set": "s1", "rat"#);
+        assert!(broken.is_string());
+        let call = ToolCall {
+            id: "c1".into(),
+            name: "t".into(),
+            arguments: broken,
+        };
+        assert_eq!(arguments_object(&call), json!({}));
     }
 }

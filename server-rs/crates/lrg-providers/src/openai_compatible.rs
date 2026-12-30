@@ -42,6 +42,7 @@ use crate::prompts::{
     prepare_edit_system_prompt, prepare_edit_user_prompt, prepare_system_prompt,
     prepare_user_prompt,
 };
+use crate::retry::{retry_after, retry_wait, MAX_RETRIES};
 use crate::schema::prepare_response_structure;
 use crate::types::{
     EditGenerationRequest, EditGenerationResponse, MetadataGenerationRequest,
@@ -572,15 +573,31 @@ impl OpenAiCompatibleProvider {
         }
     }
 
-    /// Send one chat request and read the answer.
+    /// Send one chat request and read the answer. A rate limit or a server
+    /// that is busy right now (OpenRouter passes on both) is asked again; a
+    /// plain 500 is not, since a local server answers that for a photo its
+    /// model cannot take, every time.
     async fn post_chat(&self, body: &Value, timeout: Duration) -> Result<Value, PostError> {
-        let response = self
-            .post(&self.url.chat_url())
-            .json(body)
-            .timeout(timeout)
-            .send()
-            .await
-            .map_err(|e| PostError::Transport(self.transport_error(&e)))?;
+        let mut attempt = 0;
+        let response = loop {
+            let response = self
+                .post(&self.url.chat_url())
+                .json(body)
+                .timeout(timeout)
+                .send()
+                .await
+                .map_err(|e| PostError::Transport(self.transport_error(&e)))?;
+            let status = response.status().as_u16();
+            if !matches!(status, 429 | 502 | 503 | 504 | 529) || attempt >= MAX_RETRIES {
+                break response;
+            }
+            attempt += 1;
+            log::info!(
+                "{} answered HTTP {status}; retry {attempt} of {MAX_RETRIES}",
+                self.display_name()
+            );
+            tokio::time::sleep(retry_wait(attempt, retry_after(&response))).await;
+        };
         let status = response.status();
         let text = response
             .text()

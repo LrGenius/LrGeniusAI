@@ -209,6 +209,7 @@ impl AppState {
         self.face_state.unload_if_idle();
         self.subject.unload_if_idle();
         self.bioclip.unload_if_idle();
+        self.edit_sessions.purge_idle();
         self.llm.unload_if_idle();
         self.mlx.unload_if_idle();
         self.keep_awake.release_if_idle();
@@ -253,11 +254,11 @@ impl AppState {
     /// happened, false when the path was already active — matching the
     /// Python semantics where "already bound" requires both the path to match
     /// AND the client to be open.
-    pub async fn ensure_db_path(&self, db_path: &str) -> Result<bool, String> {
+    pub async fn ensure_db_path(self: &Arc<Self>, db_path: &str) -> Result<bool, String> {
         if db_path.is_empty() {
             return Ok(false);
         }
-        self.bind(PathBuf::from(db_path)).await
+        self.bind_detached(PathBuf::from(db_path)).await
     }
 
     /// Open the store for the `db_path` the backend already has — the one it
@@ -268,14 +269,49 @@ impl AppState {
     /// database to the backend's own `--db-path` and sends no `db_path` in its
     /// requests. Without this, such a backend answered every photo with
     /// "database not initialized" until someone bound it by hand.
-    pub async fn ensure_initial_db_path(&self) -> Result<bool, String> {
+    pub async fn ensure_initial_db_path(self: &Arc<Self>) -> Result<bool, String> {
         if self.store.read().unwrap().is_some() {
             return Ok(false);
         }
         let Some(path) = self.db_path() else {
             return Ok(false);
         };
-        self.bind(path).await
+        self.bind_detached(path).await
+    }
+
+    /// Binds in a task of its own. A request is dropped when its client hangs
+    /// up — the plugin waits 10 seconds — and a migration or a store upgrade
+    /// must not stop halfway because of that.
+    async fn bind_detached(self: &Arc<Self>, path: PathBuf) -> Result<bool, String> {
+        if self.is_bound_to(&path) {
+            return Ok(false);
+        }
+        let state = Arc::clone(self);
+        tokio::spawn(async move { state.bind(path).await })
+            .await
+            .map_err(|e| format!("opening the database stopped: {e}"))?
+    }
+
+    /// For a request from a browser page the plugin opened for the catalog at
+    /// `path`. Opens that database only when none is open: a page left open
+    /// from another catalog must not pull the backend away from the one
+    /// Lightroom works on. An error is what the page shows.
+    pub async fn ensure_page_db_path(self: &Arc<Self>, path: &str) -> Result<(), String> {
+        if path.is_empty() {
+            return Ok(());
+        }
+        let path = PathBuf::from(path);
+        if self.store().is_none() {
+            return self.bind_detached(path).await.map(|_| ());
+        }
+        if self.is_bound_to(&path) {
+            return Ok(());
+        }
+        Err(
+            "This page belongs to another catalog than the one open in Lightroom. \
+             Close it and open it again from Lightroom."
+                .to_string(),
+        )
     }
 
     async fn bind(&self, new_path: PathBuf) -> Result<bool, String> {

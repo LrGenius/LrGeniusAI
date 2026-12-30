@@ -45,6 +45,22 @@ pub async fn ensure_migrated(
     Ok(Some(summary))
 }
 
+/// Appends to a table that was empty when the migration started, which is much
+/// faster, and otherwise replaces the rows already there.
+async fn write_batch(
+    store: &Store,
+    table: &str,
+    batch: &[StoreRecord],
+    resumed: bool,
+) -> Result<(), String> {
+    if resumed {
+        store.upsert(table, batch).await
+    } else {
+        store.append(table, batch).await
+    }
+    .map_err(|e| format!("writing to {table} failed: {e}"))
+}
+
 pub async fn migrate_from_chroma(chroma_dir: &Path, store: &Store) -> Result<Value, String> {
     let chroma_dir_owned = chroma_dir.to_path_buf();
     let collections =
@@ -73,7 +89,14 @@ pub async fn migrate_from_chroma(chroma_dir: &Path, store: &Store) -> Result<Val
         let source_count = collection.records.len();
         let mut migrated = 0usize;
         let mut batch: Vec<StoreRecord> = Vec::with_capacity(BATCH_SIZE);
-        for record in collection.records {
+        // An earlier attempt that stopped halfway left rows but no marker.
+        // Appending to them again would leave those photos in the table twice.
+        let resumed = store
+            .count(table)
+            .await
+            .map_err(|e| format!("count of {table} failed: {e}"))?
+            > 0;
+        for mut record in collection.records {
             // Chroma's zero-vector hack becomes a NULL vector; a missing
             // vector for a record that claims one is flagged for re-embedding.
             let claims_embedding = meta::has_embedding(&record.metadata);
@@ -99,24 +122,25 @@ pub async fn migrate_from_chroma(chroma_dir: &Path, store: &Store) -> Result<Val
                     None
                 }
             };
+            // Otherwise the photo would count as done, and nothing would ever
+            // make the embedding it lost.
+            if table == IMAGE_TABLE && claims_embedding && vector.is_none() {
+                record
+                    .metadata
+                    .insert(meta::HAS_EMBEDDING_FIELD.into(), json!(false));
+            }
             batch.push(StoreRecord {
                 id: record.id,
                 vector,
                 metadata: record.metadata,
             });
             if batch.len() >= BATCH_SIZE {
-                store
-                    .append(table, &batch)
-                    .await
-                    .map_err(|e| format!("append to {table} failed: {e}"))?;
+                write_batch(store, table, &batch, resumed).await?;
                 migrated += batch.len();
                 batch.clear();
             }
         }
-        store
-            .append(table, &batch)
-            .await
-            .map_err(|e| format!("append to {table} failed: {e}"))?;
+        write_batch(store, table, &batch, resumed).await?;
         migrated += batch.len();
 
         // Verify counts before declaring success.
@@ -136,6 +160,9 @@ pub async fn migrate_from_chroma(chroma_dir: &Path, store: &Store) -> Result<Val
         );
     }
 
+    if needs_reembedding > 0 {
+        log::warn!("migration: {needs_reembedding} record(s) had no usable embedding");
+    }
     Ok(json!({
         "migrated_at": chrono::Utc::now().to_rfc3339(),
         "tables": tables,

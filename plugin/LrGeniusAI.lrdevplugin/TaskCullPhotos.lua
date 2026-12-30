@@ -595,8 +595,14 @@ LrTasks.startAsyncTask(function()
 		for _, photo in ipairs(photosToProcess) do
 			local photoId, photoIdErr = SearchIndexAPI.getPhotoIdForPhoto(photo)
 			if photoId then
-				table.insert(photoIds, photoId)
-				photoById[photoId] = photo
+				-- A virtual copy has its master's ID. The result goes to the
+				-- master where both are here, not to whichever came last.
+				if photoById[photoId] == nil then
+					table.insert(photoIds, photoId)
+					photoById[photoId] = photo
+				elseif not photo:getRawMetadata("isVirtualCopy") then
+					photoById[photoId] = photo
+				end
 			else
 				photosWithoutId = photosWithoutId + 1
 				log:error("Cull task: skipping photo due to missing photo_id: " .. tostring(photoIdErr))

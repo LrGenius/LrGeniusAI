@@ -154,7 +154,8 @@ appears as a card. When your settings ask first, the card has buttons:
 
 Per tool you can also choose *Allow*, *Ask* or *Off* (the model is not even
 told about a tool that is off). And a change to more photos than your limit
-(200 unless you change it) always asks, whatever else you allowed.
+(200 unless you change it) always asks, whatever else you allowed
+— and so does one where the number of photos cannot be told beforehand.
 
 **Stop** ends what the model is doing: a step waiting for you is not done, and
 nothing new starts. A step already running in Lightroom finishes.

@@ -39,7 +39,7 @@ selection for its bulk-change question it asks the plugin for at most
 | `…/lrg-mcp/src/tools_lightroom.rs` | Tools that run in Lightroom through the bridge |
 | `…/lrg-mcp/src/tools_dev.rs` | Testing and developer tools |
 | `…/lrg-mcp/src/api.rs` | In-process calls into the REST router (`tower::ServiceExt::oneshot`) |
-| `…/lrg-mcp/src/sets.rs` | Result sets (`s1`, `s2`, …) |
+| `…/lrg-mcp/src/sets.rs` | Result sets (`sxyz1`, `sxyz2`, …; the letters are new with every backend start, so an ID from before a restart is unknown instead of naming another set) |
 | `…/lrg-mcp/src/stdio.rs` | `geniusai-server mcp`: stdio ↔ HTTP proxy for Claude Desktop |
 | `server-rs/crates/lrg-api/src/agent_bridge.rs` | Command queue, sessions, doorbell task |
 | `…/lrg-api/src/routes/agent.rs` | `/v1/agent/*` |
@@ -77,7 +77,8 @@ path), and a stray writer to the port can at most make the plugin ask for work.
 2. **Doorbell.** The backend connects to the port. It writes `wake` when a
    command is queued and `ping` every `PING_INTERVAL` (5 s).
 3. **Claim.** On `wake`, or every 5 s as a safety net (every 1 s without a
-   socket), the plugin calls `GET /v1/agent/commands`.
+   socket), the plugin calls `GET /v1/agent/commands`,
+   which hands out one command; after running it the plugin asks again at once.
 4. **Run.** Commands run one at a time on the bridge task
    (`AgentCommands.run`). Changes happen inside a single `withWriteAccessDo`
    named after the command. Long commands post progress, and the progress

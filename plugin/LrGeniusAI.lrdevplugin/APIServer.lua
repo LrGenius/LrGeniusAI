@@ -168,9 +168,7 @@ function SearchIndexAPI.downloadDatabaseBackup()
 	end
 
 	local dataToWrite = responseBody
-	if dataToWrite == nil then
-		dataToWrite = ""
-	elseif type(dataToWrite) ~= "string" then
+	if type(dataToWrite) ~= "string" then
 		log:warn(
 			"downloadDatabaseBackup: responseBody is not a string, converting via tostring. type="
 				.. tostring(type(dataToWrite))
@@ -178,16 +176,17 @@ function SearchIndexAPI.downloadDatabaseBackup()
 		dataToWrite = tostring(dataToWrite)
 	end
 
-	local writeOk, writeErr = LrTasks.pcall(function()
-		file:write(dataToWrite)
-	end)
-	if not writeOk then
-		file:close()
+	-- Both report a full disk by returning nil and a reason, not by raising. A
+	-- backup cut short must not be called saved.
+	local writeOk, writeErr = file:write(dataToWrite)
+	local closeOk, closeErr = file:close()
+	if not writeOk or not closeOk then
+		writeErr = writeErr or closeErr
+		LrFileUtils.delete(outputPath)
 		local err = "Could not write backup file: " .. tostring(writeErr)
 		log:error("downloadDatabaseBackup: " .. err)
 		return false, err
 	end
-	file:close()
 
 	if not LrFileUtils.exists(outputPath) then
 		local err = "Backup file was not created."
@@ -251,19 +250,22 @@ local function readPidFromPidFile()
 	return tonumber(pid)
 end
 
+-- Whether the backend runs under this process id. The name is checked too: a
+-- pid file outlives a crash, and the system gives its number to another program,
+-- which killServer must not end.
 local function isPidAlive(pid)
 	if not pid then
 		return false
 	end
 	if MAC_ENV then
-		-- Exit code 0 => process exists
-		local cmd = "ps -p " .. tostring(pid) .. " >/dev/null 2>&1"
+		-- Exit code 0 => process exists and is the backend
+		local cmd = "ps -p " .. tostring(pid) .. " -o comm= 2>/dev/null | grep -qi genius"
 		local rc = LrTasks.execute(cmd)
 		return rc == 0
 	end
 	if WIN_ENV then
 		-- Best-effort (avoid brittle parsing of tasklist output)
-		local cmd = 'tasklist /FI "PID eq ' .. tostring(pid) .. '" | findstr /I "' .. tostring(pid) .. '" >NUL'
+		local cmd = 'tasklist /FI "PID eq ' .. tostring(pid) .. '" | findstr /I "genius" >NUL'
 		local rc = LrTasks.execute(cmd)
 		return rc == 0
 	end
@@ -382,7 +384,10 @@ function SearchIndexAPI.restartBackend()
 		if SearchIndexAPI.pingServer() then
 			log:info("Backend restarted successfully")
 			local dbPath = SearchIndexAPI._getDbPath()
-			SearchIndexAPI.initializeCatalog(dbPath)
+			local initialized, initErr = SearchIndexAPI.initializeCatalog(dbPath)
+			if not initialized then
+				return false, initErr
+			end
 			return true
 		end
 		LrTasks.sleep(1)
@@ -402,7 +407,9 @@ function SearchIndexAPI.initializeCatalog(dbPath)
 
 	local url = SearchIndexAPI.url("INITIALIZE")
 	log:info("Initializing catalog database at backend: " .. tostring(dbPath))
-	local response, err = SearchIndexAPI._request("POST", url, { db_path = dbPath }, 10)
+	-- Long, because the first start after an update may convert the database,
+	-- which takes minutes on a large catalog.
+	local response, err = SearchIndexAPI._request("POST", url, { db_path = dbPath }, 600)
 
 	if response and (response.status == "success" or response.status == "already_initialized") then
 		log:info("Backend initialized successfully for database: " .. tostring(dbPath))
@@ -479,10 +486,11 @@ function SearchIndexAPI.startServer(opts)
 	if SearchIndexAPI.pingServer() then
 		log:trace("Search index server is already running, triggering initialization")
 		local dbPath = SearchIndexAPI._getDbPath()
-		if SearchIndexAPI.initializeCatalog(dbPath) then
+		local initialized, initErr = SearchIndexAPI.initializeCatalog(dbPath)
+		if initialized then
 			return true
 		end
-		return false
+		return false, initErr
 	end
 
 	if not SearchIndexAPI.isLocalBackend() then
@@ -497,6 +505,9 @@ function SearchIndexAPI.startServer(opts)
 
 	local dbPath = SearchIndexAPI._getDbPath()
 
+	-- Why the start failed, for the caller to show.
+	local startError = nil
+
 	-- Make sure we don't leave the lock behind on early returns.
 	local ok, startResult = LrTasks.pcall(function()
 		-- If pid/OK are stale, clean them before starting.
@@ -505,46 +516,16 @@ function SearchIndexAPI.startServer(opts)
 			cleanupServerPidAndOkFiles()
 		end
 
-		-- Check standard system locations first (if installed via PKG/EXE)
-		local serverBinary = nil
-		if MAC_ENV then
-			serverBinary = "/Applications/LrGeniusAI/Server/lrgenius-server"
-		elseif WIN_ENV then
-			serverBinary = "C:\\Program Files\\LrGeniusAI\\backend\\lrgenius-server.cmd"
-		end
-
-		-- Fallback to plugin-local binary (development or old installs)
-		if not serverBinary or not LrFileUtils.exists(serverBinary) then
-			local serverDir = LrPathUtils.child(LrPathUtils.parent(_PLUGIN.path), "lrgenius-server")
-			serverBinary = LrPathUtils.child(serverDir, "lrgenius-server")
-			if WIN_ENV then
-				local serverLauncherCmd = serverBinary .. ".cmd"
-				local serverExe = serverBinary .. ".exe"
-				if LrFileUtils.exists(serverLauncherCmd) then
-					serverBinary = serverLauncherCmd
-				else
-					serverBinary = serverExe
-				end
-			end
-		end
-
+		local serverBinary = SearchIndexAPI._serverBinaryPath()
 		if not LrFileUtils.exists(serverBinary) then
 			log:error(tostring(serverBinary) .. " not found. Not trying to start server")
+			startError = "The backend is not installed. Run the LrGeniusAI installer again."
 			return false
 		end
 
 		local startServerCmd
-		local serverDir = LrPathUtils.parent(serverBinary)
 		if WIN_ENV then
-			-- `start /b` detaches the backend so it keeps running without a
-			-- console window of its own.
-			startServerCmd = 'start /b /d "'
-				.. serverDir
-				.. '" "" "'
-				.. tostring(serverBinary)
-				.. '" --db-path "'
-				.. dbPath
-				.. '"'
+			startServerCmd = SearchIndexAPI._windowsStartCommand(serverBinary, dbPath)
 		elseif MAC_ENV then
 			if serverBinary:match("^/Applications") then
 				-- System install: use launchctl to trigger the system-wide service
@@ -571,10 +552,12 @@ function SearchIndexAPI.startServer(opts)
 			if SearchIndexAPI.pingServer() then
 				log:trace("Search index server is running")
 				-- Initialize with current catalog
-				if SearchIndexAPI.initializeCatalog(dbPath) then
+				local initialized, initErr = SearchIndexAPI.initializeCatalog(dbPath)
+				if initialized then
 					SearchIndexAPI.checkServerHealth()
 					return true
 				end
+				startError = initErr
 			end
 			LrTasks.sleep(0.5)
 		end
@@ -582,6 +565,7 @@ function SearchIndexAPI.startServer(opts)
 		log:trace("Search index server did not become ready or initialize within timeout")
 
 		-- Diagnose failure
+		startError = startError or "The backend did not answer within " .. tostring(readyTimeoutSeconds) .. " seconds."
 		local diag = SearchIndexAPI.diagnoseStartupFailure()
 		if diag.binaryMissing then
 			log:error(
@@ -590,7 +574,8 @@ function SearchIndexAPI.startServer(opts)
 				)
 			)
 		elseif diag.portBusy then
-			log:error(LOC("$$$/LrGeniusAI/Diagnostics/PortBusy=Port 19819 is already in use by another application."))
+			startError = "Port 19819 is already in use by another application."
+			log:error(startError)
 		end
 		if diag.logSnippet then
 			log:error(LOC("$$$/LrGeniusAI/Diagnostics/LogSnippet=Recent server errors:") .. "\n" .. diag.logSnippet)
@@ -602,10 +587,48 @@ function SearchIndexAPI.startServer(opts)
 
 	if not ok then
 		log:error("startServer: unexpected error: " .. tostring(startResult))
-		return false
+		return false, tostring(startResult)
 	end
 
-	return startResult == true
+	if startResult == true then
+		return true
+	end
+	return false, startError
+end
+
+--- Where the backend is installed: the system location of the PKG/EXE
+--- installer, or else next to the plugin (development, old installs). The file
+--- need not exist.
+function SearchIndexAPI._serverBinaryPath()
+	local installed = nil
+	if MAC_ENV then
+		installed = "/Applications/LrGeniusAI/Server/lrgenius-server"
+	elseif WIN_ENV then
+		installed = "C:\\Program Files\\LrGeniusAI\\backend\\lrgenius-server.exe"
+	end
+	if installed and LrFileUtils.exists(installed) then
+		return installed
+	end
+	local serverDir = LrPathUtils.child(LrPathUtils.parent(_PLUGIN.path), "lrgenius-server")
+	local bundled = LrPathUtils.child(serverDir, "lrgenius-server")
+	if WIN_ENV then
+		local launcher = bundled .. ".cmd"
+		return LrFileUtils.exists(launcher) and launcher or bundled .. ".exe"
+	end
+	return bundled
+end
+
+--- The command that starts the backend on Windows without a console window:
+--- through the installer's run_hidden.vbs, which passes its arguments on, or
+--- with `start /b` where that is not there.
+function SearchIndexAPI._windowsStartCommand(serverBinary, dbPath)
+	local serverDir = LrPathUtils.parent(serverBinary)
+	local wrapper = LrPathUtils.child(serverDir, "run_hidden.vbs")
+	local arguments = '"' .. serverBinary .. '" --db-path "' .. dbPath .. '"'
+	if serverBinary:match("%.exe$") and LrFileUtils.exists(wrapper) then
+		return 'wscript.exe "' .. wrapper .. '" ' .. arguments
+	end
+	return 'start /b /d "' .. serverDir .. '" "" ' .. arguments
 end
 
 ---
@@ -675,29 +698,18 @@ function SearchIndexAPI.diagnoseStartupFailure()
 	}
 
 	-- 1. Check binary existence
-	local serverDir = LrPathUtils.child(LrPathUtils.parent(_PLUGIN.path), "lrgenius-server")
-	local serverBinary = LrPathUtils.child(serverDir, "lrgenius-server")
-	if WIN_ENV then
-		local serverLauncherCmd = serverBinary .. ".cmd"
-		local serverExe = serverBinary .. ".exe"
-		if LrFileUtils.exists(serverLauncherCmd) then
-			serverBinary = serverLauncherCmd
-		else
-			serverBinary = serverExe
-		end
-	end
-
-	if not LrFileUtils.exists(serverBinary) then
+	if not LrFileUtils.exists(SearchIndexAPI._serverBinaryPath()) then
 		results.binaryMissing = true
 		return results
 	end
 
 	-- 2. Check port 19819 (Mac only for now)
 	if MAC_ENV then
-		local status, output = LrTasks.pcall(function()
-			return LrTasks.execute('bash -c "lsof -i :19819 | grep LISTEN"')
+		-- The exit code: 0 when grep found a listener.
+		local status, exitCode = LrTasks.pcall(function()
+			return LrTasks.execute('bash -c "lsof -i :19819 | grep -q LISTEN"')
 		end)
-		if status and output and output ~= "" then
+		if status and exitCode == 0 then
 			results.portBusy = true
 		end
 	end

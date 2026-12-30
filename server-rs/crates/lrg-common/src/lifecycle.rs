@@ -50,9 +50,38 @@ pub fn remove_ok_file(db_path: &Path) {
     }
 }
 
+/// Removes the handshake files next to `db_path` when this process wrote
+/// them. Another backend may have taken over the same catalog since; its files
+/// stay.
+pub fn remove_own_files(db_path: &Path) {
+    let own = pid_file(db_path)
+        .and_then(|p| fs::read_to_string(p).ok())
+        .is_some_and(|pid| pid.trim() == std::process::id().to_string());
+    if own {
+        remove_ok_file(db_path);
+        remove_pid_file(db_path);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_of_another_process_stay() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("lrgenius.db");
+        write_pid_file(&db_path).unwrap();
+        write_ok_file(&db_path).unwrap();
+        fs::write(dir.path().join(PID_FILE_NAME), "1").unwrap();
+        remove_own_files(&db_path);
+        assert!(dir.path().join(OK_FILE_NAME).exists());
+
+        write_pid_file(&db_path).unwrap();
+        remove_own_files(&db_path);
+        assert!(!dir.path().join(OK_FILE_NAME).exists());
+        assert!(!dir.path().join(PID_FILE_NAME).exists());
+    }
 
     #[test]
     fn pid_and_ok_files_land_in_catalog_dir() {

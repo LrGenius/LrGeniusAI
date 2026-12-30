@@ -70,6 +70,8 @@ faulthandler.enable()
 sys.stdout.reconfigure(line_buffering=True)
 
 REPO = "google/siglip2-so400m-patch16-naflex"
+# Pinned, so that a later upload there cannot change what an export produces.
+REVISION = "cc24074f717b612951c2dead130904ab9b65a81e"
 # Must match lrg-ml: naflex_pre::{MAX_NUM_PATCHES, POSITION_GRID}, siglip::MODEL_ID.
 MAX_NUM_PATCHES = 576
 MODEL_ID = "siglip2-so400m-naflex-576/fp16"
@@ -87,7 +89,7 @@ def load_model():
     from transformers import Siglip2Model
 
     # eager: the SDPA path would trace a mask-handling branch we do not want.
-    model = Siglip2Model.from_pretrained(REPO, attn_implementation="eager")
+    model = Siglip2Model.from_pretrained(REPO, revision=REVISION, attn_implementation="eager")
     model.eval()
     return model
 
@@ -200,7 +202,7 @@ def export_tokenizer(output_dir: Path) -> Path:
     save the raw `tokenizers` object (not `save_pretrained`'s directory)."""
     from transformers import AutoTokenizer
 
-    backend = AutoTokenizer.from_pretrained(REPO).backend_tokenizer
+    backend = AutoTokenizer.from_pretrained(REPO, revision=REVISION).backend_tokenizer
     # The saved tokenizer pads to 64; the real tokens end before the first pad.
     ids = [i for i in backend.encode("a photo of a dog").ids if i != 0]
     if ids[-1] != 1 or ids[0] == 2:

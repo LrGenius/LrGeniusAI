@@ -201,14 +201,14 @@ fn read_iptc_from_jpeg(image_bytes: &[u8]) -> BTreeMap<u8, String> {
 fn dms_to_decimal(field: &exif::Field) -> Option<f64> {
     if let exif::Value::Rational(parts) = &field.value {
         if parts.len() >= 3 {
-            let f = |r: &exif::Rational| {
-                if r.denom == 0 {
-                    0.0
-                } else {
-                    r.num as f64 / r.denom as f64
-                }
-            };
-            return Some(f(&parts[0]) + f(&parts[1]) / 60.0 + f(&parts[2]) / 3600.0);
+            // Cameras without a fix write 0/0. That is "unknown", not zero
+            // degrees. Without minutes or seconds the rest still counts.
+            let f = |r: &exif::Rational| (r.denom != 0).then_some(r.num as f64 / r.denom as f64);
+            return Some(
+                f(&parts[0])?
+                    + f(&parts[1]).unwrap_or(0.0) / 60.0
+                    + f(&parts[2]).unwrap_or(0.0) / 3600.0,
+            );
         }
     }
     None
@@ -441,6 +441,25 @@ pub fn format_location_for_prompt(location: &LocationTags) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coordinates_without_a_fix_are_unknown_not_zero() {
+        let field = |parts: [(u32, u32); 3]| exif::Field {
+            tag: exif::Tag::GPSLatitude,
+            ifd_num: exif::In::PRIMARY,
+            value: exif::Value::Rational(
+                parts
+                    .iter()
+                    .map(|&(num, denom)| exif::Rational { num, denom })
+                    .collect(),
+            ),
+        };
+        assert_eq!(dms_to_decimal(&field([(0, 0), (0, 0), (0, 0)])), None);
+        assert_eq!(
+            dms_to_decimal(&field([(48, 1), (30, 1), (0, 0)])),
+            Some(48.5)
+        );
+    }
 
     fn iptc_dataset(tag: u8, value: &str) -> Vec<u8> {
         let mut out = vec![0x1C, 0x02, tag];

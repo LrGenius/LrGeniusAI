@@ -87,6 +87,13 @@ impl EditSessions {
         });
     }
 
+    /// Ends the sessions nobody came back to. Each holds its model, so this
+    /// has to happen without waiting for the next session, and before a model
+    /// is loaded: a local one cannot load next to another.
+    pub fn purge_idle(&self) {
+        Self::purge(&mut self.sessions.lock().expect("edit sessions lock"));
+    }
+
     fn insert(&self, session: EditSession) -> String {
         let id = uuid::Uuid::new_v4().simple().to_string();
         let mut map = self.sessions.lock().expect("edit sessions lock");
@@ -735,6 +742,7 @@ async fn advance(state: &AppState, session: &mut EditSession) -> Result<Step, St
                 return Ok(finished(session, verdict, keep, warnings));
             }
             FINISH => {
+                rejected.push("It finished without an edit.".to_string());
                 let mut parts = vec![tool_error(
                     &call,
                     "Nothing has been applied yet. Call apply_edit with your edit first.",
@@ -767,6 +775,9 @@ async fn advance(state: &AppState, session: &mut EditSession) -> Result<Step, St
                 built.warnings.splice(0..0, argument_notes);
                 if is_empty_table(&built.table) {
                     let mut text = "Nothing in this edit reaches Lightroom.".to_string();
+                    if built.warnings.is_empty() {
+                        rejected.push("The edit was empty.".to_string());
+                    }
                     if !built.warnings.is_empty() {
                         text.push_str(&format!(" {}", built.warnings.join(" ")));
                     }
@@ -805,6 +816,7 @@ async fn advance(state: &AppState, session: &mut EditSession) -> Result<Step, St
                 });
             }
             other => {
+                rejected.push(format!("There is no tool named {other}."));
                 let mut parts = vec![tool_error(
                     &call,
                     &format!("There is no tool named {other}. Use apply_edit or finish."),
@@ -839,7 +851,7 @@ async fn advance(state: &AppState, session: &mut EditSession) -> Result<Step, St
         )
     } else {
         format!(
-            "{} sent edits Lightroom could not use: {} Try again, or choose a larger model.",
+            "{} did not send an edit Lightroom could use: {} Try again, or choose a larger model.",
             session.model.name(),
             rejected.join(" ")
         )

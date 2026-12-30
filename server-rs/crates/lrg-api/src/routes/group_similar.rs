@@ -304,7 +304,9 @@ async fn load_grouping_inputs(
                 photo_id: r.id,
                 filename,
                 capture_time,
-                embedding: r.vector,
+                embedding: r.vector.filter(|_| {
+                    !meta::embedding_is_outdated(&r.metadata, lrg_ml::siglip::MODEL_ID)
+                }),
                 phash,
                 metadata: r.metadata,
             }
@@ -416,6 +418,11 @@ pub(super) struct GroupingOutcome {
     /// `load_grouping_inputs` drops these silently, which used to make an
     /// unindexed folder look like an empty result with no explanation.
     missing_count: usize,
+    /// Photos that have a row, with an embedding or without.
+    indexed_count: usize,
+    /// Photos whose embedding came from an earlier search model. It is not
+    /// used, as if they had none.
+    outdated_embeddings: usize,
     /// Records that came back carrying a usable (non-zero) embedding.
     embedded_count: usize,
     /// The run asked the moment questions: the preset (or the
@@ -625,6 +632,8 @@ pub(super) async fn compute_groups(
         return Ok(GroupingOutcome {
             groups: Vec::new(),
             missing_count: params.photo_ids.len(),
+            indexed_count: 0,
+            outdated_embeddings: 0,
             embedded_count: 0,
             moment_asked: false,
             moment_missing: 0,
@@ -648,6 +657,11 @@ pub(super) async fn compute_groups(
 
     let unique_requested: std::collections::HashSet<&String> = params.photo_ids.iter().collect();
     let missing_count = unique_requested.len().saturating_sub(records.len());
+    let indexed_count = records.len();
+    let outdated_embeddings = records
+        .iter()
+        .filter(|r| meta::embedding_is_outdated(&r.metadata, lrg_ml::siglip::MODEL_ID))
+        .count();
     let embedded_count = records
         .iter()
         .filter(|r| {
@@ -703,15 +717,17 @@ pub(super) async fn compute_groups(
     // prompt pass, so it is not behind `use_iqa` or an embedding.
     let aesthetic_missing = apply_aesthetic_scores(&mut records);
 
-    let mut partition = partition_records(
-        records,
-        params.phash_threshold,
-        params.clip_threshold,
-        params.time_delta_seconds,
-        &config_of(grouping_preset),
-    );
+    let mut partition = crate::cpu::heavy(|| {
+        partition_records(
+            records,
+            params.phash_threshold,
+            params.clip_threshold,
+            params.time_delta_seconds,
+            &config_of(grouping_preset),
+        )
+    });
     let key_data = if params.key_people {
-        let names = crate::routes::faces::load_person_names(state);
+        let names = crate::routes::faces::load_person_names(state)?;
         Some(crate::key_people::load(&store, partition.records(), names).await?)
     } else {
         None
@@ -962,6 +978,8 @@ pub(super) async fn compute_groups(
         embeddings,
         groups,
         missing_count,
+        indexed_count,
+        outdated_embeddings,
         embedded_count,
         moment_asked,
         moment_missing,
@@ -1003,8 +1021,7 @@ fn join_as_prose(items: &[&str]) -> String {
 fn grouping_warnings(outcome: &GroupingOutcome) -> Vec<String> {
     const MOMENT: &str = "the moment (emotion, expression, action)";
     let mut warnings = Vec::new();
-    let considered = outcome.embedded_count + outcome.missing_count;
-    if outcome.missing_count > 0 && considered == outcome.missing_count {
+    if outcome.missing_count > 0 && outcome.indexed_count == 0 {
         warnings.push(format!(
             "None of the {} selected photo(s) have been analyzed yet, so there is nothing to \
              group. Run 'Analyze & Index Photos' on them first.",
@@ -1017,6 +1034,13 @@ fn grouping_warnings(outcome: &GroupingOutcome) -> Vec<String> {
             "{} selected photo(s) have not been analyzed yet and were skipped. Run \
              'Analyze & Index Photos' on them to include them.",
             outcome.missing_count
+        ));
+    }
+    if outcome.outdated_embeddings > 0 {
+        warnings.push(format!(
+            "{} photo(s) were analyzed with an earlier AI search model, so what they show was \
+             not compared. Run 'Analyze & Index Photos' on them again.",
+            outcome.outdated_embeddings
         ));
     }
     // Independent of embeddings: the score is stored, so a cull-only catalog
@@ -1357,6 +1381,8 @@ mod tests {
         GroupingOutcome {
             groups: Vec::new(),
             missing_count: missing,
+            indexed_count: embedded,
+            outdated_embeddings: 0,
             embedded_count: embedded,
             moment_asked: true,
             moment_missing: 0,
@@ -1413,6 +1439,20 @@ mod tests {
             unrecognised: 0,
         });
         assert!(grouping_warnings(&o).is_empty());
+    }
+
+    /// Photos indexed without an embedding are not "not analyzed yet".
+    #[test]
+    fn indexed_photos_without_embeddings_are_not_called_unanalyzed() {
+        let mut o = outcome(0, 2);
+        o.indexed_count = 3;
+        o.outdated_embeddings = 3;
+        let warnings = grouping_warnings(&o);
+        assert!(
+            warnings[0].starts_with("2 selected photo(s)"),
+            "{warnings:?}"
+        );
+        assert!(warnings[1].contains("earlier AI search model"));
     }
 
     /// Photos prepared before focus was measured are ranked without it, and

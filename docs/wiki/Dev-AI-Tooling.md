@@ -78,7 +78,7 @@ works on the catalog open in Lightroom it asks the backend which catalog is
 open. The calls it recognises:
 
 - running `scripts/mcp_call.py` with any tool but `get_status` (and not
-  `--list`) — naming the file, as `cat` or `git add` do, is fine;
+  `--list`), also behind variables or a wrapper such as `timeout 60` — naming the file, as `cat` or `git add` do, is fine;
 - `cargo test` runs that reach the `live_lightroom` tests: named, or through
   `--ignored`/`--include-ignored` without `-p` narrowing to packages other than
   `lrg-mcp`;
@@ -127,7 +127,7 @@ Entries are separated by `;` — a path to the `.lrcat` file, or the catalog's
 name (its file name without `.lrcat`). The guard reads the agent token from
 `LRGENIUS_MCP_TOKEN` in the environment Claude Code was started from, or from a
 `LRGENIUS_MCP_TOKEN=…` prefix on the command; it never stores it. It caches the
-answer for a minute per session.
+catalog for a minute per session, but not that Lightroom is closed.
 
 ### Language servers
 

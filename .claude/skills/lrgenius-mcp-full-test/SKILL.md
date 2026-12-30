@@ -179,7 +179,7 @@ curl -s -H "$AUTH" http://127.0.0.1:19819/v1/agent/bridge
 
 ## Phase 2: every read tool
 
-Keep the set IDs (`s1`, `s2`, …) and photo IDs for the later phases. Wherever
+Keep the set IDs (`sxyz1`, `sxyz2`, …; `s1` and `s2` below stand for them) and photo IDs for the later phases. Wherever
 a tool returns photos, open two or three with `view_photo` and judge them by
 eye.
 

@@ -7,7 +7,7 @@
 
 use std::path::Path;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, TryLockError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ort::session::Session;
@@ -104,13 +104,24 @@ impl<T> Tower<T> {
     }
 
     pub(crate) fn status(&self) -> (&'static str, Option<String>) {
-        if self.loaded.lock().unwrap().is_some() {
-            ("loaded", None)
-        } else if let Some(err) = self.load_error.lock().unwrap().clone() {
-            ("failed", Some(err))
-        } else {
-            ("not_loaded", None)
-        }
+        status_of(&self.loaded, &self.load_error)
+    }
+}
+
+/// What `/health` says about a model. Never waits: the lock is held for as
+/// long as the model loads or works, and a health check that hangs for that
+/// long reads as a dead backend. A model that is busy counts as loaded.
+pub(crate) fn status_of<T>(
+    loaded: &Mutex<Option<T>>,
+    load_error: &Mutex<Option<String>>,
+) -> (&'static str, Option<String>) {
+    match loaded.try_lock() {
+        Ok(guard) if guard.is_some() => ("loaded", None),
+        Err(TryLockError::WouldBlock) => ("loaded", None),
+        _ => match load_error.lock().unwrap().clone() {
+            Some(err) => ("failed", Some(err)),
+            None => ("not_loaded", None),
+        },
     }
 }
 

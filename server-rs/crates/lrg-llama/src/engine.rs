@@ -3,10 +3,9 @@
 //! `Sync`, cheap to clone behind an `Arc`, and safe to hold in `AppState`.
 
 use std::path::PathBuf;
-use std::sync::mpsc::{sync_channel, SyncSender};
 use std::thread::JoinHandle;
 
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::mpsc::{channel, Sender, UnboundedSender};
 use tokio::sync::oneshot;
 
 use crate::worker::{self, Job};
@@ -131,7 +130,7 @@ pub struct GenerationOutput {
 }
 
 pub struct LlamaEngine {
-    tx: SyncSender<Job>,
+    tx: Sender<Job>,
     handle: Option<JoinHandle<()>>,
     info: EngineInfo,
 }
@@ -155,9 +154,10 @@ impl LlamaEngine {
             }
         }
 
-        // Depth 0: a sender blocks until the worker picks the job up, so a
-        // caller can never queue work behind an engine that is shutting down.
-        let (tx, rx) = sync_channel::<Job>(0);
+        // An async channel, so a caller waits for the worker without holding
+        // up a thread of the runtime: with a blocking send, a few requests
+        // behind one long answer stopped every other route from answering.
+        let (tx, rx) = channel::<Job>(1);
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
 
         let worker_config = config.clone();
@@ -199,6 +199,13 @@ impl LlamaEngine {
         })
     }
 
+    /// Whether the worker thread still takes requests. It is gone after a
+    /// panic, and an engine without it must be loaded again.
+    #[must_use]
+    pub fn is_usable(&self) -> bool {
+        !self.tx.is_closed()
+    }
+
     #[must_use]
     pub fn info(&self) -> &EngineInfo {
         &self.info
@@ -227,6 +234,7 @@ impl LlamaEngine {
                 requests,
                 reply: reply_tx,
             })
+            .await
             .map_err(|_| LlamaError::Shutdown)?;
         reply_rx.await.map_err(|_| LlamaError::Shutdown)
     }
@@ -252,6 +260,7 @@ impl LlamaEngine {
                 deltas,
                 reply: reply_tx,
             })
+            .await
             .map_err(|_| LlamaError::Shutdown)?;
         reply_rx.await.map_err(|_| LlamaError::Shutdown)?
     }
@@ -262,7 +271,7 @@ impl Drop for LlamaEngine {
         // Closing the channel is the shutdown signal; joining guarantees the
         // model and context are destroyed before we return, which matters
         // because the caller may be about to load a different model.
-        let (tx, _) = sync_channel(0);
+        let (tx, _) = channel(1);
         let tx = std::mem::replace(&mut self.tx, tx);
         drop(tx);
         if let Some(handle) = self.handle.take() {

@@ -39,8 +39,8 @@ pub trait LlmProvider: Send + Sync {
 
     /// Schema-free chat completion, used by the keyword-cluster validation.
     /// Returns `None` on any failure (network, bad credentials, unexpected
-    /// response shape) — callers fall back to the unvalidated CLIP clusters
-    /// rather than surfacing an error.
+    /// response shape), with the reason in the log — callers fall back to the
+    /// unvalidated CLIP clusters and say that they did.
     async fn generate_text(
         &self,
         model: Option<&str>,
@@ -125,7 +125,11 @@ pub const MAX_CONCURRENT_REQUESTS: usize = 4;
 /// module leaves those files as pure REST clients, and makes it obvious at a
 /// glance that no provider quietly diverges from the contract.
 macro_rules! impl_llm_provider {
-    ($ty:ty, $name:literal, batch = $batch:expr $(, $is_available:ident)?) => {
+    (
+        $ty:ty, $name:literal, batch = $batch:expr
+        $(, probe = $is_available:ident)?
+        $(, checked = $list_checked:ident)?
+    ) => {
         #[async_trait]
         impl LlmProvider for $ty {
             fn name(&self) -> &'static str {
@@ -164,6 +168,12 @@ macro_rules! impl_llm_provider {
             }
 
             $(
+                async fn $list_checked(&self) -> Result<Vec<String>, String> {
+                    <$ty>::$list_checked(self).await
+                }
+            )?
+
+            $(
                 async fn $is_available(&self) -> bool {
                     <$ty>::is_available(self).await
                 }
@@ -174,18 +184,24 @@ macro_rules! impl_llm_provider {
 
 // The cloud providers overlap requests (Anthropic too, below): their latency
 // is network round trips, and four in flight hides most of it.
-impl_llm_provider!(OpenAiProvider, "chatgpt", batch = MAX_CONCURRENT_REQUESTS);
-impl_llm_provider!(GeminiProvider, "gemini", batch = MAX_CONCURRENT_REQUESTS);
+impl_llm_provider!(
+    OpenAiProvider,
+    "chatgpt",
+    batch = MAX_CONCURRENT_REQUESTS,
+    checked = list_models_checked
+);
+impl_llm_provider!(
+    GeminiProvider,
+    "gemini",
+    batch = MAX_CONCURRENT_REQUESTS,
+    checked = list_models_checked
+);
 // Ollama and LM Studio stay at one. They are REST clients, but the server on
 // the other end is a single local model: it serialises the work anyway (Ollama
 // needs OLLAMA_NUM_PARALLEL raised to do otherwise), so overlapping requests
 // buys nothing and risks thrashing a machine that is also running Lightroom.
-impl_llm_provider!(OllamaProvider, "ollama", batch = 1, is_available);
+impl_llm_provider!(OllamaProvider, "ollama", batch = 1, probe = is_available);
 
-// Written out rather than generated: unlike the other two cloud providers it
-// reports why its model list could not be fetched (`list_models_checked`), so
-// a key the user entered that does not work says so instead of listing
-// nothing.
 #[async_trait]
 impl LlmProvider for AnthropicProvider {
     fn name(&self) -> &'static str {

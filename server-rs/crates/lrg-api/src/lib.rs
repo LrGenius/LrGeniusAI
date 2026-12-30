@@ -3,6 +3,7 @@
 
 pub mod agent_bridge;
 pub mod api_auth;
+mod cpu;
 mod custom_answers;
 pub mod edit_budget;
 pub mod edit_loop;

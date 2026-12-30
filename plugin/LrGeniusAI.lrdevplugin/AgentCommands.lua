@@ -380,9 +380,12 @@ end
 
 --- The backend photo ID of a catalog photo, remembering the pair so the
 --- reverse lookup needs no catalog scan.
+---
+--- A virtual copy has its master's ID. The ID always means the master when both
+--- are there, so that a change never lands on whichever was looked up last.
 local function photoIdOf(env, photo)
 	local id, err = SearchIndexAPI.getPhotoIdForPhoto(photo)
-	if id and env and env.cache then
+	if id and env and env.cache and (env.cache.byId[id] == nil or not photo:getRawMetadata("isVirtualCopy")) then
 		env.cache.byId[id] = photo
 	end
 	return id, err
@@ -471,7 +474,7 @@ end
 
 --- Photos -> backend IDs, with a count of photos that have none.
 local function idsOf(env, photos, limit)
-	local ids, unidentified = {}, 0
+	local ids, unidentified, copies = {}, 0, 0
 	for index, photo in ipairs(photos) do
 		if limit and #ids >= limit then
 			break
@@ -479,6 +482,9 @@ local function idsOf(env, photos, limit)
 		local id = photoIdOf(env, photo)
 		if id then
 			ids[#ids + 1] = id
+			if photo:getRawMetadata("isVirtualCopy") then
+				copies = copies + 1
+			end
 		else
 			unidentified = unidentified + 1
 		end
@@ -486,7 +492,19 @@ local function idsOf(env, photos, limit)
 			LrTasks.yield()
 		end
 	end
-	return ids, unidentified
+	return ids, unidentified, copies
+end
+
+--- What the agent has to know when it was given the IDs of virtual copies.
+local function copiesWarning(copies)
+	if (copies or 0) == 0 then
+		return nil
+	end
+	return string.format(
+		"%d of these are virtual copies. A virtual copy has the same photo ID as its master photo, "
+			.. "so anything done with that ID reads and changes the master, not the copy.",
+		copies
+	)
 end
 
 --- Leaves out photos Lightroom has locked for a background AI operation
@@ -639,7 +657,7 @@ function handlers.get_photos(args, env)
 	else
 		error('scope must be "selection", "view" or "all".')
 	end
-	local ids, unidentified = idsOf(env, photos, limit)
+	local ids, unidentified, copies = idsOf(env, photos, limit)
 	local warnings = {}
 	if unidentified > 0 then
 		warnings[#warnings + 1] = string.format(
@@ -647,6 +665,7 @@ function handlers.get_photos(args, env)
 			unidentified
 		)
 	end
+	warnings[#warnings + 1] = copiesWarning(copies)
 	return {
 		photo_ids = ids,
 		count = #ids,
@@ -699,12 +718,13 @@ function handlers.find_photos(args, env)
 		photos = kept
 	end
 
-	local ids, unidentified = idsOf(env, photos, limit)
+	local ids, unidentified, copies = idsOf(env, photos, limit)
 	local warnings = {}
 	if unidentified > 0 then
 		warnings[#warnings + 1] =
 			string.format("%d matching photo(s) have no LrGeniusAI photo ID yet and were left out.", unidentified)
 	end
+	warnings[#warnings + 1] = copiesWarning(copies)
 	return { photo_ids = ids, count = #ids, truncated = (#photos > #ids + unidentified) or nil }, warnings
 end
 
@@ -1267,17 +1287,33 @@ function handlers.apply_develop_settings(args, env)
 			end
 			plans[#plans + 1] = plan
 		end
-		writeAccess(UNDO_NAMES.develop, function()
+		local chunkApplied = 0
+		local written, writeErr = LrTasks.pcall(writeAccess, UNDO_NAMES.develop, function()
 			for i, photo in ipairs(chunk) do
 				if next(plans[i]) ~= nil then
 					-- false: a snapshot already taken under this name (a second call
 					-- within the same second) holds the true "before"; keep it.
 					photo:createDevelopSnapshot(snapshotName, false)
 					photo:applyDevelopSettings(plans[i], "LrGeniusAI agent")
-					applied = applied + 1
+					chunkApplied = chunkApplied + 1
 				end
 			end
 		end)
+		if not written then
+			if applied == 0 then
+				error(writeErr, 0)
+			end
+			-- The photos before these are changed. The agent has to hear that,
+			-- and the name of their snapshots, not only that something failed.
+			warnings[#warnings + 1] = string.format(
+				"Stopped after %d of %d photos because Lightroom refused the next change: %s",
+				index - 1,
+				#photos,
+				tostring(writeErr)
+			)
+			break
+		end
+		applied = applied + chunkApplied
 		index = index + #chunk
 		if env.progress and env.progress(index - 1, #photos, "Applying develop settings") then
 			warnings[#warnings + 1] =
@@ -1384,7 +1420,12 @@ function handlers.analyze_photos(args, env)
 	local warnings = { missingWarning(missing) }
 	if not args.redo then
 		local ids = idsOf(env, photos)
-		local pending = SearchIndexAPI.checkUnprocessedPhotoIds(ids, tasks)
+		local pending, pendingErr = SearchIndexAPI.checkUnprocessedPhotoIds(ids, tasks)
+		if type(pending) ~= "table" then
+			warnings[#warnings + 1] = "Could not ask which photos are already indexed ("
+				.. tostring(pendingErr)
+				.. "), so all of them were analyzed."
+		end
 		if type(pending) == "table" then
 			local wanted = {}
 			for _, id in ipairs(pending) do

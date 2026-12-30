@@ -112,6 +112,10 @@ So a de-cluttered catalog stays searchable under every generated variant, and th
 
 Same-language aliases are deliberately *not* written to the synonym field. LLMs distinguish true synonyms from hypernyms and merely co-occurring concepts unreliably, and a polluted synonym field would degrade both this feature and the interactive deduplication task. Aliases exist only to drive matching during the run.
 
+### When the AI model does not answer
+
+If the AI model gives no usable answer for some groups, they are listed anyway and a warning says how many. Those groups were not checked: they only look similar to the search model, so go through them closely before you merge.
+
 ### What the validation dialog shows
 
 The keyword validation dialog lists the generated keywords, which you can edit before confirming. De-clutter is applied afterwards, when the keywords are written to Lightroom, so the dialog does not preview the merges. To see and approve merges explicitly, use **Deduplicate Keyword Synonyms** above.

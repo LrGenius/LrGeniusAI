@@ -120,6 +120,18 @@ local function intersectPhotoIdsForEntries(entries, warnings, options)
 	if #entries == 0 then
 		return {}
 	end
+	-- The best photos of all of them together, not those that happen to be
+	-- among the best of each: rank everything, intersect, then count.
+	options = options or {}
+	local best = type(options.best) == "number" and options.best > 0 and options.best or nil
+	if best then
+		local ranked = {}
+		for key, value in pairs(options) do
+			ranked[key] = value
+		end
+		ranked.rankOnly = true
+		options = ranked
+	end
 	local sets = {}
 	local firstIds = nil
 	for _, ent in ipairs(entries) do
@@ -159,7 +171,7 @@ local function intersectPhotoIdsForEntries(entries, warnings, options)
 	end
 	local ordered = {}
 	for _, id in ipairs(firstIds) do
-		if acc[id] then
+		if acc[id] and not (best and #ordered >= best) then
 			table.insert(ordered, id)
 		end
 	end
@@ -265,7 +277,16 @@ local function doShowInLibrary(entries, matchMode, options)
 
 	catalog:setActiveSources({ collection })
 	LrApplicationView.gridView()
-	LrDialogs.message("Done", string.format('%d photo(s) added to collection "%s".', #photos, collectionName), "info")
+	local done = string.format('%d photo(s) added to collection "%s".', #photos, collectionName)
+	local notFound = #photoIdsOrdered - #photos
+	if notFound > 0 then
+		done = done
+			.. string.format(
+				"\n\n%d more photo(s) are not in the current catalog, or their files could not be identified.",
+				notFound
+			)
+	end
+	LrDialogs.message("Done", done, notFound > 0 and "warning" or "info")
 end
 
 --- Übersetzt eine Aktion der Browser-Seite in Lightroom-Arbeit.
@@ -384,6 +405,14 @@ LrTasks.startAsyncTask(function()
 		LrDialogs.attachErrorDialogToFunctionContext(context)
 		if not Util.waitForServerDialog() then
 			return
+		end
+
+		-- What a page left open queued after the last People task ended was not
+		-- asked of this one: the page told the user to open People and send it
+		-- again. Carried out as well, it would make a second collection.
+		local stale = SearchIndexAPI.takeUiActions()
+		if type(stale) == "table" and type(stale.actions) == "table" and #stale.actions > 0 then
+			log:info(string.format("People: dropped %d request(s) queued while closed", #stale.actions))
 		end
 
 		local pageUrl = SearchIndexAPI.getPeopleUiUrl()

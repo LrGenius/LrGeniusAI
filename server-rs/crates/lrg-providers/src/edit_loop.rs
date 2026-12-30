@@ -480,6 +480,9 @@ pub fn recipe_from_arguments(arguments: &Value) -> EditArguments {
         .cloned()
         .unwrap_or_default();
     let mut notes = Vec::new();
+    if !arguments.is_object() {
+        notes.push("The edit could not be read: its arguments are not valid JSON.".to_string());
+    }
     if all_masks.len() > MAX_MASKS {
         notes.push(format!(
             "Only the first {MAX_MASKS} of {} masks were applied: each AI mask costs Lightroom \

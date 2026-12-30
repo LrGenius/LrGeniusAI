@@ -788,6 +788,10 @@ jobs:
           IMG="ghcr.io/${OWNER_LC}/lrgeniusai"
           TAG="${{ github.ref_name }}"
           failed=0
+          # `latest` is what people without a version in their compose file run,
+          # so a pre-release (v3.0.0-beta.1) gets its own tag only.
+          PRERELEASE=false
+          case "$TAG" in *-*) PRERELEASE=true ;; esac
 
           # publish <tag suffix> <arch>... -- the arches docker-images.yml's
           # matrix builds that variant for.
@@ -797,17 +801,18 @@ jobs:
             for arch in "$@"; do
               src="${IMG}:${TAG}${suffix}-${arch}"
               if ! docker buildx imagetools inspect "$src" >/dev/null 2>&1; then
-                echo "::error::${src} was not pushed, so ${TAG}${suffix} and latest${suffix} are not published"
+                echo "::error::${src} was not pushed, so ${TAG}${suffix} is not published"
                 failed=1
                 return 0
               fi
               sources+=("$src")
             done
-            docker buildx imagetools create \
-              --tag "${IMG}:${TAG}${suffix}" \
-              --tag "${IMG}:latest${suffix}" \
-              "${sources[@]}"
-            echo "Published ${TAG}${suffix} and latest${suffix} from ${sources[*]}"
+            local tags=(--tag "${IMG}:${TAG}${suffix}")
+            if [ "$PRERELEASE" = false ]; then
+              tags+=(--tag "${IMG}:latest${suffix}")
+            fi
+            docker buildx imagetools create "${tags[@]}" "${sources[@]}"
+            echo "Published ${tags[*]} from ${sources[*]}"
           }
 
           publish "" x64 aarch64

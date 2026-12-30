@@ -259,7 +259,7 @@
       async function request(method, body) {
         let response;
         try {
-          response = await fetch(API + (DB_PATH ? "?db_path=" + encodeURIComponent(DB_PATH) : ""), {
+          response = await fetch(API + (DB_PATH ? "?page_db_path=" + encodeURIComponent(DB_PATH) : ""), {
             method,
             headers: Object.assign(
               TOKEN ? { Authorization: "Bearer " + TOKEN } : {},

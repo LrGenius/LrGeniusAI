@@ -66,7 +66,12 @@ CTX_TOOL = re.compile(r"^mcp__.*__ctx_(execute|batch)$")
 # line of a script — not merely named (`cat`, `git add`, `ruff check` on it are
 # harmless).
 MCP_CALL = re.compile(
-    r"(?:^|[;&|(]\s*|\bpython[\d.]*\s+(?:-\S+\s+)*|\buv\s+run\s+(?:python[\d.]*\s+)?)"
+    r"(?:^\s*|[;&|({`]\s*|\b(?:do|then|else)\s+"
+    r"|\bpython[\d.]*\s+(?:-\S+\s+)*|\buv\s+run\s+(?:python[\d.]*\s+)?)"
+    # Variables and wrappers in front of the command: `X=1 timeout 60 ./…`.
+    r"(?:[A-Za-z_]\w*=(?:'[^']*'|\"[^\"]*\"|\S*)\s+"
+    r"|(?:env|exec|nohup|time|command|caffeinate|nice|timeout|gtimeout)\s+"
+    r"(?:-\S+\s+)*(?:[\d.]+[smhd]?\s+)?)*"
     r"(?:\S*/)?mcp_call\.py\b((?:\s+--?[\w-]+)*)(?:\s+([A-Za-z_]\w*))?",
     re.MULTILINE,
 )
@@ -202,11 +207,14 @@ def open_catalog(repo: str, token, session: str):
         catalog = {"path": found.get("path"), "name": found.get("name")}
         if not (catalog["path"] or catalog["name"]):
             return None, "Lightroom is connected but did not name its catalog"
-    try:
-        with open(_cache_path(session), "w") as fh:
-            json.dump({"at": time.time(), "catalog": catalog}, fh)
-    except OSError:
-        pass
+    # "Not connected" is not kept: Lightroom may be open, with a production
+    # catalog, before the minute is over.
+    if catalog is not None:
+        try:
+            with open(_cache_path(session), "w") as fh:
+                json.dump({"at": time.time(), "catalog": catalog}, fh)
+        except OSError:
+            pass
     return catalog, None
 
 

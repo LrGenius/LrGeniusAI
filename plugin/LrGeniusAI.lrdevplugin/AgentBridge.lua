@@ -410,6 +410,9 @@ local function runLoop(context, instance, startedAt)
 				.. (reply.ok and "" or " (failed)")
 				.. " at "
 				.. LrDate.timeToUserFormat(LrDate.currentTime(), "%H:%M:%S")
+			-- The backend hands out one command at a time; ask for the next
+			-- one now rather than at the next poll.
+			session.wake = true
 		end
 	end
 

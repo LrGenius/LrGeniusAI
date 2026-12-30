@@ -497,7 +497,7 @@ async fn run_download(downloads: Downloads, spec: GgufDownloadSpec) {
             }
             Err(e) => return set_error(&downloads, format!("failed to resolve {file}: {e}")),
         };
-        let size = resp.content_length().unwrap_or(0);
+        let size = super::clip::announced_size(&resp);
         sizes.push(size);
         total += size;
     }

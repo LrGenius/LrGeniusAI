@@ -51,11 +51,12 @@ end
 -- Exports a photo to a temporary location for processing.
 -- @param photo The Lightroom photo object to export.
 -- @return string|nil The path to the exported JPEG file, or nil on failure.
+-- @return string|nil Why the export failed.
 --
 function SearchIndexAPI.exportPhotoForIndexing(photo)
 	if photo == nil then
 		log:error("exportPhotoForIndexing: photo is nil. Probably it got deleted in the meantime.")
-		return nil
+		return nil, "the photo is no longer in the catalog"
 	end
 
 	local photoName = LrPathUtils.leafName(photo:getFormattedMetadata("fileName"))
@@ -66,6 +67,7 @@ function SearchIndexAPI.exportPhotoForIndexing(photo)
 	})
 
 	local resultPath = nil
+	local failure = "Lightroom did not render it"
 	for _, rendition in exportSession:renditions() do
 		local success, path = rendition:waitForRender()
 		log:trace(
@@ -80,9 +82,13 @@ function SearchIndexAPI.exportPhotoForIndexing(photo)
 			resultPath = path
 		else
 			-- Error during export
-			log:error("Failed to export photo for indexing. " .. (path or "unknown error"))
+			failure = tostring(path or failure)
+			log:error("Failed to export photo for indexing. " .. failure)
 			resultPath = nil
 		end
+	end
+	if resultPath == nil then
+		return nil, failure
 	end
 	return resultPath
 end
@@ -327,6 +333,7 @@ function SearchIndexAPI.analyzeAndIndexPhotosByReference(entries, options)
 			exposure_bias = po.exposure_bias,
 			is_raw = po.is_raw,
 			filled_fields = po.filled_fields,
+			user_context = po.user_context,
 			location_sublocation = po.location_sublocation,
 			location_city = po.location_city,
 			location_state = po.location_state,
@@ -337,9 +344,8 @@ function SearchIndexAPI.analyzeAndIndexPhotosByReference(entries, options)
 		})
 	end
 
-	-- Everything not per-photo comes from the first entry: those fields are
-	-- run-constant, which is exactly why the server can pin them in its cache.
-	local base = entries[1].options or options
+	-- Everything below is the same for the whole run, which is exactly why the
+	-- server can pin it in its cache.
 	local engine = SearchIndexAPI.localEngineFields()
 	local body = {
 		images = images,
@@ -365,7 +371,7 @@ function SearchIndexAPI.analyzeAndIndexPhotosByReference(entries, options)
 		submit_keywords = tostring(options.submit_keywords or false),
 		submit_face_tags = tostring(SearchIndexAPI.wantsFaceNames(options)),
 		submit_folder_names = tostring(options.submit_folder_names or false),
-		user_context = base.user_context or options.user_context,
+		user_context = options.user_context,
 		prompt = Util.promptForRequest(options.prompt),
 		keyword_categories = options.keyword_categories and JSON:encode(options.keyword_categories) or "[]",
 		bilingual_keywords = tostring(options.bilingual_keywords or false),
@@ -1247,14 +1253,26 @@ function SearchIndexAPI.analyzeAndIndexSelectedPhotos(selectedPhotos, progressSc
 							end
 							local exportedPhotoPath = exportMemo[photo]
 							exportMemo[photo] = nil
+							local exportErr
 							if exportedPhotoPath == nil then
-								exportedPhotoPath = SearchIndexAPI.exportPhotoForIndexing(photo)
+								exportedPhotoPath, exportErr = SearchIndexAPI.exportPhotoForIndexing(photo)
 							end
 							if exportedPhotoPath then
 								log:trace("Using exported JPEG for " .. filename)
 								success, indexResponse =
 									SearchIndexAPI.analyzeAndIndexPhoto(photoId, exportedPhotoPath, photoOptions)
 								LrFileUtils.delete(exportedPhotoPath)
+							else
+								-- What a try with the original said, if there was one,
+								-- is the better reason only next to this one.
+								local originalErr = indexResponse
+										and (" (original file: " .. tostring(indexResponse) .. ")")
+									or ""
+								indexResponse = "Export failed for "
+									.. filename
+									.. ": "
+									.. tostring(exportErr or "unknown error")
+									.. originalErr
 							end
 						end
 
@@ -1370,18 +1388,20 @@ function SearchIndexAPI.analyzeAndIndexSelectedPhotos(selectedPhotos, progressSc
 	-- used to report success for the ten and say nothing about the rest.
 	if runError then
 		table.insert(errorMessages, runError)
-		local unreached = numPhotos - stats.processed
-		if unreached > 0 then
-			stats.failed = stats.failed + unreached
-			stats.processed = stats.processed + unreached
-			table.insert(
-				errorMessages,
-				string.format(
-					"%d photo(s) were not indexed because the run stopped early. Run Analyze & Index on them again.",
-					unreached
-				)
+	end
+	local unreached = numPhotos - stats.processed
+	if unreached > 0 then
+		stats.failed = stats.failed + unreached
+		stats.processed = stats.processed + unreached
+		table.insert(
+			errorMessages,
+			string.format(
+				runError
+						and "%d photo(s) were not indexed because the run stopped early. Run Analyze & Index on them again."
+					or "%d photo(s) were not indexed because Lightroom did not export them. Videos cannot be indexed; for photos, check that the original or a smart preview is available.",
+				unreached
 			)
-		end
+		)
 	end
 
 	local status, combinedError, combinedWarnings = SearchIndexAPI.summarizeRun(stats, errorMessages, warningsList)
@@ -1444,16 +1464,13 @@ function SearchIndexAPI.importMetadataFromCatalog(photosToProcess, progressScope
 				alt_text = photo:getFormattedMetadata("altTextAccessibility"),
 			}
 			if type(metadata.photo_id) ~= "string" or metadata.photo_id == "" then
+				-- Counted as processed at the end of the loop, like every photo.
 				stats.failed = stats.failed + 1
-				stats.processed = stats.processed + 1
 				log:error(
 					"Skipping metadata import for photo due to missing photo_id: "
 						.. (photo:getFormattedMetadata("fileName") or "unknown")
 				)
 				table.insert(errorMessages, "Some photos have no photo ID, so their metadata was not imported.")
-				if shouldUpdateProgress then
-					progressScope:setPortionComplete(stats.processed, numPhotos)
-				end
 			else
 				table.insert(metadataBatch, metadata)
 			end
@@ -1467,7 +1484,15 @@ function SearchIndexAPI.importMetadataFromCatalog(photosToProcess, progressScope
 				local response, requestErr =
 					SearchIndexAPI._request("POST", SearchIndexAPI.url("IMPORT_METADATA"), importBody)
 				if response ~= nil and response.status == "processed" then
-					stats.success = stats.success + #metadataBatch
+					local batchFailed = math.min(tonumber(response.failure_count) or 0, #metadataBatch)
+					stats.success = stats.success + #metadataBatch - batchFailed
+					if batchFailed > 0 then
+						stats.failed = stats.failed + batchFailed
+						table.insert(
+							errorMessages,
+							"The backend could not store the metadata of some photos (see lrgenius-server.log)."
+						)
+					end
 				else
 					stats.failed = stats.failed + #metadataBatch
 					local reason = (response and response.error)
@@ -1501,7 +1526,7 @@ function SearchIndexAPI.importMetadataFromCatalog(photosToProcess, progressScope
 	end
 
 	if progressScope:isCanceled() then
-		return "canceled", stats.processed, stats.failed
+		return "canceled", stats.processed, stats.failed, SearchIndexAPI.condenseMessages(errorMessages)
 	end
 
 	local status

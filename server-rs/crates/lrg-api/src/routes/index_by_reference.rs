@@ -55,6 +55,10 @@ fn image_overrides(item: &Value) -> PhotoOverrides {
             _ => None,
         }),
         filled_fields: string_array(item, "filled_fields"),
+        user_context: item
+            .get("user_context")
+            .and_then(Value::as_str)
+            .map(str::to_string),
     }
 }
 

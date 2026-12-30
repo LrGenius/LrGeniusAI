@@ -33,7 +33,7 @@ use serde_json::{json, Map, Value};
 use lrg_analysis::face_cluster::{self, ClusterParams, FaceInput, QualityGate};
 use lrg_analysis::face_expression::{portrait_score, ExpressionFilter, Verdict};
 use lrg_analysis::{clustering, persons};
-use lrg_store::{StoreRecord, FACE_TABLE};
+use lrg_store::{Store, StoreRecord, FACE_TABLE};
 
 use crate::routes::route_util::log_safe;
 use crate::state::AppState;
@@ -271,21 +271,71 @@ fn person_names_path(state: &AppState) -> Option<std::path::PathBuf> {
     state.lance_root().map(|r| r.join("person_names.json"))
 }
 
-pub(crate) fn load_person_names(state: &AppState) -> HashMap<String, String> {
-    let Some(path) = person_names_path(state) else {
-        return HashMap::new();
-    };
-    std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<HashMap<String, String>>(&s).ok())
-        .unwrap_or_default()
+/// The names the user gave people. A file that is there but cannot be read is
+/// an error, not "nobody has a name": the next save would overwrite them all.
+pub(crate) fn load_person_names(state: &AppState) -> Result<HashMap<String, String>, String> {
+    match person_names_path(state) {
+        Some(path) => read_person_names(&path),
+        None => Ok(HashMap::new()),
+    }
 }
 
-fn save_person_names(state: &AppState, names: &HashMap<String, String>) -> std::io::Result<()> {
-    let Some(path) = person_names_path(state) else {
-        return Ok(());
+fn read_person_names(path: &std::path::Path) -> Result<HashMap<String, String>, String> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
+        Err(e) => {
+            return Err(format!(
+                "The names of your people could not be read from {}: {e}",
+                path.display()
+            ))
+        }
     };
-    std::fs::write(&path, serde_json::to_string_pretty(names).unwrap())
+    serde_json::from_str(&text).map_err(|e| {
+        format!(
+            "The file with the names of your people is damaged ({e}). Restore {} from a backup, \
+             or rename it to start over without names.",
+            path.display()
+        )
+    })
+}
+
+/// Changes the names and saves them, one request at a time. Returns the names
+/// as they are now.
+fn update_person_names(
+    state: &AppState,
+    change: impl FnOnce(&mut HashMap<String, String>),
+) -> Result<HashMap<String, String>, String> {
+    let Some(path) = person_names_path(state) else {
+        return Err("no catalog is open".to_string());
+    };
+    update_names_file(&path, change)
+}
+
+fn update_names_file(
+    path: &std::path::Path,
+    change: impl FnOnce(&mut HashMap<String, String>),
+) -> Result<HashMap<String, String>, String> {
+    static SAVING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _saving = SAVING.lock().unwrap_or_else(|e| e.into_inner());
+    let mut names = read_person_names(path)?;
+    change(&mut names);
+    let text = serde_json::to_string_pretty(&names).map_err(|e| e.to_string())?;
+    // Written beside the file and moved over it, so a crash cannot leave half.
+    let temp = path.with_extension("json.tmp");
+    std::fs::write(&temp, text)
+        .and_then(|()| std::fs::rename(&temp, path))
+        .map_err(|e| e.to_string())?;
+    Ok(names)
+}
+
+fn names_error(error: String) -> Response {
+    log::error!("{error}");
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({"error": error})),
+    )
+        .into_response()
 }
 
 /// The bucket every face without a person lands in, whatever spelling it
@@ -492,6 +542,8 @@ async fn cluster(State(state): State<Arc<AppState>>, body: Option<Json<Value>>) 
     };
 
     let result: Result<Value, (StatusCode, String)> = async {
+        let names =
+            load_person_names(&state).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
         let records = store
             .scan_all(FACE_TABLE)
             .await
@@ -577,11 +629,22 @@ async fn cluster(State(state): State<Arc<AppState>>, body: Option<Json<Value>>) 
             })
             .collect();
 
-        let outcome = if use_dbscan {
-            dbscan_outcome(&inputs, &params)
-        } else {
-            face_cluster::cluster_faces(&inputs, &params)
-        };
+        // Minutes of arithmetic on a large catalog, so not on an async worker.
+        let (outcome, inputs) = tokio::task::spawn_blocking(move || {
+            let outcome = if use_dbscan {
+                dbscan_outcome(&inputs, &params)
+            } else {
+                face_cluster::cluster_faces(&inputs, &params)
+            };
+            (outcome, inputs)
+        })
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Face clustering stopped: {e}"),
+            )
+        })?;
         warnings.extend(outcome.stats.warnings.iter().cloned());
 
         // Clusters the user pinned already know who they are. The rest go
@@ -608,6 +671,17 @@ async fn cluster(State(state): State<Arc<AppState>>, body: Option<Json<Value>>) 
         for person in cluster_person.iter().flatten() {
             old_person_faces.insert(person.clone(), HashSet::new());
         }
+        // So do the people this run cannot see: those whose faces all wait for
+        // re-indexing, and those the names file still knows. A new cluster
+        // that got one of their ids would show a stranger under their name.
+        let unseen = unclusterable
+            .iter()
+            .map(|r| person_of(&r.metadata))
+            .filter(|pid| !is_unassigned(pid))
+            .chain(names.keys().map(String::as_str));
+        for person in unseen {
+            old_person_faces.entry(person.to_string()).or_default();
+        }
 
         let mut new_label_faces: HashMap<i64, HashSet<String>> = HashMap::new();
         for (i, label) in outcome.labels.iter().enumerate() {
@@ -626,22 +700,17 @@ async fn cluster(State(state): State<Arc<AppState>>, body: Option<Json<Value>>) 
         }
 
         let mut unassigned_count = 0usize;
-        let mut updated: Vec<StoreRecord> = Vec::with_capacity(total);
+        let mut placements: Vec<Placement> = Vec::with_capacity(total);
         for record in unclusterable {
-            let mut metadata = record.metadata;
+            let metadata = record.metadata;
             // A face the user placed keeps its person while its embedding
             // cannot be compared: who it shows did not change with the model,
             // and re-detection carries the assignment over to the new row from
             // here — so wiping it now would lose it for good.
             if !(honour_manual && is_manual(&metadata)) {
                 unassigned_count += 1;
-                metadata.insert("person_id".into(), json!("person_unassigned"));
+                placements.push(Placement::new(record.id, &metadata, "person_unassigned"));
             }
-            updated.push(StoreRecord {
-                id: record.id,
-                vector: record.vector,
-                metadata,
-            });
         }
         // (from, to) for every face the user placed that this run would put
         // somewhere else.
@@ -654,19 +723,14 @@ async fn cluster(State(state): State<Arc<AppState>>, body: Option<Json<Value>>) 
                     "person_unassigned".to_string()
                 }
             };
-            let mut metadata = record.metadata;
+            let metadata = record.metadata;
             if honour_manual
                 && is_manual(&metadata)
                 && !same_person(person_of(&metadata), &person_id)
             {
                 moved_by_hand.push((person_of(&metadata).to_string(), person_id.clone()));
             }
-            metadata.insert("person_id".into(), Value::String(person_id));
-            updated.push(StoreRecord {
-                id: record.id,
-                vector: record.vector,
-                metadata,
-            });
+            placements.push(Placement::new(record.id, &metadata, &person_id));
         }
         // The user's decisions are the one thing a re-cluster must not
         // change, so this is checked on the result itself, after every pass
@@ -682,10 +746,15 @@ async fn cluster(State(state): State<Arc<AppState>>, body: Option<Json<Value>>) 
             };
             return Err((status, moved_manual_message(&moved_by_hand, use_dbscan)));
         }
-        store
-            .upsert(FACE_TABLE, &updated)
+        let changed_meanwhile = store_placements(&store, placements)
             .await
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        if changed_meanwhile > 0 {
+            warnings.push(format!(
+                "{changed_meanwhile} faces were changed while this ran and were left as they are. \
+                 Run “Cluster faces” again to include them."
+            ));
+        }
 
         let stats = &outcome.stats;
         // A person built only out of faces that could not pass the quality gate
@@ -751,6 +820,56 @@ async fn cluster(State(state): State<Arc<AppState>>, body: Option<Json<Value>>) 
             (status, Json(json!({"error": e}))).into_response()
         }
     }
+}
+
+/// Where one clustering run puts a face, and where the face was when the run
+/// read it.
+struct Placement {
+    face_id: String,
+    was: String,
+    was_manual: bool,
+    person_id: String,
+}
+
+impl Placement {
+    fn new(face_id: String, metadata: &Map<String, Value>, person_id: &str) -> Self {
+        Self {
+            face_id,
+            was: person_of(metadata).to_string(),
+            was_manual: is_manual(metadata),
+            person_id: person_id.to_string(),
+        }
+    }
+}
+
+/// Writes a clustering run's result: only the person, and only on faces that
+/// are still as the run read them. Clustering takes minutes on a large
+/// catalog, long enough for the user to move a face in People or for a photo to
+/// be indexed again, and both know better than this run. Returns how many
+/// faces that were.
+async fn store_placements(store: &Store, placements: Vec<Placement>) -> Result<usize, String> {
+    let moves: HashMap<String, Placement> = placements
+        .into_iter()
+        .filter(|p| p.was != p.person_id)
+        .map(|p| (p.face_id.clone(), p))
+        .collect();
+    let ids: Vec<String> = moves.keys().cloned().collect();
+    let written = store
+        .modify(FACE_TABLE, &ids, |id, record| {
+            let mut record = record?;
+            let to = moves.get(id)?;
+            if person_of(&record.metadata) != to.was || is_manual(&record.metadata) != to.was_manual
+            {
+                return None;
+            }
+            record
+                .metadata
+                .insert("person_id".into(), json!(to.person_id));
+            Some(record)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(ids.len() - written)
 }
 
 fn mean_spread(clusters: &[face_cluster::ClusterInfo]) -> f64 {
@@ -833,7 +952,10 @@ async fn list_persons(State(state): State<Arc<AppState>>) -> Response {
                 .into_response()
         }
     };
-    let names = load_person_names(&state);
+    let names = match load_person_names(&state) {
+        Ok(names) => names,
+        Err(e) => return names_error(e),
+    };
 
     #[derive(Default)]
     struct Info {
@@ -970,20 +1092,16 @@ async fn set_person_name(
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    let mut names = load_person_names(&state);
     let trimmed = name.trim().to_string();
-    if trimmed.is_empty() {
-        names.remove(&person_id);
-    } else {
-        names.insert(person_id.clone(), trimmed.clone());
-    }
-    if let Err(e) = save_person_names(&state, &names) {
-        log::error!("Set person name failed: {e}");
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": e.to_string()})),
-        )
-            .into_response();
+    let saved = update_person_names(&state, |names| {
+        if trimmed.is_empty() {
+            names.remove(&person_id);
+        } else {
+            names.insert(person_id.clone(), trimmed.clone());
+        }
+    });
+    if let Err(e) = saved {
+        return names_error(e);
     }
 
     let mut warnings: Vec<String> = Vec::new();
@@ -1038,25 +1156,12 @@ async fn confirm_person_faces(state: &AppState, person_id: &str) -> Result<usize
     if face_ids.is_empty() {
         return Ok(0);
     }
-    let records = store
-        .get(FACE_TABLE, &face_ids)
-        .await
-        .map_err(|e| e.to_string())?;
-    let updated: Vec<StoreRecord> = records
-        .into_iter()
-        .map(|r| {
-            let mut metadata = r.metadata;
-            metadata.insert("person_manual".into(), json!(true));
-            StoreRecord {
-                id: r.id,
-                vector: r.vector,
-                metadata,
-            }
+    let count = store
+        .modify(FACE_TABLE, &face_ids, |_, record| {
+            let mut record = record.filter(|r| person_of(&r.metadata) == person_id)?;
+            record.metadata.insert("person_manual".into(), json!(true));
+            Some(record)
         })
-        .collect();
-    let count = updated.len();
-    store
-        .upsert(FACE_TABLE, &updated)
         .await
         .map_err(|e| e.to_string())?;
     log::info!("Naming {} confirmed {count} face(s).", log_safe(person_id));
@@ -1198,7 +1303,10 @@ async fn person_faces(
     let offset = params.offset.unwrap_or(0);
     let sort = params.sort.as_deref().unwrap_or("typical").to_string();
 
-    let names = load_person_names(&state);
+    let names = match load_person_names(&state) {
+        Ok(names) => names,
+        Err(e) => return names_error(e),
+    };
     let Some(store) = state.store() else {
         return Json(json!({
             "status": "ok", "person_id": person_id, "faces": [], "total": 0,
@@ -1419,7 +1527,10 @@ async fn assign_faces(State(state): State<Arc<AppState>>, body: Option<Json<Valu
 
     // Resolve the target person first, because a new one needs an id nothing
     // else is using — including ids that exist only in the names file.
-    let mut names = load_person_names(&state);
+    let mut names = match load_person_names(&state) {
+        Ok(names) => names,
+        Err(e) => return names_error(e),
+    };
     let target = if request.new_person.unwrap_or(false) {
         let used = match store.scan_meta(FACE_TABLE).await {
             Ok(rows) => rows
@@ -1448,49 +1559,34 @@ async fn assign_faces(State(state): State<Arc<AppState>>, body: Option<Json<Valu
         }
     };
 
-    let records = match store.get(FACE_TABLE, &request.face_ids).await {
-        Ok(r) => r,
+    let assigned = if target.is_empty() {
+        "person_unassigned"
+    } else {
+        target.as_str()
+    };
+    let moved = store
+        .modify(FACE_TABLE, &request.face_ids, |_, record| {
+            let mut record = record?;
+            record.metadata.insert("person_id".into(), json!(assigned));
+            record.metadata.insert("person_manual".into(), json!(true));
+            Some(record)
+        })
+        .await;
+    let count = match moved {
+        Ok(n) => n,
         Err(e) => {
+            log::error!("Assigning faces failed: {e}");
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({"error": e.to_string()})),
             )
-                .into_response()
+                .into_response();
         }
     };
     // Silently updating fewer rows than asked for would look like success and
     // leave faces where they were, so the count is reported either way.
-    let missing = request.face_ids.len() - records.len();
-
-    let updated: Vec<StoreRecord> = records
-        .into_iter()
-        .map(|r| {
-            let mut metadata = r.metadata;
-            metadata.insert(
-                "person_id".into(),
-                json!(if target.is_empty() {
-                    "person_unassigned"
-                } else {
-                    target.as_str()
-                }),
-            );
-            metadata.insert("person_manual".into(), json!(true));
-            StoreRecord {
-                id: r.id,
-                vector: r.vector,
-                metadata,
-            }
-        })
-        .collect();
-    let count = updated.len();
-    if let Err(e) = store.upsert(FACE_TABLE, &updated).await {
-        log::error!("Assigning faces failed: {e}");
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": e.to_string()})),
-        )
-            .into_response();
-    }
+    let asked = request.face_ids.iter().collect::<HashSet<_>>().len();
+    let missing = asked.saturating_sub(count);
 
     if let Some(name) = request
         .name
@@ -1499,26 +1595,30 @@ async fn assign_faces(State(state): State<Arc<AppState>>, body: Option<Json<Valu
         .filter(|n| !n.is_empty())
     {
         if !target.is_empty() {
-            names.insert(target.clone(), name.to_string());
-            if let Err(e) = save_person_names(&state, &names) {
-                log::error!("Saving the person name failed: {e}");
-                return Json(json!({
+            let saved = update_person_names(&state, |names| {
+                names.insert(target.clone(), name.to_string());
+            });
+            names = match saved {
+                Ok(names) => names,
+                Err(e) => {
+                    log::error!("Saving the person name failed: {e}");
+                    return Json(json!({
                     "status": "ok",
                     "person_id": target,
                     "updated": count,
                     "warnings": [format!("The faces moved, but the name could not be saved: {e}")],
                 }))
                 .into_response();
-            }
+                }
+            };
         }
     }
 
     let mut warnings: Vec<String> = Vec::new();
     if missing > 0 {
         warnings.push(format!(
-            "{missing} of the {} selected faces are no longer in the catalog and were not moved. \
-             Refresh the page to see what is actually there.",
-            request.face_ids.len()
+            "{missing} of the {asked} selected faces are no longer in the catalog and were not moved. \
+             Refresh the page to see what is actually there."
         ));
     }
     log::info!(
@@ -1636,76 +1736,54 @@ async fn merge_persons(State(state): State<Arc<AppState>>, body: Option<Json<Val
     let mut all_ids = face_ids.clone();
     all_ids.extend(by_person.get(&target).cloned().unwrap_or_default());
 
-    let records = match store.get(FACE_TABLE, &all_ids).await {
-        Ok(r) => r,
+    let moved = face_ids.len();
+    let merged = store
+        .modify(FACE_TABLE, &all_ids, |_, record| {
+            let mut record = record?;
+            record.metadata.insert("person_id".into(), json!(target));
+            record.metadata.insert("person_manual".into(), json!(true));
+            Some(record)
+        })
+        .await;
+    let touched = match merged {
+        Ok(n) => n,
         Err(e) => {
+            log::error!("Merging persons failed: {e}");
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({"error": e.to_string()})),
             )
-                .into_response()
+                .into_response();
         }
     };
-    let updated: Vec<StoreRecord> = records
-        .into_iter()
-        .map(|r| {
-            let mut metadata = r.metadata;
-            metadata.insert("person_id".into(), json!(target.clone()));
-            metadata.insert("person_manual".into(), json!(true));
-            StoreRecord {
-                id: r.id,
-                vector: r.vector,
-                metadata,
-            }
-        })
-        .collect();
-    let moved = face_ids.len();
-    let touched = updated.len();
-    if let Err(e) = store.upsert(FACE_TABLE, &updated).await {
-        log::error!("Merging persons failed: {e}");
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": e.to_string()})),
-        )
-            .into_response();
-    }
 
-    let mut names = load_person_names(&state);
-    let chosen = request
-        .name
-        .as_deref()
-        .map(str::trim)
-        .filter(|n| !n.is_empty())
-        .map(str::to_string)
-        .or_else(|| names.get(&target).cloned())
-        // Falling back to any name the merged-away people had beats losing it:
-        // merging an unnamed cluster into "Anna" must not end up nameless.
-        .or_else(|| {
-            sources
-                .iter()
-                .filter_map(|pid| names.get(pid).cloned())
-                .next()
-        });
-    for pid in &sources {
-        if pid != &target {
+    let saved = update_person_names(&state, |names| {
+        let chosen = request
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(str::to_string)
+            .or_else(|| names.get(&target).cloned())
+            // Falling back to any name the merged-away people had beats losing
+            // it: merging an unnamed cluster into "Anna" must not end up
+            // nameless.
+            .or_else(|| sources.iter().find_map(|pid| names.get(pid).cloned()));
+        for pid in &sources {
             names.remove(pid);
         }
-    }
-    let mut warnings: Vec<String> = Vec::new();
-    match chosen {
-        Some(name) => {
+        if let Some(name) = chosen {
             names.insert(target.clone(), name);
         }
-        None => {
-            names.remove(&target);
-        }
-    }
-    if let Err(e) = save_person_names(&state, &names) {
+    });
+    let mut warnings: Vec<String> = Vec::new();
+    let names = saved.unwrap_or_else(|e| {
         log::error!("Saving names after a merge failed: {e}");
         warnings.push(format!(
             "The people were merged, but the name could not be saved: {e}"
         ));
-    }
+        HashMap::new()
+    });
 
     let merged_from: Vec<&String> = sources.iter().filter(|p| *p != &target).collect();
     log::info!(
@@ -1727,7 +1805,71 @@ async fn merge_persons(State(state): State<Arc<AppState>>, body: Option<Json<Val
 
 #[cfg(test)]
 mod tests {
-    use super::set_aside_warning;
+    use super::*;
+
+    #[test]
+    fn a_damaged_names_file_is_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("person_names.json");
+        std::fs::write(&path, "{\"person_0\": \"Anna\", \"per").unwrap();
+        assert!(read_person_names(&path).is_err());
+        let saved = update_names_file(&path, |names| {
+            names.insert("person_1".into(), "Ben".into());
+        });
+        assert!(saved.unwrap_err().contains("damaged"));
+        assert!(std::fs::read_to_string(&path).unwrap().contains("Anna"));
+    }
+
+    #[test]
+    fn names_are_added_to_the_ones_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("person_names.json");
+        for (id, name) in [("person_0", "Anna"), ("person_1", "Ben")] {
+            update_names_file(&path, |names| {
+                names.insert(id.into(), name.into());
+            })
+            .unwrap();
+        }
+        assert_eq!(read_person_names(&path).unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn clustering_leaves_faces_alone_that_changed_while_it_ran() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).await.unwrap();
+        let face = |id: &str, person: &str, manual: bool| StoreRecord {
+            id: id.into(),
+            vector: Some(vec![0.0; 512]),
+            metadata: json!({"person_id": person, "person_manual": manual})
+                .as_object()
+                .unwrap()
+                .clone(),
+        };
+        store
+            .upsert(
+                FACE_TABLE,
+                &[face("a", "person_0", false), face("b", "person_7", true)],
+            )
+            .await
+            .unwrap();
+        let read = json!({"person_id": "person_0", "person_manual": false});
+        let placements = ["a", "b", "gone"]
+            .map(|id| Placement::new(id.into(), read.as_object().unwrap(), "person_1"));
+
+        let left = store_placements(&store, placements.into()).await.unwrap();
+
+        assert_eq!(left, 2);
+        assert_eq!(store.count(FACE_TABLE).await.unwrap(), 2, "none comes back");
+        let person = |id: &'static str| {
+            let store = &store;
+            async move {
+                let row = store.get(FACE_TABLE, &[id.to_string()]).await.unwrap();
+                person_of(&row[0].metadata).to_string()
+            }
+        };
+        assert_eq!(person("a").await, "person_1");
+        assert_eq!(person("b").await, "person_7");
+    }
 
     #[test]
     fn a_search_over_faces_of_one_recognizer_warns_nothing() {

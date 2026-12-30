@@ -231,8 +231,8 @@ ENV GENIUSAI_PORT=19819
 # or set LRG_API_TOKEN to use a fixed one.
 ENV XDG_CONFIG_HOME=/data
 
-# Model files (SigLIP2, the aesthetic scorer, the face models and BioCLIP 2
-# for species) — all in the /models volume, which is where the plug-in's model
+# Model files (SigLIP2, the aesthetic scorer, the face models, the subject
+# finder and BioCLIP 2 for species) — all in the /models volume, which is where the plug-in's model
 # download puts them. A family left out of this list resolves to the
 # container's home directory instead, and a recreated container has to fetch it
 # again. To produce them yourself, see server-rs/scripts/export_siglip2_fp16.py
@@ -243,6 +243,12 @@ ENV LRG_SIGLIP_TOKENIZER=/models/siglip2/siglip2_naflex_tokenizer.json
 ENV LRG_AESTHETIC_ONNX=/models/aesthetic/aesthetic_siglip_fp16.onnx
 ENV LRG_YUNET_ONNX=/models/face/yunet_face_detection.onnx
 ENV LRG_FACENET_ONNX=/models/face/facenet_vggface2.onnx
+ENV LRG_AURAFACE_ONNX=/models/face/auraface_glintr100.onnx
+ENV LRG_FACE_MESH_ONNX=/models/face/face_mesh_v2.onnx
+ENV LRG_FACE_BLENDSHAPES_ONNX=/models/face/face_blendshapes_v2.onnx
+# Which face recognizer the user chose; kept with the models it belongs to.
+ENV LRG_FACE_RECOGNIZER_FILE=/models/face/face_recognizer.txt
+ENV LRG_SUBJECT_ONNX=/models/subject/subject_rfdetr_seg_nano.onnx
 ENV LRG_BIOCLIP_IMAGE_ONNX=/models/bioclip/bioclip2_image.onnx
 ENV LRG_BIOCLIP_TAXA_BIN=/models/bioclip/bioclip2_taxa.bin
 ENV LRG_BIOCLIP_TAXA_JSON=/models/bioclip/bioclip2_taxa.json

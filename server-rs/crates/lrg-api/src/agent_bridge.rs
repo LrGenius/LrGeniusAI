@@ -616,9 +616,10 @@ impl AgentBridge {
         true
     }
 
-    /// Hands every queued command to the plugin, in order. `None` for an
-    /// unknown token, which tells the plugin to register again — the backend
-    /// was restarted underneath it.
+    /// Hands the oldest queued command to the plugin — one at a time, so the
+    /// others stay where their callers can still withdraw them while it runs.
+    /// `None` for an unknown token, which tells the plugin to register again —
+    /// the backend was restarted underneath it.
     pub fn claim(&self, token: &str) -> Option<Vec<ClaimedCommand>> {
         let mut inner = self.inner.lock().unwrap();
         let session_id = {
@@ -626,25 +627,22 @@ impl AgentBridge {
             session.last_seen = Instant::now();
             session.id
         };
-        let ids: Vec<u64> = inner.queue.drain(..).collect();
-        let now = Instant::now();
-        let mut claimed = Vec::with_capacity(ids.len());
-        for id in ids {
+        while let Some(id) = inner.queue.pop_front() {
             let Some(entry) = inner.entries.get_mut(&id) else {
                 continue;
             };
             if entry.session != session_id {
                 continue;
             }
-            entry.claimed_at = Some(now);
-            claimed.push(ClaimedCommand {
+            entry.claimed_at = Some(Instant::now());
+            return Some(vec![ClaimedCommand {
                 id,
                 action: entry.action.clone(),
                 args: entry.args.clone(),
                 timeout_seconds: entry.timeout.as_secs(),
-            });
+            }]);
         }
-        Some(claimed)
+        Some(Vec::new())
     }
 
     /// Delivers the plugin's answer. Returns false when nobody is waiting any

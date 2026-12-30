@@ -268,14 +268,18 @@ LrTasks.startAsyncTask(function()
 				-- doubled the round trips for the whole run in order to answer
 				-- a question that only matters when something went wrong.
 				if err and not SearchIndexAPI.pingServer() then
-					LrDialogs.message(
-						LOC("$$$/LrGeniusAI/RetrieveMetadata/ServerUnreachable=Server Unreachable"),
-						LOC(
-							"$$$/LrGeniusAI/RetrieveMetadata/ServerUnreachableMessage=Cannot reach backend server. Please check your connection and try again."
-						),
-						"critical"
-					)
+					-- Told in the report below, with the photos it cost: the run
+					-- must not end as "Successfully retrieved".
 					log:error("Backend server unreachable during metadata retrieval")
+					local left = #photos - i + 1
+					errorCount = errorCount + left
+					table.insert(
+						errorMessages,
+						1,
+						"The backend server stopped answering, so "
+							.. tostring(left)
+							.. " photo(s) were not processed. Check that it is running (Plug-in Manager > LrGeniusAI), then try again."
+					)
 					break
 				end
 

@@ -189,7 +189,11 @@ def check_api_doc() -> list[str]:
             problems.append(f"{doc_rel}: undocumented endpoint {method} {path} ({src})")
 
     for (method, path), lineno in sorted(documented.items(), key=lambda kv: kv[1]):
-        if (method, path) not in actual and not any(p == path for (_, p) in actual):
+        if (method, path) in actual:
+            continue
+        # Reported above when it stands in for the verb that is registered.
+        registered = [(m, p) for (m, p) in actual if p == path]
+        if all(route in documented for route in registered):
             problems.append(
                 f"{doc_rel}:{lineno}: documents {method} {path}, "
                 "which no router registers"

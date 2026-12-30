@@ -273,6 +273,18 @@ LrTasks.startAsyncTask(function()
 			end
 		end
 
+		if scopePhotoIds and #scopePhotoIds == 0 then
+			-- Sent without a scope, the search would cover the whole catalog.
+			LrDialogs.message(
+				"No similar images",
+				scopePhotosWithoutId > 0
+						and "None of the other photos in this view could be identified, so there was nothing to compare with."
+					or "There are no other photos in this view to compare with.",
+				"info"
+			)
+			return
+		end
+
 		local progressScope = LrProgressScope({
 			title = LOC("$$$/LrGeniusAI/FindSimilarImages/ProgressTitle=Finding similar images..."),
 			functionContext = context,
@@ -285,7 +297,7 @@ LrTasks.startAsyncTask(function()
 			use_clip = true,
 			similarity_mode = options.similarityMode or "phash",
 		}
-		if scopePhotoIds and #scopePhotoIds > 0 then
+		if scopePhotoIds then
 			apiOptions.scope_photo_ids = scopePhotoIds
 		end
 
@@ -298,10 +310,13 @@ LrTasks.startAsyncTask(function()
 			return
 		end
 
-		-- If the server returned a warning (e.g. reference photo not indexed), show it and stop.
+		-- Without results a warning is the reason (e.g. the photo is not indexed);
+		-- next to results it says what they leave out.
 		if result and result.warning then
-			LrDialogs.message("Backend Warning", result.warning, "warning")
-			return
+			LrDialogs.message("Find Similar Images", result.warning, "warning")
+			if type(result.results) ~= "table" or #result.results == 0 then
+				return
+			end
 		end
 
 		local results = (result and result.results) and result.results or {}

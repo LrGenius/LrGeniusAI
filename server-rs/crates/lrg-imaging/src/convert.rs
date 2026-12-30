@@ -204,9 +204,10 @@ fn decode_raw_oriented(data: &[u8], filename: &str) -> Result<DynamicImage, Unsu
     // Never let the generic decoder open TIFF-based raws (NEF/CR2/DNG) —
     // it would return thumbnails or unprocessed sensor data.
     let t_decode = std::time::Instant::now();
-    let decoded = decode_raw(data).map_err(|e| {
+    let raw = decode_raw(data).map_err(|e| {
         UnsupportedImageError(format!("Failed to decode raw file '{filename}': {e}"))
     })?;
+    let decoded = raw.image;
     log::debug!(
         "'{filename}': raw decode ({}x{}) took {:?}",
         decoded.width(),
@@ -216,9 +217,9 @@ fn decode_raw_oriented(data: &[u8], filename: &str) -> Result<DynamicImage, Unsu
     // Most RAW formats are TIFF-based containers, so the same
     // container-level EXIF reader used for JPEG/TIFF picks up the
     // root IFD's Orientation tag directly from the raw bytes here
-    // too; formats with a non-TIFF container (CR3, RAF, X3F) simply
-    // won't match and are left unrotated rather than failing.
-    Ok(match exif_orientation(data) {
+    // too; for the other containers (CR3, RAF) rawler's own reading of the
+    // file has it.
+    Ok(match exif_orientation(data).or(raw.orientation) {
         Some(o) => apply_orientation(decoded, o),
         None => decoded,
     })

@@ -362,6 +362,12 @@ mod imp {
 
         fn take_matching(&self, settings: &LlmEngineSettings) -> Option<SharedLocalEngine> {
             let mut guard = self.loaded.lock().unwrap();
+            // Its worker thread died: load the model again rather than fail
+            // every request until the backend is restarted.
+            if guard.as_ref().is_some_and(|l| !l.engine.is_usable()) {
+                log::warn!("The llama.cpp worker is gone; the model will be loaded again");
+                *guard = None;
+            }
             let loaded = guard.as_mut()?;
             if loaded.settings != *settings {
                 return None;
@@ -378,6 +384,12 @@ mod imp {
         #[must_use]
         pub fn current(&self) -> Option<SharedLocalEngine> {
             let mut guard = self.loaded.lock().unwrap();
+            // Its worker thread died: load the model again rather than fail
+            // every request until the backend is restarted.
+            if guard.as_ref().is_some_and(|l| !l.engine.is_usable()) {
+                log::warn!("The llama.cpp worker is gone; the model will be loaded again");
+                *guard = None;
+            }
             let loaded = guard.as_mut()?;
             loaded.last_used = Instant::now();
             Some(Arc::new(LlamaLocalEngine {

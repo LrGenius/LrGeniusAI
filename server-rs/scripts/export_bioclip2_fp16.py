@@ -57,6 +57,8 @@ sys.stdout.reconfigure(line_buffering=True)
 
 MODEL_STR = "hf-hub:imageomics/bioclip-2"
 TOL_DATAFILE_REPO = "imageomics/TreeOfLife-200M"
+# Pinned, so that a later upload there cannot change what an export produces.
+TOL_DATAFILE_REVISION = "5f2dc493b3dc0e544438a04038ab15faa646b749"
 TXT_EMB_NPY = "embeddings/txt_emb_bioclip-2.npy"
 TXT_EMB_JSON = "embeddings/txt_emb_bioclip-2.json"
 
@@ -166,10 +168,10 @@ def download_head() -> tuple[Path, Path]:
 
     print(f"Fetching taxonomy head from {TOL_DATAFILE_REPO} (2.7 GB, cached)...")
     npy = hf_hub_download(
-        repo_id=TOL_DATAFILE_REPO, filename=TXT_EMB_NPY, repo_type="dataset"
+        repo_id=TOL_DATAFILE_REPO, filename=TXT_EMB_NPY, repo_type="dataset", revision=TOL_DATAFILE_REVISION
     )
     labels = hf_hub_download(
-        repo_id=TOL_DATAFILE_REPO, filename=TXT_EMB_JSON, repo_type="dataset"
+        repo_id=TOL_DATAFILE_REPO, filename=TXT_EMB_JSON, repo_type="dataset", revision=TOL_DATAFILE_REVISION
     )
     return Path(npy), Path(labels)
 

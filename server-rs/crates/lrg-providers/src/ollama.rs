@@ -24,6 +24,9 @@ use crate::types::{
 
 pub const DEFAULT_BASE_URL: &str = "http://localhost:11434";
 const DEFAULT_MAX_TOKENS: u32 = 2048;
+/// A local model may first have to be read from disk, and a large one on a
+/// modest computer takes minutes per photo.
+const GENERATION_TIMEOUT: Duration = Duration::from_secs(720);
 
 pub struct OllamaProvider {
     client: reqwest::Client,
@@ -81,6 +84,37 @@ impl OllamaProvider {
             .unwrap_or_default()
     }
 
+    /// POST a chat request and read the JSON answer. What Ollama says went
+    /// wrong ("model not found", "requires more system memory") comes in an
+    /// `error` field, and is what the user has to see.
+    async fn post_chat(&self, url: &str, body: &Value) -> Result<Value, String> {
+        let response = self
+            .client
+            .post(url)
+            .json(body)
+            .timeout(GENERATION_TIMEOUT)
+            .send()
+            .await
+            .map_err(|e| {
+                if e.is_connect() {
+                    "Could not reach Ollama. Check that it is running.".to_string()
+                } else if e.is_timeout() {
+                    format!(
+                        "Ollama did not answer within {} minutes. A smaller model answers faster.",
+                        GENERATION_TIMEOUT.as_secs() / 60
+                    )
+                } else {
+                    ProviderError::Http(e).to_string()
+                }
+            })?;
+        let status = response.status();
+        let text = response
+            .text()
+            .await
+            .map_err(|e| ProviderError::Http(e).to_string())?;
+        read_response(status.as_u16(), &text)
+    }
+
     /// Schema-free chat completion — see [`crate::provider::LlmProvider::generate_text`].
     pub async fn generate_text(
         &self,
@@ -97,15 +131,12 @@ impl OllamaProvider {
             ],
             "stream": false,
         });
-        let resp = self
-            .client
-            .post(format!("{}/api/chat", self.base_url))
-            .json(&body)
-            .timeout(Duration::from_secs(120))
-            .send()
+        let url = format!("{}/api/chat", self.base_url);
+        let result = self
+            .post_chat(&url, &body)
             .await
+            .map_err(|e| log::warn!("Ollama text request failed: {e}"))
             .ok()?;
-        let result: Value = resp.json().await.ok()?;
         result["message"]["content"].as_str().map(str::to_string)
     }
 
@@ -141,20 +172,9 @@ impl OllamaProvider {
             "stream": false,
         });
 
-        let resp = match self
-            .client
-            .post(&url)
-            .json(&body)
-            .timeout(std::time::Duration::from_secs(120))
-            .send()
-            .await
-        {
-            Ok(r) => r,
-            Err(e) => return fail(&request.uuid, ProviderError::Http(e).to_string()),
-        };
-        let result: Value = match resp.json().await {
+        let result = match self.post_chat(&url, &body).await {
             Ok(v) => v,
-            Err(e) => return fail(&request.uuid, ProviderError::Http(e).to_string()),
+            Err(e) => return fail(&request.uuid, e),
         };
 
         let done_reason = result.get("done_reason").and_then(Value::as_str);
@@ -223,20 +243,9 @@ impl OllamaProvider {
             "stream": false,
         });
 
-        let resp = match self
-            .client
-            .post(&url)
-            .json(&body)
-            .timeout(std::time::Duration::from_secs(120))
-            .send()
-            .await
-        {
-            Ok(r) => r,
-            Err(e) => return fail_edit(&request.uuid, ProviderError::Http(e).to_string()),
-        };
-        let result: Value = match resp.json().await {
+        let result = match self.post_chat(&url, &body).await {
             Ok(v) => v,
-            Err(e) => return fail_edit(&request.uuid, ProviderError::Http(e).to_string()),
+            Err(e) => return fail_edit(&request.uuid, e),
         };
 
         let done_reason = result.get("done_reason").and_then(Value::as_str);
@@ -277,6 +286,21 @@ impl OllamaProvider {
             guardrail_reasons: Vec::new(),
         }
     }
+}
+
+fn read_response(status: u16, text: &str) -> Result<Value, String> {
+    let answer: Option<Value> = serde_json::from_str(text).ok();
+    let error = answer
+        .as_ref()
+        .and_then(|a| a.get("error"))
+        .and_then(Value::as_str);
+    if let Some(error) = error {
+        return Err(format!("Ollama reported an error: {error}"));
+    }
+    if !(200..300).contains(&status) {
+        return Err(format!("Ollama answered HTTP {status}."));
+    }
+    answer.ok_or_else(|| "Ollama answered with something that is not JSON.".to_string())
 }
 
 fn fail(uuid: &str, error: String) -> MetadataGenerationResponse {
@@ -346,5 +370,18 @@ fn build_success(
         output_tokens: 0,
         error: None,
         warning: join_warnings(warning, custom_fields_warning),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_ollama_says_went_wrong_is_passed_on() {
+        let err = read_response(404, r#"{"error": "model 'x' not found"}"#).unwrap_err();
+        assert!(err.contains("model 'x' not found"));
+        assert!(read_response(502, "<html>").unwrap_err().contains("502"));
+        assert!(read_response(200, r#"{"message": {}}"#).is_ok());
     }
 }

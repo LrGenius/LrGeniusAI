@@ -145,6 +145,9 @@ pub(crate) struct PhotoOverrides {
     /// in Lightroom. A run that fills gaps leaves them alone even when the
     /// index does not know the text.
     pub filled_fields: Option<Vec<String>>,
+    /// What the user wrote about this photo. Empty means "nothing", and does
+    /// not fall back to the batch's.
+    pub user_context: Option<String>,
 }
 
 /// The metadata-generation-specific subset of `_extract_options`, kept
@@ -861,10 +864,8 @@ pub(crate) async fn process_batch(
     // multipart endpoints bind explicitly from their own parsed fields —
     // the plugin sends db_path as a form field here, same as every other
     // indexing option.
-    if let Some(db_path) = fields.get("db_path") {
-        if let Err(e) = state.ensure_db_path(db_path).await {
-            log::error!("Auto-bind to db_path {db_path} failed: {e}");
-        }
+    if let Some(refused) = crate::middleware::bind_from_fields(&state, &fields).await {
+        return refused;
     }
 
     if images.len() != photo_ids.len() {
@@ -1379,6 +1380,10 @@ struct PreparedPhoto {
     // against a few hundred KB for the normalised JPEG. Face detection, the one
     // thing in phase 2 that wants pixels, decodes `image_bytes` again.
     main_metadata: Map<String, Value>,
+    /// The stored metadata `main_metadata` started from, empty for a new
+    /// photo: what tells this run's changes from the ones another request
+    /// makes to the row while the run is busy.
+    base_metadata: Map<String, Value>,
     /// The stored embedding, kept so phase 2 can fall back to it when this
     /// pass did not compute a new one.
     existing_vector: Option<Vec<f32>>,
@@ -1534,15 +1539,26 @@ fn starting_metadata(
     m.insert("photo_id".into(), json!(photo_id));
     m.entry("uuid").or_insert_with(|| json!(photo_id));
     if options.regenerate_metadata {
-        let redone = [
-            (options.compute_metadata, METADATA_TASK_FIELDS),
-            (options.compute_species, SPECIES_TASK_FIELDS),
-        ];
-        for (is_redone, fields) in redone {
-            if is_redone {
-                for key in fields {
+        if options.compute_metadata {
+            // Of the text, only what was asked for: new keywords must not cost
+            // the photo its title.
+            let requested = options.metadata_request.requested_fields();
+            for key in METADATA_TASK_FIELDS {
+                let kept = match *key {
+                    "title" => !requested.title,
+                    "caption" => !requested.caption,
+                    "alt_text" => !requested.alt_text,
+                    "keywords" | "flattened_keywords" => !requested.keywords,
+                    _ => false,
+                };
+                if !kept {
                     m.remove(*key);
                 }
+            }
+        }
+        if options.compute_species {
+            for key in SPECIES_TASK_FIELDS {
+                m.remove(*key);
             }
         }
     }
@@ -1584,12 +1600,14 @@ async fn prepare_one(
     // Always read the stored row, `regenerate_metadata` or not: it holds the
     // embedding and the fields of every task this run is *not* redoing. Redo
     // used to start from nothing, so redoing `cull` (or `species`) alone
-    // dropped the stored embedding and made the photo vanish from search.
+    // dropped the stored embedding and made the photo vanish from search. For
+    // the same reason a failed read fails the photo: taken for "not indexed
+    // yet", it would end in a row holding only what this run computes.
     let existing = store
         .get(IMAGE_TABLE, &[photo_id.to_string()])
         .await
-        .ok()
-        .and_then(|mut v| v.pop());
+        .map_err(|e| format!("could not read the photo's stored record: {e}"))?
+        .pop();
 
     let mut main_metadata = starting_metadata(
         existing.as_ref().map(|r| &r.metadata),
@@ -1734,9 +1752,7 @@ async fn prepare_one(
             .as_ref()
             .map(|(p, w, h)| (p.as_slice(), *w, *h))
             .ok_or_else(|| "internal: embedding requested without decoded pixels".to_string())?;
-        let mut emb = state
-            .siglip
-            .embed_image(pixels, width, height)
+        let mut emb = crate::cpu::heavy(|| state.siglip.embed_image(pixels, width, height))
             .map_err(|e| format!("Embedding generation failed: {e}"))?;
         log::debug!("Photo {photo_id}: SigLIP2 embed took {:?}", t0.elapsed());
         lrg_ml::siglip::l2_normalize(&mut emb);
@@ -1961,6 +1977,10 @@ async fn prepare_one(
         filename: filename.to_string(),
         image_bytes: Arc::clone(image_bytes),
         main_metadata,
+        base_metadata: existing
+            .as_ref()
+            .map(|r| r.metadata.clone())
+            .unwrap_or_default(),
         existing_vector: existing.as_ref().and_then(|r| r.vector.clone()),
         existing_has_embedding,
         new_embedding,
@@ -2154,6 +2174,7 @@ async fn finish_one(
         filename,
         image_bytes,
         mut main_metadata,
+        base_metadata,
         existing_vector,
         existing_has_embedding,
         new_embedding,
@@ -2289,13 +2310,16 @@ async fn finish_one(
     main_metadata.insert("has_embedding".into(), json!(final_vector.is_some()));
     // Which function the stored vector came from, kept in step with
     // `has_embedding`: present exactly when there is a vector to describe, so
-    // a photo that lost its embedding cannot keep a stale identity.
-    if final_vector.is_some() {
+    // a photo that lost its embedding cannot keep a stale identity. A vector
+    // that was only kept keeps the identity it has: calling an older model's
+    // vector current would hide the photo from the re-indexing it needs, and
+    // search would rank it by distances that mean nothing.
+    if new_embedding.is_some() {
         main_metadata.insert(
             meta::EMBEDDING_MODEL_FIELD.into(),
             json!(lrg_ml::siglip::MODEL_ID),
         );
-    } else {
+    } else if final_vector.is_none() {
         main_metadata.remove(meta::EMBEDDING_MODEL_FIELD);
     }
     meta::ensure_photo_metadata(photo_id, &mut main_metadata);
@@ -2405,16 +2429,16 @@ async fn finish_one(
                             t_decode.elapsed()
                         );
                         let t0 = Instant::now();
-                        let result = state
-                            .face
-                            .detect_faces_with_model(
+                        let result = crate::cpu::heavy(|| {
+                            state.face.detect_faces_with_model(
                                 &pixels,
                                 width,
                                 height,
                                 &FaceMetricsConfig::defaults(),
                                 options.face_pass,
                             )
-                            .map_err(|e| e.to_string());
+                        })
+                        .map_err(|e| e.to_string());
                         log::debug!("Photo {photo_id}: face detect took {:?}", t0.elapsed());
                         if face_state_model.is_some() {
                             working_pixels = Some(pixels);
@@ -2499,39 +2523,14 @@ async fn finish_one(
                     // Read before deleting: detection replaces this photo's rows
                     // wholesale, and a fresh row starts with an empty
                     // `person_id`, so without this every re-index wipes the
-                    // identities the user established.
-                    let previous = store
-                        .get_by_id_prefix(FACE_TABLE, &prefix)
-                        .await
-                        .unwrap_or_else(|e| {
-                            // Losing the carry-over degrades the result; failing
-                            // the photo over it would be worse.
-                            log::warn!(
-                                "Photo {photo_id}: could not read previous faces ({e}); \
-                                 person assignments will not be carried over."
-                            );
-                            Vec::new()
-                        });
-
-                    let t_scan = Instant::now();
-                    // Face ids are `{photo_id}_{n}`; a prefix delete clears
-                    // this photo's stale rows in one shot without pulling
-                    // the whole table's metadata (including every face's
-                    // base64 thumbnail) into memory — see
-                    // `Store::delete_by_id_prefix` for why that mattered.
-                    store
-                        .delete_by_id_prefix(FACE_TABLE, &prefix)
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    log::debug!(
-                        "Photo {photo_id}: stale FACE_TABLE rows cleared in {:?}",
-                        t_scan.elapsed()
-                    );
-
+                    // identities the user established. Face ids are
+                    // `{photo_id}_{n}`, so the prefix reaches this photo's rows
+                    // without a scan of the whole table.
+                    //
                     // Rows, and so People, only for faces with an identity:
                     // the tile pass's small faces count for culling alone.
                     let identity = &faces[..faces.iter().take_while(|f| !f.from_tiles).count()];
-                    if !faces.is_empty() {
+                    let replaced = store.replace_by_id_prefix(FACE_TABLE, &prefix, |previous| {
                         let embeddings: Vec<&[f32]> =
                             identity.iter().map(|f| f.embedding.as_slice()).collect();
                         // Only rows from the current models can be matched by
@@ -2572,7 +2571,7 @@ async fn finish_one(
                             );
                         }
 
-                        let face_records: Vec<StoreRecord> = identity
+                        identity
                             .iter()
                             .enumerate()
                             .map(|(i, f)| {
@@ -2608,25 +2607,34 @@ async fn finish_one(
                                     metadata: m,
                                 }
                             })
-                            .collect();
-                        store
-                            .upsert(FACE_TABLE, &face_records)
-                            .await
-                            .map_err(|e| e.to_string())?;
-
-                        apply_face_aggregate(&mut main_metadata, &faces, working_dims, state_ran);
-                        log::info!("Photo {photo_id}: indexed {} face(s).", faces.len());
-                    } else {
-                        apply_face_aggregate(&mut main_metadata, &[], working_dims, state_ran);
-                    }
+                            .collect()
+                    });
+                    let replaced = replaced.await;
+                    apply_face_aggregate(&mut main_metadata, &faces, working_dims, state_ran);
                     // Set for *both* outcomes. Flagging only the faceless branch
                     // meant a photo that has faces never counted as checked, so
                     // every later pass re-ran detection on it — and that path
                     // replaces the photo's rows, which is how person assignments
                     // used to disappear on a plain re-index.
-                    main_metadata.insert("faces_checked".into(), json!(true));
-                    main_metadata.insert("face_model".into(), json!(face_model));
-                    main_metadata.remove(FACE_ROWS_BEHIND_KEY);
+                    match replaced {
+                        Ok(()) => {
+                            log::info!("Photo {photo_id}: indexed {} face(s).", faces.len());
+                            main_metadata.insert("faces_checked".into(), json!(true));
+                            main_metadata.insert("face_model".into(), json!(face_model));
+                            main_metadata.remove(FACE_ROWS_BEHIND_KEY);
+                        }
+                        // The photo's earlier faces and the people on them are
+                        // still there. Marked as behind, so the next full pass
+                        // detects the faces again.
+                        Err(e) => {
+                            log::error!("Photo {photo_id}: faces not stored: {e}");
+                            main_metadata.insert(FACE_ROWS_BEHIND_KEY.into(), json!(true));
+                            warnings.push(format!(
+                                "{filename}: the faces could not be saved for People ({e}). \
+                                 Run 'Analyze & Index Photos' on it again."
+                            ));
+                        }
+                    }
                 }
                 Err(e) => {
                     log::warn!("Face detection/indexing failed for {photo_id}: {e}");
@@ -2636,13 +2644,31 @@ async fn finish_one(
         }
     }
 
-    let record = StoreRecord {
-        id: photo_id.to_string(),
-        vector: final_vector,
-        metadata: main_metadata,
-    };
+    // Only this run's changes go onto the row as it is now: the model's answer
+    // can take minutes, and another request may have written to the photo since
+    // it was read.
+    let has_new_embedding = new_embedding.is_some();
     store
-        .upsert(IMAGE_TABLE, std::slice::from_ref(&record))
+        .modify(IMAGE_TABLE, &[photo_id.to_string()], |id, current| {
+            let Some(mut record) = current else {
+                return Some(StoreRecord {
+                    id: id.to_string(),
+                    vector: final_vector.clone(),
+                    metadata: main_metadata.clone(),
+                });
+            };
+            let mut catalogs = meta::parse_catalog_ids(&record.metadata);
+            catalogs.extend(options.catalog_id.clone());
+            meta::apply_changes(&base_metadata, &main_metadata, &mut record.metadata);
+            record.metadata.insert(
+                meta::CATALOG_IDS_FIELD.into(),
+                json!(meta::serialize_catalog_ids(&catalogs)),
+            );
+            if has_new_embedding {
+                record.vector = final_vector.clone();
+            }
+            Some(record)
+        })
         .await
         .map_err(|e| format!("Database update failed: {e}"))?;
 
@@ -2757,9 +2783,7 @@ fn run_species(
     );
 
     let t0 = Instant::now();
-    let mut vector = state
-        .bioclip
-        .embed_image(&pixels, width, height)
+    let mut vector = crate::cpu::heavy(|| state.bioclip.embed_image(&pixels, width, height))
         .map_err(|e| e.to_string())?;
     lrg_ml::siglip::l2_normalize(&mut vector);
     let prediction = state
@@ -3239,14 +3263,15 @@ async fn merge_face_state_into_rows(
     photo_id: &str,
     faces: &[lrg_ml::faces::FaceResult],
 ) -> Result<usize, String> {
-    let mut rows = store
+    let rows = store
         .get_by_id_prefix(FACE_TABLE, &format!("{photo_id}_"))
         .await
         .map_err(|e| e.to_string())?;
-    let mut changed = Vec::new();
+    let ids: Vec<String> = rows.into_iter().map(|r| r.id).collect();
     let mut unmatched = 0;
-    for row in rows.iter_mut() {
-        let best = stored_bbox(row).and_then(|old_box| {
+    let bring_up_to_date = |_: &str, row: Option<StoreRecord>| {
+        let mut row = row?;
+        let best = stored_bbox(&row).and_then(|old_box| {
             faces
                 .iter()
                 .map(|f| (box_iou(f.bbox, old_box), f))
@@ -3254,22 +3279,23 @@ async fn merge_face_state_into_rows(
                 .max_by(|a, b| a.0.total_cmp(&b.0))
         });
         match best {
-            None => unmatched += 1,
+            None => {
+                unmatched += 1;
+                None
+            }
             // A bystander too small for the model has a box and no reading,
             // which a re-detection would not change.
             Some((_, face)) if face.state.is_some() => {
                 insert_face_state(&mut row.metadata, face.state.as_ref());
-                changed.push(row.clone());
+                Some(row)
             }
-            Some(_) => {}
+            Some(_) => None,
         }
-    }
-    if !changed.is_empty() {
-        store
-            .upsert(FACE_TABLE, &changed)
-            .await
-            .map_err(|e| e.to_string())?;
-    }
+    };
+    store
+        .modify(FACE_TABLE, &ids, bring_up_to_date)
+        .await
+        .map_err(|e| e.to_string())?;
     Ok(unmatched)
 }
 
@@ -3302,7 +3328,6 @@ async fn measure_faces(
         None => None,
     };
     let backup = faces.clone();
-    let wanted_state = face_state.is_some();
     tokio::task::spawn_blocking(move || {
         measure_faces_blocking(faces, working, working_pixels, source, face_state)
     })
@@ -3313,7 +3338,7 @@ async fn measure_faces(
             "focus and eye state were not measured again ({e}); the readings from the \
              reduced working copy stand"
         )],
-        state_ran: !wanted_state,
+        state_ran: false,
     })
 }
 
@@ -3589,7 +3614,10 @@ fn build_metadata_request(
             .folder_names
             .clone()
             .or_else(|| mo.folder_names.clone()),
-        user_context: mo.user_context.clone(),
+        user_context: overrides
+            .user_context
+            .clone()
+            .or_else(|| mo.user_context.clone()),
         date_time: overrides.date_time.clone().or_else(|| mo.date_time.clone()),
         keyword_categories: mo.keyword_categories.clone(),
         bilingual_keywords: mo.bilingual_keywords,
@@ -3922,6 +3950,7 @@ mod keyword_option_tests {
             ("folder_names", "BatchFolder"),
         ]));
         let overrides = PhotoOverrides {
+            user_context: None,
             capture_time: Some(1234.0),
             date_time: Some("2026-08-07 12:00:00".to_string()),
             existing_keywords: Some(vec!["mine".to_string()]),

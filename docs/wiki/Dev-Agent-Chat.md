@@ -186,6 +186,11 @@ streamed of the cut-off turn is dropped, on the page too, and the history gets
 a note that the user stopped there (`STOPPED`): without it the unanswered
 request was merged with the next message, and Gemma 4 E4B answered both.
 
+**Cut-off and broken answers.** An answer that hit the token limit is marked as
+cut off; one that hit it in the middle of a tool call is an error, and nothing
+runs. Tool arguments that are not valid JSON are never run as "no arguments":
+the call is skipped and the model is told to send it again.
+
 **Context.** The history is estimated at 3 characters per token and 600 per
 photo; the system prompt and tools cost what the first turn's prompt tokens
 reveal (4,000 assumed before that). When it does not fit, the oldest tool
@@ -232,7 +237,8 @@ loop; the page only answers.
   offered to the model at all.
 * **Bulk limit** (default 200, 0 = off): a destructive call aimed at more
   photos asks even when allowed. The count comes from `photo_ids`, a result set,
-  or — for `selection`/`view` — a `get_photos` round-trip to the plugin.
+  or — for `selection`/`view` — a `get_photos` round-trip to the plugin. When
+  it cannot be told, the call asks too (`bulk_unknown`).
 * **Answers to a question:** once, for this chat, always (writes the rule), or
   deny with an optional note that is passed to the model.
 
@@ -273,10 +279,10 @@ stream ends; it reconnects and catches up from the log.
 | `delta` | `kind` (`reasoning`/`text`), `text` — live only |
 | `assistant_turn` | `reasoning`, `text` |
 | `tool_call` | `call_id`, `tool`, `title`, `class`, `arguments`, `photos` |
-| `approval_needed` | `call_id`, `reason` (`{kind: mode}`, `{kind: rule}`, `{kind: bulk, photos, limit}`) |
+| `approval_needed` | `call_id`, `reason` (`{kind: mode}`, `{kind: rule}`, `{kind: bulk, photos, limit}`, `{kind: bulk_unknown, limit}`) |
 | `tool_running` | `call_id` |
 | `tool_done` | `call_id`, `ok`, `text`, `set_id`, `count`, `warnings`, `images` |
-| `tool_skipped` | `call_id`, `reason` (`not allowed`, `stopped`, `repeated call`, `turned off`) |
+| `tool_skipped` | `call_id`, `reason` (`not allowed`, `stopped`, `repeated call`, `turned off`, `unreadable arguments`) |
 | `warning`, `error` | `message` |
 | `stopped` | — (the user stopped the chat; streamed text of an unfinished turn is dropped) |
 | `busy` | `busy` |
