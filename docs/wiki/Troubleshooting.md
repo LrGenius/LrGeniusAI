@@ -134,7 +134,7 @@ llama.cpp on Windows — so you only ever see the section that applies. See
 - **Resolution:**
   1. Make sure Ollama is running before starting the task. Start it with `ollama serve` if needed.
   2. The plug-in looks for Ollama at its default address, `http://localhost:11434`. If Ollama listens elsewhere on this computer, or runs on a different machine, enter its address as the **Other AI server** — see [Other AI Server](Help-Other-AI-Server).
-  3. Make sure at least one vision-capable model is pulled: `ollama pull qwen3-vl:4b-instruct-q4_K_M`.
+  3. Make sure at least one vision-capable model is pulled: `ollama pull gemma4:e4b`.
   4. Check that no firewall or VPN is blocking the connection between the backend and Ollama.
 
 ---
