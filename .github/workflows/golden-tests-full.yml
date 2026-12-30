@@ -14,25 +14,27 @@ name: "Golden tests (all model assets)"
 # (Camera Raw's user folder: its presets and profiles) and `xmp-corpus`
 # (a private sidecar corpus).
 #
-# Deliberately *not* cached. A fresh download each night also verifies that
+# Deliberately *not* cached. A fresh download each week also verifies that
 # the published release assets are still present and fetchable, which is what
 # the plugin's own download-on-first-run depends on; a cache hit would hide
 # exactly that failure.
 
 on:
   schedule:
-    # 04:30 UTC daily — after the usual merge window, before the workday.
-    - cron: '30 4 * * *'
+    # Sundays 04:30 UTC. Weekly, not nightly: the numerics change only with the
+    # model code or an ONNX Runtime bump. Start it by hand for a PR that touches
+    # either.
+    - cron: '30 4 * * 0'
   workflow_dispatch: {}
 
 # Only ever reads the checkout; the model assets come from public releases.
 permissions:
   contents: read
 
-# A nightly that overruns into the next night would otherwise race itself over
+# A scheduled and a manual run at the same time would otherwise race over
 # ~3 GB of downloads. Never cancelled: a manual dispatch is usually someone
 # checking a specific asset, and killing the scheduled run to serve it would
-# lose that night's only numerical check.
+# lose that week's only numerical check.
 concurrency:
   group: golden-tests-full
   cancel-in-progress: false
@@ -59,6 +61,10 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: server-rs
+          # Reads the cache server-rs-tests.yml saves on main; a second copy
+          # would take another 1.5 GB of the repository's 10 GB.
+          shared-key: server-tests
+          save-if: false
 
       # Asset names and tags mirror the download routes, which are the
       # authority: routes/clip.rs (MODEL_ASSETS_RELEASE_TAG), routes/assets.rs

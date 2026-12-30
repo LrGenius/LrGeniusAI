@@ -95,6 +95,10 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: server-rs
+          # Only main's cache is saved. A pull request's own would be readable by
+          # that PR alone, and at 0.6-1.5 GB each they push main's out of the
+          # repository's 10 GB.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Formatting (Rust)
         working-directory: server-rs
         run: cargo fmt --all -- --check

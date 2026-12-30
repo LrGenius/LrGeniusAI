@@ -12,26 +12,32 @@ name: "Server builds (Windows, macOS)"
 # the same checks on what the release stages -- without packaging, signing or
 # uploading anything. The model golden tests skip here (no assets fetched);
 # server-rs-tests.yml and golden-tests-full.yml cover those on Linux.
+#
+# It is by far the most expensive check (one to two hours, and macOS runners are
+# the scarcest), so it does not run for every change. A pull request gets it
+# only for what usually breaks here and not on Linux: the dependencies, the two
+# local engines, the native code and the build setup. Everything else is covered
+# by the weekly run on main. Start it by hand (Actions -> Run workflow) for a
+# branch with platform-specific code elsewhere, and on main before a release.
 
 on:
   pull_request:
     paths:
-      - 'server-rs/**'
+      - 'server-rs/Cargo.toml'
+      - 'server-rs/Cargo.lock'
+      - 'server-rs/crates/lrg-llama/**'
+      - 'server-rs/crates/lrg-mlx/**'
       - 'native/**'
       - '.github/actions/**'
       - '.github/workflows/server-rs-platforms.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'server-rs/**'
-      - 'native/**'
-      - '.github/actions/**'
-      - '.github/workflows/server-rs-platforms.yml'
+  schedule:
+    # Sundays 03:00 UTC, so Monday's Dependabot PRs find a fresh cache.
+    - cron: '0 3 * * 0'
   workflow_dispatch: {}
 
 # The Windows leg compiles llama.cpp with its Vulkan shaders and takes the
 # better part of an hour, so a force-push cancels the run it makes obsolete.
-# Main is exempt: every merged commit keeps its own result.
+# Main is exempt: a run started by hand before a release is not cancelled.
 concurrency:
   group: server-rs-platforms-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
@@ -81,6 +87,10 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: server-rs
+          # Only main's cache is saved. A pull request's own would be readable by
+          # that PR alone, and at 0.6-1.5 GB each they push main's out of the
+          # repository's 10 GB.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Run backend test suite
         shell: bash

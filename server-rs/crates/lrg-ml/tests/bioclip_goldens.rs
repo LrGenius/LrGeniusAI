@@ -13,7 +13,7 @@
 //! Requires the exported assets; set `LRG_BIOCLIP_IMAGE_ONNX` (and the taxa
 //! files) or place them in `~/.cache/lrgenius/models/`. Skips when not found,
 //! like the face goldens — at 834 MB this family is too heavy for every PR.
-//! The nightly full-assets job provisions it and sets
+//! The weekly full-assets job provisions it and sets
 //! `LRG_REQUIRE_GOLDENS=all`, which turns that skip into a failure; see
 //! `common::assets_ready`.
 

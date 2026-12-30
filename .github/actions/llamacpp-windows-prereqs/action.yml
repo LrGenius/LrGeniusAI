@@ -5,7 +5,7 @@ description: >-
   CMAKE_GENERATOR, LIBCLANG_PATH and VULKAN_SDK for the steps after it.
 
 # Shared by release.yml, which ships this build, and server-rs-platforms.yml,
-# which builds it on every server-rs change so a break shows up before a
+# which builds it weekly and for PRs that touch it, so a break shows up before a
 # release does. Windows runners only.
 
 runs:

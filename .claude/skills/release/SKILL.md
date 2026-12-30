@@ -24,10 +24,14 @@ release yourself** — that is their call after reading it.
 - The commit to release is on `main` and pushed. `validate-tag` in
   `.github/workflows/release.yml` fails a tag that `origin/main` does not
   contain.
-- CI on that commit is green (lint-format, lua-tests, server-rs-tests, and
-  server-rs-platforms, which builds Windows and macOS the way the release
-  does). The last two run only when `server-rs/` changed: if the last change
-  there is further back, look at that commit's run.
+- CI on that commit is green (lint-format, lua-tests, server-rs-tests). The
+  last one runs only when `server-rs/` changed: if the last change there is
+  further back, look at that commit's run.
+- server-rs-platforms, which builds Windows and macOS the way the release does,
+  is green for the current state of `server-rs/` and `native/`. It runs on
+  `main` only weekly, so if either changed since its last green run there,
+  start it and wait for it (one to two hours):
+  `gh workflow run server-rs-platforms.yml --ref main`.
 - The signing secrets are in place: `SIGNPATH_API_TOKEN` for Windows (only
   while `WINDOWS_SIGNING_ENABLED` at the top of `release.yml` is `"true"`; it
   is `"false"` for now, so the Windows installer ships unsigned and the run
