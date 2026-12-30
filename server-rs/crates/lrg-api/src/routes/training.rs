@@ -76,10 +76,8 @@ async fn add_training_example(
         fields,
     } = form.into_single_photo();
 
-    if let Some(db_path) = fields.get("db_path") {
-        if let Err(e) = state.ensure_db_path(db_path).await {
-            log::error!("Auto-bind to db_path {db_path} failed: {e}");
-        }
+    if let Some(refused) = crate::middleware::bind_from_fields(&state, &fields).await {
+        return refused;
     }
     let Some(store) = state.store() else {
         return err(
@@ -175,7 +173,7 @@ async fn add_training_example(
                 let rgb = img.to_rgb8();
                 let (w, h) = (rgb.width() as usize, rgb.height() as usize);
                 let pixels = rgb.into_raw();
-                match state.siglip.embed_image(&pixels, w, h) {
+                match crate::cpu::heavy(|| state.siglip.embed_image(&pixels, w, h)) {
                     Ok(emb) => embedding = Some(emb),
                     Err(e) => {
                         log::warn!("Could not compute CLIP embedding for training example: {e}")

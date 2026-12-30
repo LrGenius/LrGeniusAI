@@ -81,6 +81,9 @@ local function collectLeafGroups(roots, onProgress, isCanceled)
 		end
 	end
 
+	-- Top-level keywords without children are siblings of each other: in a flat
+	-- keyword list they are all there is.
+	local rootLeaves = {}
 	for _, root in ipairs(roots) do
 		if canceled then
 			break
@@ -88,7 +91,22 @@ local function collectLeafGroups(roots, onProgress, isCanceled)
 		local okN, name = LrTasks.pcall(function()
 			return root:getName()
 		end)
-		walk(root, (okN and name) and name or "?")
+		local okC, children = LrTasks.pcall(function()
+			return root:getChildren() or {}
+		end)
+		if okC and type(children) == "table" and #children == 0 then
+			tick()
+			if okN and type(name) == "string" and name ~= "" then
+				table.insert(rootLeaves, { name = Util.trim(name), kw = root })
+			elseif not okN then
+				unreadable = unreadable + 1
+			end
+		else
+			walk(root, (okN and name) and name or "?")
+		end
+	end
+	if #rootLeaves >= 2 then
+		table.insert(groups, { parentName = "Top level", leaves = rootLeaves })
 	end
 	return groups, examined, canceled, unreadable
 end
@@ -182,17 +200,21 @@ local function executeMerge(catalog, pair, onProgress)
 									.. tostring(addErr)
 							)
 						end
-						local rmOk, rmErr = LrTasks.pcall(function()
-							photo:removeKeyword(pair.duplicate)
-						end)
-						if not rmOk then
-							photoFailed = true
-							log:error(
-								"DeduplicateKeywords: removeKeyword failed for '"
-									.. pair.duplicateName
-									.. "': "
-									.. tostring(rmErr)
-							)
+						-- Only once the photo has the keyword that stays:
+						-- otherwise it would end up with neither.
+						if addOk then
+							local rmOk, rmErr = LrTasks.pcall(function()
+								photo:removeKeyword(pair.duplicate)
+							end)
+							if not rmOk then
+								photoFailed = true
+								log:error(
+									"DeduplicateKeywords: removeKeyword failed for '"
+										.. pair.duplicateName
+										.. "': "
+										.. tostring(rmErr)
+								)
+							end
 						end
 						if photoFailed then
 							failedPhotos = failedPhotos + 1

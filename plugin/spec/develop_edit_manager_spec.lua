@@ -514,6 +514,14 @@ describe("DevelopEditManager recipe strength", function()
 	-- the way from what the photo has to what the recipe asks for. Recipe values
 	-- are absolute, so half an edit is halfway between the two, not half the value.
 
+	it("keeps the custom white balance mode next to a scaled temperature", function()
+		local recipe = { WhiteBalance = "Custom", Temperature = 6000 }
+		local gentle = scaleDevelopSettings({ WhiteBalance = "As Shot", Temperature = 5000 }, recipe, 0.25)
+		assert.are.same({ WhiteBalance = "Custom", Temperature = 5250 }, gentle)
+		-- Nothing of it is applied, so neither is the mode.
+		assert.are.same({}, scaleDevelopSettings({}, recipe, 0.25))
+	end)
+
 	it("moves numbers part of the way from the photo's own value", function()
 		local baseline = { Exposure2012 = 0.2, Contrast2012 = 10 }
 		local scaled = scaleDevelopSettings(baseline, { Exposure2012 = 1.2, Contrast2012 = 30 }, 0.5)

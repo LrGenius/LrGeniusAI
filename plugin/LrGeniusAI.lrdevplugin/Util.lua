@@ -1044,15 +1044,18 @@ end
 --
 function Util.indexCachedPhotoIds(catalog, photos, onProgress)
 	local byId, uncached = {}, {}
-	local uuids = catalog:batchGetRawMetadata(photos, { "uuid" })
+	local raw = catalog:batchGetRawMetadata(photos, { "uuid", "isVirtualCopy" })
 	for index, photo in ipairs(photos) do
-		local uuid = uuids[photo] and uuids[photo].uuid
+		local uuid = raw[photo] and raw[photo].uuid
 		local ok, record = false, nil
 		if not Util.nilOrEmpty(uuid) then
 			ok, record = LrTasks.pcall(readPhotoIdentity, catalog, PHOTO_ID_CACHE_PREFIX .. uuid)
 		end
 		if ok and record then
-			byId[record.id] = photo
+			-- A virtual copy has its master's ID: the ID means the master.
+			if byId[record.id] == nil or not raw[photo].isVirtualCopy then
+				byId[record.id] = photo
+			end
 		else
 			uncached[#uncached + 1] = photo
 		end
@@ -2152,6 +2155,15 @@ function Util.waitForServerDialog(options)
 			cannotCancel = false,
 			functionContext = waitContext,
 		})
+
+		-- Nothing answers: start it rather than only wait for it. In a task of its
+		-- own, so the dialog stays responsive and can be canceled.
+		LrTasks.startAsyncTask(function()
+			local started, startErr = SearchIndexAPI.startServer({ readyTimeoutSeconds = 120 })
+			if not started and startErr then
+				log:error("waitForServerDialog: the backend could not be started: " .. tostring(startErr))
+			end
+		end)
 
 		local elapsedTime = 0
 		local timeout = 120 -- 120 seconds timeout

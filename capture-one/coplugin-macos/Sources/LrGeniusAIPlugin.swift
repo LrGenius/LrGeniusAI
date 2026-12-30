@@ -374,12 +374,13 @@ public final class LrGeniusAIPlugin: COPluginBase, COOpenWithPlugin, COSettings 
                 return
             }
 
-            // 404 means this backend predates /v1/host/handoff. Everything else is a real
-            // refusal and should be reported rather than silently retried through the helper.
-            guard status == 404 else {
+            // 404 means this backend has no /v1/host/handoff; a newer one asks for its access
+            // token before it says so (401). Everything else is a real refusal and should be
+            // reported rather than silently retried through the helper.
+            guard status == 404 || status == 401 else {
                 throw HandoffError.backendRejected(status: status, body: String(decoding: data, as: UTF8.self))
             }
-            os_log("backend has no /v1/host/handoff (404); using lrgenius-c1", log: Config.log, type: .info)
+            os_log("backend has no usable /v1/host/handoff; using lrgenius-c1", log: Config.log, type: .info)
         }
 
         if isCancelled() { throw HandoffError.cancelled }

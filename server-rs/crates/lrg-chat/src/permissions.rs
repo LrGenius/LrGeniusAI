@@ -107,6 +107,30 @@ pub enum AskReason {
     Rule,
     /// Allowed, but aimed at more photos than the bulk limit.
     Bulk { photos: usize, limit: u32 },
+    /// Allowed, but how many photos it is aimed at could not be told, so it
+    /// may be more than the bulk limit.
+    BulkUnknown { limit: u32 },
+}
+
+/// How many photos a call is aimed at, as far as that can be told before it
+/// runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhotoCount {
+    /// The call names no photos.
+    NoPhotos,
+    Known(usize),
+    /// It names photos, but not in a way that could be counted.
+    Unknown,
+}
+
+impl PhotoCount {
+    #[must_use]
+    pub fn known(self) -> Option<usize> {
+        match self {
+            Self::Known(n) => Some(n),
+            Self::NoPhotos | Self::Unknown => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,15 +150,14 @@ impl Permissions {
     /// Whether a call runs now, waits for the user, or may not run.
     ///
     /// `allowed_in_chat` is the user's "allow for this chat" from an earlier
-    /// approval. `photos` is how many photos the call touches, when that is
-    /// known before running it.
+    /// approval. `photos` is how many photos the call touches.
     #[must_use]
     pub fn verdict(
         &self,
         tool: &str,
         class: ToolClass,
         allowed_in_chat: bool,
-        photos: Option<usize>,
+        photos: PhotoCount,
     ) -> Verdict {
         let allowed = match self.tools.get(tool) {
             Some(ToolRule::Block) => return Verdict::Blocked,
@@ -155,11 +178,13 @@ impl Permissions {
         // Only changes to the photos themselves: showing 500 search results
         // in a collection is not what the limit is for.
         if class == ToolClass::Destructive && self.bulk_limit > 0 {
-            if let Some(photos) = photos.filter(|&n| n > self.bulk_limit as usize) {
-                return Verdict::Ask(AskReason::Bulk {
-                    photos,
-                    limit: self.bulk_limit,
-                });
+            let limit = self.bulk_limit;
+            match photos {
+                PhotoCount::Known(photos) if photos > limit as usize => {
+                    return Verdict::Ask(AskReason::Bulk { photos, limit });
+                }
+                PhotoCount::Unknown => return Verdict::Ask(AskReason::BulkUnknown { limit }),
+                PhotoCount::Known(_) | PhotoCount::NoPhotos => {}
             }
         }
         Verdict::Run
@@ -255,7 +280,9 @@ mod tests {
 
     #[test]
     fn each_mode_lets_through_what_it_says() {
-        let run = |mode, class| with_mode(mode).verdict("t", class, false, None) == Verdict::Run;
+        let run = |mode, class| {
+            with_mode(mode).verdict("t", class, false, PhotoCount::NoPhotos) == Verdict::Run
+        };
         use ToolClass::*;
         assert!(!run(Mode::AskAll, Read));
         assert!(run(Mode::AutoRead, Read));
@@ -271,11 +298,16 @@ mod tests {
         p.tools.insert("update_photos".into(), ToolRule::Ask);
         p.tools.insert("eval".into(), ToolRule::Block);
         assert_eq!(
-            p.verdict("update_photos", ToolClass::Destructive, false, None),
+            p.verdict(
+                "update_photos",
+                ToolClass::Destructive,
+                false,
+                PhotoCount::NoPhotos
+            ),
             Verdict::Ask(AskReason::Rule)
         );
         assert_eq!(
-            p.verdict("eval", ToolClass::Read, true, None),
+            p.verdict("eval", ToolClass::Read, true, PhotoCount::NoPhotos),
             Verdict::Blocked
         );
         assert!(!p.offers("eval"));
@@ -283,7 +315,12 @@ mod tests {
         let mut p = with_mode(Mode::AskAll);
         p.tools.insert("search_photos".into(), ToolRule::Allow);
         assert_eq!(
-            p.verdict("search_photos", ToolClass::Read, false, None),
+            p.verdict(
+                "search_photos",
+                ToolClass::Read,
+                false,
+                PhotoCount::NoPhotos
+            ),
             Verdict::Run
         );
     }
@@ -293,7 +330,12 @@ mod tests {
         let mut p = with_mode(Mode::AskAll);
         p.tools.insert("update_photos".into(), ToolRule::Ask);
         assert_eq!(
-            p.verdict("update_photos", ToolClass::Destructive, true, None),
+            p.verdict(
+                "update_photos",
+                ToolClass::Destructive,
+                true,
+                PhotoCount::NoPhotos
+            ),
             Verdict::Run
         );
     }
@@ -302,18 +344,33 @@ mod tests {
     fn the_bulk_limit_asks_even_when_allowed_but_only_for_photo_changes() {
         let p = with_mode(Mode::AutoAll);
         assert_eq!(
-            p.verdict("update_photos", ToolClass::Destructive, true, Some(201)),
+            p.verdict(
+                "update_photos",
+                ToolClass::Destructive,
+                true,
+                PhotoCount::Known(201)
+            ),
             Verdict::Ask(AskReason::Bulk {
                 photos: 201,
                 limit: 200
             })
         );
         assert_eq!(
-            p.verdict("update_photos", ToolClass::Destructive, false, Some(200)),
+            p.verdict(
+                "update_photos",
+                ToolClass::Destructive,
+                false,
+                PhotoCount::Known(200)
+            ),
             Verdict::Run
         );
         assert_eq!(
-            p.verdict("show_in_lightroom", ToolClass::Change, false, Some(5000)),
+            p.verdict(
+                "show_in_lightroom",
+                ToolClass::Change,
+                false,
+                PhotoCount::Known(5000)
+            ),
             Verdict::Run
         );
         let off = Permissions {
@@ -321,8 +378,32 @@ mod tests {
             ..with_mode(Mode::AutoAll)
         };
         assert_eq!(
-            off.verdict("update_photos", ToolClass::Destructive, false, Some(5000)),
+            off.verdict(
+                "update_photos",
+                ToolClass::Destructive,
+                false,
+                PhotoCount::Known(5000)
+            ),
             Verdict::Run
+        );
+        assert_eq!(
+            off.verdict(
+                "update_photos",
+                ToolClass::Destructive,
+                false,
+                PhotoCount::Unknown
+            ),
+            Verdict::Run
+        );
+        // Not being able to count is no reason to skip the question.
+        assert_eq!(
+            p.verdict(
+                "update_photos",
+                ToolClass::Destructive,
+                true,
+                PhotoCount::Unknown
+            ),
+            Verdict::Ask(AskReason::BulkUnknown { limit: 200 })
         );
     }
 

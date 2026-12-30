@@ -108,7 +108,7 @@ set currentUser to (do shell script "stat -f '%u' /dev/console")
 display dialog "Are you sure you want to uninstall LrGeniusAI? This will remove the server, plugin, and all associated logs." with title "Uninstall LrGeniusAI" with icon caution buttons {"Cancel", "Uninstall"} default button "Cancel"
 if button returned of result is "Uninstall" then
     try
-        set userHome to (do shell script "dscl . -read /Users/$(id -un " & currentUser & ") NFSHomeDirectory | awk '{print $2}'")
+        set userHome to (do shell script "dscl . -read /Users/$(id -un " & currentUser & ") NFSHomeDirectory | tr -d '\\n' | sed 's/^NFSHomeDirectory: *//'")
         do shell script "launchctl asuser " & currentUser & " launchctl unload /Library/LaunchAgents/com.lrgenius.server.plist 2>/dev/null || true; rm -f /Library/LaunchAgents/com.lrgenius.server.plist; rm -rf '" & userHome & "/Library/Application Support/Adobe/Lightroom/Modules/LrGeniusAI.lrplugin'; rm -rf /Library/Logs/LrGeniusAI; rm -rf '" & userHome & "/Library/Logs/LrGeniusAI'; rm -rf /Applications/LrGeniusAI" with administrator privileges
         display dialog "LrGeniusAI has been successfully uninstalled." with title "Uninstall LrGeniusAI" buttons {"OK"} default button "OK"
     on error errMsg
@@ -159,15 +159,23 @@ if [ -n "\$CURRENT_USER" ] && [ "\$CURRENT_USER" -ne 0 ]; then
 
     # Relocate Plugin to current user's Library
     CURRENT_USER_NAME=\$(id -un "\$CURRENT_USER")
-    CURRENT_USER_HOME=\$(dscl . -read "/Users/\$CURRENT_USER_NAME" NFSHomeDirectory | awk '{print \$2}')
+    CURRENT_USER_HOME=\$(dscl . -read "/Users/\$CURRENT_USER_NAME" NFSHomeDirectory | tr -d '\\n' | sed 's/^NFSHomeDirectory: *//')
     if [ -d "\$CURRENT_USER_HOME" ]; then
         PLUGIN_TARGET_DIR="\$CURRENT_USER_HOME/Library/Application Support/Adobe/Lightroom/Modules"
         echo "Relocating plugin to \$PLUGIN_TARGET_DIR"
         sudo -u "\$CURRENT_USER_NAME" mkdir -p "\$PLUGIN_TARGET_DIR"
         # Remove existing if any to ensure clean copy
         rm -rf "\$PLUGIN_TARGET_DIR/LrGeniusAI.lrplugin"
-        cp -a "/Applications/LrGeniusAI/PluginInstallTemp/LrGeniusAI.lrplugin" "\$PLUGIN_TARGET_DIR/"
+        # Without the plug-in there is nothing to use: let the installer say
+        # that it failed instead of reporting success.
+        if ! cp -a "/Applications/LrGeniusAI/PluginInstallTemp/LrGeniusAI.lrplugin" "\$PLUGIN_TARGET_DIR/"; then
+            echo "Could not copy the plug-in to \$PLUGIN_TARGET_DIR" >&2
+            exit 1
+        fi
         chown -R "\$CURRENT_USER" "\$PLUGIN_TARGET_DIR/LrGeniusAI.lrplugin"
+    else
+        echo "No home folder found for \$CURRENT_USER_NAME, so the plug-in was not installed" >&2
+        exit 1
     fi
     # Cleanup temp folder
     rm -rf "/Applications/LrGeniusAI/PluginInstallTemp"

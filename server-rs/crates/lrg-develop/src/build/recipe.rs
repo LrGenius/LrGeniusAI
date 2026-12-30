@@ -196,11 +196,12 @@ pub fn settings_from_recipe(recipe: &J, file_kind: Option<FileKind>) -> FromReci
         .unwrap_or(&empty);
 
     for (path, spec) in recipe_globals() {
-        let Some(ui) = number_at(global, path) else {
+        let Some(ui) = number(value_at(global, path), path, &mut out.notes) else {
             continue;
         };
         insert_ui(&mut out, spec, ui, path);
     }
+    unknown_globals(global, &mut out.notes);
     white_balance(global, file_kind, &mut out);
     match global.get("treatment").and_then(J::as_str) {
         Some("black_and_white") => insert_value(&mut out, "ConvertToGrayscale", Value::Bool(true)),
@@ -274,13 +275,44 @@ pub fn starting_values(settings: &DevelopSettings) -> Vec<(String, f64)> {
     out
 }
 
-fn number_at(map: &Map<String, J>, path: &str) -> Option<f64> {
+fn value_at<'a>(map: &'a Map<String, J>, path: &str) -> Option<&'a J> {
     let mut parts = path.split('.');
     let mut node = map.get(parts.next()?)?;
     for part in parts {
         node = node.get(part)?;
     }
-    node.as_f64().filter(|v| v.is_finite())
+    Some(node)
+}
+
+/// The number in `value`. Models also write numbers as text (`"+0.5"`); what
+/// is no number at all is left out with a note, so that neither the user nor
+/// the model takes it for applied.
+fn number(value: Option<&J>, label: &str, notes: &mut Vec<String>) -> Option<f64> {
+    let value = value.filter(|v| !v.is_null())?;
+    let parsed = match value {
+        J::String(s) => s.trim().parse().ok(),
+        other => other.as_f64(),
+    };
+    let finite = parsed.filter(|v: &f64| v.is_finite());
+    if finite.is_none() {
+        notes.push(format!(
+            "{label} was left as it was: {value} is not a number."
+        ));
+    }
+    finite
+}
+
+/// Notes the values given under a name no setting has.
+fn unknown_globals(global: &Map<String, J>, notes: &mut Vec<String>) {
+    for (key, value) in global {
+        let known = matches!(key.as_str(), "temperature" | "tint" | "treatment")
+            || recipe_globals().any(|(path, _)| path.split('.').next() == Some(key));
+        if !known && (value.is_number() || value.is_string()) {
+            notes.push(format!(
+                "\"{key}\" is not a setting an edit can change; it was ignored."
+            ));
+        }
+    }
 }
 
 fn insert_value(out: &mut FromRecipe, name: &str, value: Value) {
@@ -315,8 +347,8 @@ fn insert_ui(out: &mut FromRecipe, spec: &'static KeySpec, ui: f64, label: &str)
 }
 
 fn white_balance(global: &Map<String, J>, file_kind: Option<FileKind>, out: &mut FromRecipe) {
-    let temperature = global.get("temperature").and_then(J::as_f64);
-    let tint = global.get("tint").and_then(J::as_f64);
+    let temperature = number(global.get("temperature"), "temperature", &mut out.notes);
+    let tint = number(global.get("tint"), "tint", &mut out.notes);
     if temperature.is_none() && tint.is_none() {
         return;
     }
@@ -371,6 +403,8 @@ fn masks_into(masks: &[J], out: &mut FromRecipe) {
     let mut seen: Vec<&str> = Vec::new();
     'masks: for mask in masks {
         let Some(object) = mask.as_object() else {
+            out.notes
+                .push("A mask that is not an object was left out.".to_string());
             continue;
         };
         let Some(target) = object.get("target").and_then(J::as_str) else {
@@ -402,10 +436,11 @@ fn masks_into(masks: &[J], out: &mut FromRecipe) {
         let mut builder = CorrectionBuilder::new(*role, &namespace);
         let mut any = false;
         for (name, key) in LOCAL_ADJUSTMENTS {
-            let Some(mut ui) = adjustments.get(*name).and_then(J::as_f64) else {
+            let label = format!("The {target} mask's {name}");
+            let Some(mut ui) = number(adjustments.get(*name), &label, &mut out.notes) else {
                 continue;
             };
-            if !ui.is_finite() || ui == 0.0 {
+            if ui == 0.0 {
                 continue;
             }
             let spec = registry::lookup(Level::Correction, key)
@@ -451,6 +486,19 @@ mod tests {
 
     fn get(f: &FromRecipe, name: &str) -> Option<Value> {
         f.settings.get_by_name(name).cloned()
+    }
+
+    #[test]
+    fn values_that_cannot_be_used_are_named_and_text_numbers_are_read() {
+        let recipe = serde_json::json!({
+            "global": {"exposure": " +0.5 ", "contrast": "a bit", "brightness": 10, "clarity": null},
+        });
+        let built = settings_from_recipe(&recipe, Some(FileKind::Raw));
+        let get = |name| built.settings.get_by_name(name).and_then(Value::as_finite);
+        assert_eq!(get("Exposure2012").map(Finite::get), Some(0.5));
+        assert_eq!(get("Contrast2012"), None);
+        assert_eq!(built.notes.len(), 2, "{:?}", built.notes);
+        assert!(built.notes[0].contains("contrast") && built.notes[1].contains("brightness"));
     }
 
     #[test]

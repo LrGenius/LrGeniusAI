@@ -77,18 +77,15 @@ function SearchIndexAPI.searchIndex(searchTerm, photosToSearch, searchOptions)
 			photo_ids = photoIds,
 			catalog_id = SearchIndexAPI.catalogIdForRequests(),
 		})
-		local postUrl = SearchIndexAPI._buildUrlWithParams(url, params)
-
-		log:trace("Searching index via POST (scoped): " .. postUrl)
-		return SearchIndexAPI._request("POST", postUrl, body)
+		log:trace("Searching index via POST (scoped): " .. url)
+		return SearchIndexAPI._request("POST", url, body)
 	else
 		-- Global search: use POST when search_sources or tuning params are provided so we can send JSON body
 		if search_sources or relevance_strictness ~= nil or max_results ~= nil or ranking or not hasTerm then
 			local body =
 				addTuning({ term = hasTerm and searchTerm or nil, catalog_id = SearchIndexAPI.catalogIdForRequests() })
-			local postUrl = SearchIndexAPI._buildUrlWithParams(url, params)
-			log:trace("Searching index via POST (global with options): " .. postUrl)
-			return SearchIndexAPI._request("POST", postUrl, body)
+			log:trace("Searching index via POST (global with options): " .. url)
+			return SearchIndexAPI._request("POST", url, body)
 		end
 		local getUrl = SearchIndexAPI._buildUrlWithParams(url, params)
 		log:trace("Searching index via GET (global): " .. getUrl)

@@ -235,6 +235,12 @@ impl MlxEngineSlot {
 
     fn take_matching(&self, settings: &MlxEngineSettings) -> Option<SharedLocalEngine> {
         let mut guard = self.loaded.lock().unwrap();
+        // A sidecar that died is not an engine any more: the next request
+        // loads a new one instead of failing like the last.
+        if guard.as_ref().is_some_and(|l| !l.engine.is_usable()) {
+            log::warn!("The MLX sidecar is gone; the model will be loaded again");
+            *guard = None;
+        }
         let loaded = guard.as_mut()?;
         if loaded.settings != *settings {
             return None;
@@ -251,6 +257,12 @@ impl MlxEngineSlot {
     #[must_use]
     pub fn current(&self) -> Option<SharedLocalEngine> {
         let mut guard = self.loaded.lock().unwrap();
+        // A sidecar that died is not an engine any more: the next request
+        // loads a new one instead of failing like the last.
+        if guard.as_ref().is_some_and(|l| !l.engine.is_usable()) {
+            log::warn!("The MLX sidecar is gone; the model will be loaded again");
+            *guard = None;
+        }
         let loaded = guard.as_mut()?;
         loaded.last_used = Instant::now();
         Some(Arc::new(MlxLocalEngine {

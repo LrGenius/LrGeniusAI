@@ -2,7 +2,7 @@
 -- replaced by doubles. Any photo write advances lastEditTime and fails.
 local Util = require("Util")
 require("Defaults")
-requireSearchIndexAPI()
+_G.requireSearchIndexAPI()
 local json = require("JSON")
 
 describe("photo identity without photo metadata writes", function()
@@ -745,10 +745,10 @@ describe("photo identity without photo metadata writes", function()
 
 		before_each(function()
 			tasks = {}
-			LrTasks.startAsyncTask = function(fn)
+			_G.LrTasks.startAsyncTask = function(fn)
 				tasks[#tasks + 1] = fn
 			end
-			LrTasks.sleep = function()
+			_G.LrTasks.sleep = function()
 				error("waited for the claim")
 			end
 			-- getCatalogId() starts the claim and returns at once instead of
@@ -789,7 +789,15 @@ describe("photo identity without photo metadata writes", function()
 			assert.is_true(SearchIndexAPI.catalogMigrationsPending())
 
 			_G.LrProgressScope = progressScope
+			-- Not on the very next request, or each one would start it over.
 			assert.is_true(SearchIndexAPI.syncCleanup())
+			assert.are.equal(2, #tasks, "started again without a pause")
+			local currentTime = _G.LrDate.currentTime
+			_G.LrDate.currentTime = function()
+				return currentTime() + 3600
+			end
+			assert.is_true(SearchIndexAPI.syncCleanup())
+			_G.LrDate.currentTime = currentTime
 			assert.are.equal(4, #tasks, "the crashed run still counted as running")
 			tasks[4]()
 			assert.are.equal("claim_photos_v1", catalog.properties.catalogDbMigrations)
@@ -803,7 +811,7 @@ describe("photo identity without photo metadata writes", function()
 			_G.LrDate.currentTime = function()
 				return now
 			end
-			LrTasks.sleep = function()
+			_G.LrTasks.sleep = function()
 				sleeps = sleeps + 1
 				now = now + 1
 				if sleeps > 61 then

@@ -458,10 +458,10 @@ function SearchIndexAPI.getSpeciesLinks(name, rank, lang)
 	end
 	local params = { name = SearchIndexAPI._urlEncode(name) }
 	if type(rank) == "string" and rank ~= "" and rank ~= "none" then
-		params.rank = SearchIndexAPI._urlEncode(rank)
+		params.rank = rank
 	end
 	if type(lang) == "string" and lang ~= "" then
-		params.lang = SearchIndexAPI._urlEncode(lang)
+		params.lang = lang
 	end
 	local url = SearchIndexAPI._buildUrlWithParams(SearchIndexAPI.url("SPECIES_LINKS"), params)
 	local res, err = SearchIndexAPI._request("GET", url, nil, 20)

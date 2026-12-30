@@ -4,13 +4,10 @@
 //! Mirrors `utils/image_convert.py::_convert_raw`'s two-tier strategy:
 //! prefer the embedded JPEG/bitmap preview (milliseconds) and only fall
 //! back to a full per-pixel demosaic when a file has no usable preview.
-//! For the common TIFF-based formats (NEF, ARW, ...) as well as CR3,
-//! `rawler`'s `full_image()` *is* that embedded-preview extraction (it
-//! reads the `JPEGInterchangeFormat`/`Length` EXIF tags, or for CR3 the
-//! embedded-JPEG track in the ISO-BMFF container), not a demosaic — it
-//! just isn't named that way in its own API. `thumbnail_image` is only
-//! worth trying for DNG (the only format whose decoder overrides it);
-//! every other format goes straight to `full_image()`.
+//! `rawler`'s `preview_image` extracts the big embedded JPEG for the common
+//! formats (CR2, CR3, NEF, ARW, RAF, RW2, PEF, DNG); the others have no
+//! override and fall through. `thumbnail_image` and `full_image` are kept
+//! behind it for the few decoders that only have those.
 
 use image::DynamicImage;
 use rawler::decoders::RawDecodeParams;
@@ -21,40 +18,76 @@ use rawler::rawsource::RawSource;
 #[error("{0}")]
 pub struct RawDecodeError(pub String);
 
-/// Decode RAW `data` to a `DynamicImage`, preferring an embedded preview
-/// and falling back to a full demosaic. Does not apply orientation —
-/// callers combine this with EXIF-based orientation the same way they
-/// already do for JPEG/HEIC (`rawler`'s embedded-preview path returns a
-/// plain decoded image with no EXIF of its own attached).
-pub fn decode_raw(data: &[u8]) -> Result<DynamicImage, RawDecodeError> {
+/// An embedded preview shorter than this on its long side is a thumbnail. It
+/// would cost sharpness, faces and embeddings their detail, so the sensor data
+/// is developed instead.
+const MIN_PREVIEW_EDGE: u32 = 1024;
+
+/// A decoded RAW and which way up it belongs.
+pub struct DecodedRaw {
+    pub image: DynamicImage,
+    /// The EXIF orientation `rawler` read from the file. It knows containers a
+    /// plain EXIF reader does not (CR3, RAF).
+    pub orientation: Option<u16>,
+}
+
+/// Decode RAW `data`, preferring an embedded preview and falling back to a
+/// full demosaic. Does not apply the orientation: neither path does, so the
+/// caller turns the picture once.
+pub fn decode_raw(data: &[u8]) -> Result<DecodedRaw, RawDecodeError> {
     let source = RawSource::new_from_slice(data);
     let decoder = rawler::get_decoder(&source).map_err(|e| RawDecodeError(e.to_string()))?;
     let params = RawDecodeParams::default();
+    let orientation = decoder
+        .raw_metadata(&source, &params)
+        .map_err(|e| log::debug!("raw metadata unreadable: {e}"))
+        .ok()
+        .and_then(|m| m.exif.orientation);
+    let done = |image| Ok(DecodedRaw { image, orientation });
 
-    // In rawler 0.7.2, `preview_image` is never overridden by any concrete
-    // decoder (only the trait default, which logs a warning and returns
-    // `Ok(None)`) and `thumbnail_image` is only overridden by DNG — every
-    // other format (CR2/CR3/NEF/ARW/RAF/...) hits the same dead-code stub.
-    // Skip straight to `full_image()` for those instead of paying two
-    // guaranteed-useless calls (and log spam) on every single decode.
-    if decoder.format_hint() == rawler::decoders::FormatHint::DNG {
-        if let Some(img) = decoder
-            .thumbnail_image(&source, &params)
-            .map_err(|e| RawDecodeError(e.to_string()))?
-        {
-            return Ok(img);
+    // A preview that cannot be read is no reason to give up on the photo.
+    let mut small: Option<DynamicImage> = None;
+    type Extract<'a> = &'a dyn Fn() -> rawler::Result<Option<DynamicImage>>;
+    let embedded: [(&str, Extract); 3] = [
+        ("preview", &|| decoder.preview_image(&source, &params)),
+        ("full image", &|| decoder.full_image(&source, &params)),
+        ("thumbnail", &|| decoder.thumbnail_image(&source, &params)),
+    ];
+    for (name, extract) in embedded {
+        match extract() {
+            Ok(Some(image)) if long_edge(&image) >= MIN_PREVIEW_EDGE => return done(image),
+            Ok(Some(image)) => {
+                if small
+                    .as_ref()
+                    .is_none_or(|s| long_edge(s) < long_edge(&image))
+                {
+                    small = Some(image);
+                }
+            }
+            Ok(None) => {}
+            Err(e) => log::debug!("embedded {name} unusable: {e}"),
         }
     }
-    if let Some(img) = decoder
-        .full_image(&source, &params)
-        .map_err(|e| RawDecodeError(e.to_string()))?
-    {
-        return Ok(img);
-    }
 
-    // No usable embedded preview at any tier — full demosaic as a last
-    // resort, matching Python's `raw.postprocess(...)` fallback.
-    let raw_image = rawler::decode(&source, &params).map_err(|e| RawDecodeError(e.to_string()))?;
+    match develop(&source, &params) {
+        Ok(image) => done(image),
+        // Better a small picture than none.
+        Err(e) => match small {
+            Some(image) => {
+                log::warn!("RAW development failed ({e}); using the small embedded preview");
+                done(image)
+            }
+            None => Err(e),
+        },
+    }
+}
+
+fn long_edge(image: &DynamicImage) -> u32 {
+    image.width().max(image.height())
+}
+
+fn develop(source: &RawSource, params: &RawDecodeParams) -> Result<DynamicImage, RawDecodeError> {
+    let raw_image = rawler::decode(source, params).map_err(|e| RawDecodeError(e.to_string()))?;
     RawDevelop::default()
         .develop_intermediate(&raw_image)
         .map_err(|e| RawDecodeError(e.to_string()))?

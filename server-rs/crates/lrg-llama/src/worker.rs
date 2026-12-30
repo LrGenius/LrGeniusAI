@@ -37,7 +37,7 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::num::NonZeroU32;
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::Sender;
 
 use llama_cpp_2::context::params::LlamaContextParams;
 use llama_cpp_2::context::LlamaContext;
@@ -200,7 +200,7 @@ fn parallel_that_fits(n_ctx: u32, requested: u32) -> u32 {
 
 pub(crate) fn run(
     config: LlamaEngineConfig,
-    rx: Receiver<Job>,
+    mut rx: tokio::sync::mpsc::Receiver<Job>,
     ready: Sender<Result<EngineInfo, LlamaError>>,
 ) {
     let backend = match LlamaBackend::init() {
@@ -350,7 +350,7 @@ pub(crate) fn run(
     };
 
     // `recv` fails once the engine handle is dropped: that is the shutdown signal.
-    while let Ok(job) = rx.recv() {
+    while let Some(job) = rx.blocking_recv() {
         match job {
             Job::Generate { requests, reply } => {
                 // Indexing takes sequence 0 over for its own prefix.
@@ -496,9 +496,11 @@ impl WorkerState<'_> {
         if !request.stable_prompt.is_empty() {
             if let Some(start) = full.find(&request.stable_prompt) {
                 // Include the trailing newline we added, so the tail always
-                // begins at the same kind of boundary.
+                // begins at the same kind of boundary. A template that trims
+                // the message has dropped it when nothing follows; cutting
+                // there anyway would tear its next tag apart.
                 let cut = start + request.stable_prompt.len() + 1;
-                if cut <= full.len() && full.is_char_boundary(cut) {
+                if full.as_bytes().get(cut - 1) == Some(&b'\n') {
                     return Ok(SplitRender {
                         prefix: Some(full[..cut].to_string()),
                         tail: full[cut..].to_string(),
@@ -633,7 +635,7 @@ impl WorkerState<'_> {
                     } else {
                         0
                     };
-                    let _ = ctx.kv_cache_seq_rm(seq_id, Some(keep.cast_unsigned()), None);
+                    self.release_tail(ctx, seq_id, keep);
                     results.push(Err(e));
                 }
             }
@@ -659,7 +661,7 @@ impl WorkerState<'_> {
             // length is the slot's own: a photo that fell back to evaluating its
             // whole prompt holds no prefix, and keeping bytes of its prompt
             // would leave the next batch reading them as one.
-            let _ = ctx.kv_cache_seq_rm(slot.seq_id, Some(slot.prefix_len.cast_unsigned()), None);
+            self.release_tail(ctx, slot.seq_id, slot.prefix_len);
             if results[slot.idx].is_ok() {
                 total_prompt = total_prompt.saturating_add(slot.prompt_tokens);
                 total_completion = total_completion.saturating_add(slot.completion_tokens);
@@ -691,6 +693,27 @@ impl WorkerState<'_> {
             );
         }
         results
+    }
+
+    /// Drops everything a sequence holds past `keep`.
+    ///
+    /// Some models (recurrent ones, sliding-window attention) cannot give up
+    /// part of a sequence and say so. What is left then is not the prefix any
+    /// more, so the whole sequence goes, and with sequence 0 the record of the
+    /// prefix: the next photo evaluates it again instead of continuing from
+    /// the last photo's text.
+    fn release_tail(&mut self, ctx: &mut LlamaContext, seq_id: i32, keep: i32) {
+        if ctx
+            .kv_cache_seq_rm(seq_id, Some(keep.cast_unsigned()), None)
+            .is_ok()
+        {
+            return;
+        }
+        log::debug!("llama: sequence {seq_id} cannot be shortened to {keep} tokens; clearing it");
+        let _ = ctx.kv_cache_seq_rm(seq_id, None, None);
+        if seq_id == PREFIX_SEQ {
+            self.prefix = None;
+        }
     }
 
     /// Evaluate the chunk's shared prefix into sequence 0 and copy it into the
@@ -875,18 +898,7 @@ impl WorkerState<'_> {
                 };
                 let budget = self.output_budget(size, request.max_tokens)?;
 
-                let mut batch = LlamaBatch::new(tokens.len().max(1), 1);
-                for (offset, token) in tokens.iter().enumerate() {
-                    let pos = prefix_len + i32::try_from(offset).unwrap_or(0);
-                    batch
-                        .add(*token, pos, &[seq_id], offset + 1 == tokens.len())
-                        .map_err(|e| {
-                            LlamaError::Inference(format!("building the batch failed: {e}"))
-                        })?;
-                }
-                ctx.decode(&mut batch).map_err(|e| {
-                    LlamaError::Inference(format!("evaluating the prompt failed: {e}"))
-                })?;
+                eval_tokens(ctx, &tokens, seq_id, prefix_len)?;
                 (prefix_len + tail_tokens, tail_tokens, budget)
             }
         };

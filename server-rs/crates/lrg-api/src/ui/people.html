@@ -465,10 +465,9 @@
       "use strict";
 
       // The plugin passes its catalog's db_path when it opens this page, and
-      // every request carries it back. The backend's auto-bind middleware
-      // accepts it from the query string exactly like it does from the
-      // plugin's own calls, so a backend that restarted underneath us
-      // re-binds instead of answering about an empty catalog.
+      // every request carries it back as page_db_path: a backend that restarted
+      // underneath us opens that catalog again, and one that has moved on to
+      // another catalog refuses instead of answering about the wrong photos.
       const DB_PATH = new URLSearchParams(location.search).get("db_path") || "";
 
       // The backend's access token, which every call below has to carry.
@@ -540,7 +539,7 @@
 
       function withDbPath(path) {
         if (!DB_PATH) return path;
-        return path + (path.includes("?") ? "&" : "?") + "db_path=" + encodeURIComponent(DB_PATH);
+        return path + (path.includes("?") ? "&" : "?") + "page_db_path=" + encodeURIComponent(DB_PATH);
       }
 
       async function api(method, path, body) {
@@ -867,7 +866,9 @@
           state.className = "state failed";
           state.textContent = "Not saved";
           banner("Could not rename this person: " + e.message, "error");
+          return false;
         }
+        return true;
       }
 
       // ---- Name autocomplete ----------------------------------------------
@@ -1050,14 +1051,22 @@
           const value = input.value.trim();
           if (input.dataset.committed === value) return;
           input.dataset.committed = value;
-          opts.commit(value);
+          // A save that failed is not committed: Enter tries it again.
+          Promise.resolve(opts.commit(value)).then((saved) => {
+            if (saved === false && input.dataset.committed === value) delete input.dataset.committed;
+          });
         }
         attachSuggestions(input, { exclude: opts.exclude, onAccept: commit });
         input.dataset.committed = input.value.trim();
         input.addEventListener("change", commit);
         input.addEventListener("keydown", (e) => {
           if (e.defaultPrevented) return; // the list took this key
-          if (e.key === "Enter") input.blur();
+          if (e.key === "Enter") {
+            // Not left to "change" alone: it does not fire for a value that
+            // is still the one a failed save was given.
+            commit();
+            input.blur();
+          }
         });
         return {
           commit,
@@ -1291,18 +1300,24 @@
       }
 
       async function loadFaces(offset) {
-        if (!detail) return;
+        // The sheet this request is for. By the time it answers another person
+        // may be open, or another sorting chosen; those have a request of
+        // their own, and this answer must not land in them.
+        const asked = detail;
+        if (!asked) return;
+        const request = (asked.request = (asked.request || 0) + 1);
         const query =
           "?offset=" + offset + "&limit=200&sort=" + encodeURIComponent(detail.sort);
         try {
           const data = await api("GET", API.personFaces(pathIdFor(detail.personId)) + query);
-          if (!detail) return;
+          if (detail !== asked || asked.request !== request) return;
           detail.total = data.total || 0;
           detail.spread = data.spread;
           const incoming = Array.isArray(data.faces) ? data.faces : [];
           detail.faces = offset === 0 ? incoming : detail.faces.concat(incoming);
           renderFaces();
         } catch (e) {
+          if (detail !== asked || asked.request !== request) return;
           el("detail-summary").textContent = "";
           banner("Could not load this person's faces: " + e.message, "error");
         }
@@ -1433,16 +1448,17 @@
 
       async function moveSelectedFaces(body, verb) {
         if (!detail || detail.picked.size === 0) return;
+        const moving = detail; // the sheet may be closed before the answer comes
         const state = el("detail-state");
         state.textContent = verb + "…";
         try {
           const data = await api("POST", API.assign, {
-            face_ids: Array.from(detail.picked),
+            face_ids: Array.from(moving.picked),
             ...body,
           });
           state.textContent = (data.updated || 0) + " moved.";
-          detail.picked.clear();
-          detail.lastIndex = -1;
+          moving.picked.clear();
+          moving.lastIndex = -1;
           // The person list changed underneath the sheet — counts, and
           // possibly a person that now exists or no longer does.
           await loadPersons();
@@ -1604,8 +1620,8 @@
             // the user wait on a Lightroom window that will never change.
             state.textContent = "";
             banner(
-              "Lightroom is not listening, so nothing will happen. The People window was closed there — " +
-                "reopen Library ▸ Plug-in Extras ▸ People…, then send this again.",
+              "Lightroom is not answering. If it is busy or shows a message, it carries this out afterwards. " +
+                "If People was closed there, reopen Library ▸ Plug-in Extras ▸ People…, then send this again.",
               "error"
             );
           }
@@ -1664,7 +1680,7 @@
           // Detached: the detail sheet has no per-card status line, so the
           // outcome is reported through the title, the grid and any banner.
           const state = document.createElement("div");
-          saveName(person, value, state, {
+          return saveName(person, value, state, {
             revert: () => detailNameField.reset(displayName(person)),
             onSaved: () => {
               el("detail-title").textContent = personLabel(person);

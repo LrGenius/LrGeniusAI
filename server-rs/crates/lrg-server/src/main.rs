@@ -176,14 +176,9 @@ fn main() {
         .build()
         .expect("failed to build tokio runtime");
 
-    let exit_db_path = cli.db_path.clone();
     let result = runtime.block_on(run(cli));
 
     log::info!("Shutting down server...");
-    if let Some(db_path) = &exit_db_path {
-        lifecycle::remove_pid_file(db_path);
-        lifecycle::remove_ok_file(db_path);
-    }
 
     match &result {
         // The listener is fully dropped by now (axum::serve has returned),
@@ -300,12 +295,6 @@ async fn run(cli: Cli) -> Result<Option<PathBuf>, Box<dyn std::error::Error>> {
         api_token::Source::File(path) => log::info!("Access token: kept in {}", path.display()),
     }
 
-    // Mark server as ready for startup scripts.
-    if let Some(db_path) = &cli.db_path {
-        lifecycle::write_ok_file(db_path)?;
-        lifecycle::write_pid_file(db_path)?;
-    }
-
     let state = Arc::new(AppState::new(cli.db_path.clone(), cli.debug));
     let api = lrg_api::build_router(state.clone());
     // The MCP endpoint calls the REST routes in-process, so it gets its own
@@ -347,7 +336,14 @@ async fn run(cli: Cli) -> Result<Option<PathBuf>, Box<dyn std::error::Error>> {
     let listener = tokio::net::TcpListener::bind((host.as_str(), port)).await?;
     log::info!("Starting production server on http://{host}:{port}");
 
-    axum::serve(
+    // Mark the server as ready for startup scripts — only now that the port is
+    // ours: a second backend that finds it taken must not pass for the first.
+    if let Some(db_path) = &cli.db_path {
+        lifecycle::write_ok_file(db_path)?;
+        lifecycle::write_pid_file(db_path)?;
+    }
+
+    let served = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
@@ -360,7 +356,14 @@ async fn run(cli: Cli) -> Result<Option<PathBuf>, Box<dyn std::error::Error>> {
             mcp_shutdown.cancel();
         }
     })
-    .await?;
+    .await;
+
+    // Next to the catalog open now, too: the plugin may have bound another
+    // one than the server was started with.
+    for db_path in [cli.db_path.clone(), state.db_path()].into_iter().flatten() {
+        lifecycle::remove_own_files(&db_path);
+    }
+    served?;
 
     let relaunch_path = state.relaunch_after_shutdown.lock().unwrap().take();
     Ok(relaunch_path)

@@ -19,6 +19,7 @@ use crate::prompts::{
     prepare_edit_system_prompt, prepare_edit_user_prompt, prepare_system_prompt,
     prepare_user_prompt,
 };
+use crate::retry::{is_retryable, retry_after, retry_wait, MAX_RETRIES};
 use crate::schema::prepare_response_structure;
 use crate::schema_strict::make_schema_strict;
 use crate::types::{
@@ -28,6 +29,8 @@ use crate::types::{
 
 const DEFAULT_MAX_TOKENS: u32 = 2048;
 const CACHE_TTL: Duration = Duration::from_secs(3600);
+/// Long enough for a reasoning model at a thorough Analysis depth.
+const GENERATION_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// OpenAI deprecated `max_tokens` in the Chat Completions API, and the
 /// reasoning families reject it outright: "Unsupported parameter:
@@ -107,6 +110,47 @@ fn length_error(model: &str, max_tokens: u32) -> String {
     msg
 }
 
+/// OpenAI's 429 for an account without credit, unlike its rate limits.
+fn credit_is_used_up(error: &Value) -> bool {
+    ["code", "type"]
+        .iter()
+        .any(|key| error[*key].as_str() == Some("insufficient_quota"))
+}
+
+fn error_message(status: u16, error: Option<&Value>) -> String {
+    match error
+        .and_then(|e| e.get("message"))
+        .and_then(Value::as_str)
+        .filter(|m| !m.is_empty())
+    {
+        Some(message) => message.to_string(),
+        None => format!("OpenAI answered HTTP {status}. Try again in a few minutes."),
+    }
+}
+
+/// The JSON a structured answer holds, or why there is none.
+fn read_answer(choice: &Value, model: &str, max_tokens: u32) -> Result<Value, String> {
+    let message = &choice["message"];
+    if let Some(refusal) = message["refusal"].as_str().filter(|r| !r.is_empty()) {
+        return Err(format!(
+            "OpenAI declined to answer for this photo: {refusal}"
+        ));
+    }
+    match choice["finish_reason"].as_str().unwrap_or("") {
+        "stop" => {}
+        "length" => return Err(length_error(model, max_tokens)),
+        "content_filter" => {
+            return Err("OpenAI's content filter stopped the answer for this photo.".to_string())
+        }
+        "" => return Err("OpenAI sent an answer without a result. Try again.".to_string()),
+        other => return Err(format!("OpenAI generation failed: {other}")),
+    }
+    let content = message["content"]
+        .as_str()
+        .ok_or_else(|| "Empty response content from OpenAI".to_string())?;
+    serde_json::from_str(content).map_err(|e| format!("JSON parsing error: {e}"))
+}
+
 const BLOCKED_SUBSTRINGS: [&str; 11] = [
     "-instruct",
     "-audio",
@@ -165,6 +209,58 @@ impl OpenAiProvider {
         !self.api_key.is_empty()
     }
 
+    /// POST a chat request and read the JSON answer. A busy or rate-limited
+    /// API and a failed connection are retried up to [`MAX_RETRIES`] times; an
+    /// account without credit is not, since waiting does not fill it.
+    async fn post_chat(&self, body: &Value) -> Result<Value, String> {
+        let mut attempt = 0;
+        loop {
+            let response = match self
+                .client
+                .post("https://api.openai.com/v1/chat/completions")
+                .bearer_auth(&self.api_key)
+                .json(body)
+                .timeout(GENERATION_TIMEOUT)
+                .send()
+                .await
+            {
+                Ok(response) => response,
+                Err(e) if e.is_connect() && attempt < MAX_RETRIES => {
+                    attempt += 1;
+                    log::info!("Could not reach OpenAI; retry {attempt} of {MAX_RETRIES}");
+                    tokio::time::sleep(retry_wait(attempt, None)).await;
+                    continue;
+                }
+                Err(e) => return Err(ProviderError::Http(e).to_string()),
+            };
+            let status = response.status();
+            let wait = retry_after(&response);
+            let text = response
+                .text()
+                .await
+                .map_err(|e| ProviderError::Http(e).to_string())?;
+            let answer: Option<Value> = serde_json::from_str(&text).ok();
+            let error = answer
+                .as_ref()
+                .and_then(|a| a.get("error"))
+                .filter(|e| !e.is_null());
+            if status.is_success() && error.is_none() {
+                return answer
+                    .ok_or_else(|| "OpenAI answered with something that is not JSON.".to_string());
+            }
+            if is_retryable(status.as_u16())
+                && attempt < MAX_RETRIES
+                && !error.is_some_and(credit_is_used_up)
+            {
+                attempt += 1;
+                log::info!("OpenAI answered HTTP {status}; retry {attempt} of {MAX_RETRIES}");
+                tokio::time::sleep(retry_wait(attempt, wait)).await;
+                continue;
+            }
+            return Err(error_message(status.as_u16(), error));
+        }
+    }
+
     fn response_format(&self, request: &MetadataGenerationRequest) -> Value {
         let schema = make_schema_strict(&prepare_response_structure(request));
         json!({"type": "json_schema", "json_schema": {"name": "metadata_response", "schema": schema, "strict": true}})
@@ -186,16 +282,11 @@ impl OpenAiProvider {
             ],
         });
         apply_model_tuning(&mut body, model, 0.1, ReasoningEffort::Low, 4096);
-        let resp = self
-            .client
-            .post("https://api.openai.com/v1/chat/completions")
-            .bearer_auth(&self.api_key)
-            .json(&body)
-            .timeout(Duration::from_secs(120))
-            .send()
+        let result = self
+            .post_chat(&body)
             .await
+            .map_err(|e| log::warn!("OpenAI text request failed: {e}"))
             .ok()?;
-        let result: Value = resp.json().await.ok()?;
         result["choices"][0]["message"]["content"]
             .as_str()
             .map(str::to_string)
@@ -236,36 +327,11 @@ impl OpenAiProvider {
             max_tokens,
         );
 
-        let resp = match self
-            .client
-            .post("https://api.openai.com/v1/chat/completions")
-            .bearer_auth(&self.api_key)
-            .json(&body)
-            .timeout(Duration::from_secs(120))
-            .send()
-            .await
-        {
-            Ok(r) => r,
-            Err(e) => return fail(&request.uuid, ProviderError::Http(e).to_string()),
-        };
-        let result: Value = match resp.json().await {
+        let result = match self.post_chat(&body).await {
             Ok(v) => v,
-            Err(e) => return fail(&request.uuid, ProviderError::Http(e).to_string()),
+            Err(e) => return fail(&request.uuid, e),
         };
 
-        if let Some(err) = result.get("error") {
-            let msg = err
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown OpenAI error");
-            return fail(&request.uuid, msg.to_string());
-        }
-
-        let choice = &result["choices"][0];
-        let finish_reason = choice
-            .get("finish_reason")
-            .and_then(Value::as_str)
-            .unwrap_or("");
         let usage = result.get("usage");
         let input_tokens = usage
             .and_then(|u| u.get("prompt_tokens"))
@@ -276,31 +342,16 @@ impl OpenAiProvider {
             .and_then(Value::as_u64)
             .unwrap_or(0) as u32;
 
-        if finish_reason != "stop" {
-            let msg = if finish_reason == "length" {
-                length_error(&request.model, max_tokens)
-            } else {
-                format!("OpenAI generation failed: {finish_reason}")
-            };
-            return MetadataGenerationResponse {
-                uuid: request.uuid.clone(),
-                success: false,
-                error: Some(msg),
-                input_tokens,
-                output_tokens,
-                ..Default::default()
-            };
-        }
-
-        let Some(content) = choice["message"]["content"].as_str() else {
-            return fail(
-                &request.uuid,
-                "Empty response content from OpenAI".to_string(),
-            );
-        };
-        let parsed: Value = match serde_json::from_str(content) {
+        // An answer that cannot be used was still paid for.
+        let parsed = match read_answer(&result["choices"][0], &request.model, max_tokens) {
             Ok(v) => v,
-            Err(e) => return fail(&request.uuid, format!("JSON parsing error: {e}")),
+            Err(e) => {
+                return MetadataGenerationResponse {
+                    input_tokens,
+                    output_tokens,
+                    ..fail(&request.uuid, e)
+                }
+            }
         };
 
         let keywords = normalize_keywords(
@@ -390,36 +441,11 @@ impl OpenAiProvider {
             max_tokens,
         );
 
-        let resp = match self
-            .client
-            .post("https://api.openai.com/v1/chat/completions")
-            .bearer_auth(&self.api_key)
-            .json(&body)
-            .timeout(Duration::from_secs(120))
-            .send()
-            .await
-        {
-            Ok(r) => r,
-            Err(e) => return fail_edit(&request.uuid, ProviderError::Http(e).to_string()),
-        };
-        let result: Value = match resp.json().await {
+        let result = match self.post_chat(&body).await {
             Ok(v) => v,
-            Err(e) => return fail_edit(&request.uuid, ProviderError::Http(e).to_string()),
+            Err(e) => return fail_edit(&request.uuid, e),
         };
 
-        if let Some(err) = result.get("error") {
-            let msg = err
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown OpenAI error");
-            return fail_edit(&request.uuid, msg.to_string());
-        }
-
-        let choice = &result["choices"][0];
-        let finish_reason = choice
-            .get("finish_reason")
-            .and_then(Value::as_str)
-            .unwrap_or("");
         let usage = result.get("usage");
         let input_tokens = usage
             .and_then(|u| u.get("prompt_tokens"))
@@ -430,31 +456,16 @@ impl OpenAiProvider {
             .and_then(Value::as_u64)
             .unwrap_or(0) as u32;
 
-        if finish_reason != "stop" {
-            let msg = if finish_reason == "length" {
-                length_error(&request.model, max_tokens)
-            } else {
-                format!("OpenAI generation failed: {finish_reason}")
-            };
-            return EditGenerationResponse {
-                uuid: request.uuid.clone(),
-                success: false,
-                error: Some(msg),
-                input_tokens,
-                output_tokens,
-                ..Default::default()
-            };
-        }
-
-        let Some(content) = choice["message"]["content"].as_str() else {
-            return fail_edit(
-                &request.uuid,
-                "Empty response content from OpenAI".to_string(),
-            );
-        };
-        let parsed: Value = match serde_json::from_str(content) {
+        // An answer that cannot be used was still paid for.
+        let parsed = match read_answer(&result["choices"][0], &request.model, max_tokens) {
             Ok(v) => v,
-            Err(e) => return fail_edit(&request.uuid, format!("JSON parsing error: {e}")),
+            Err(e) => {
+                return EditGenerationResponse {
+                    input_tokens,
+                    output_tokens,
+                    ..fail_edit(&request.uuid, e)
+                }
+            }
         };
 
         EditGenerationResponse {
@@ -472,19 +483,25 @@ impl OpenAiProvider {
     /// Port of `list_available_models`: fetch `/v1/models`, keep the
     /// models that can describe a photo ([`photo_models`]), cache 1h per api_key.
     pub async fn list_available_models(&self) -> Vec<String> {
+        self.list_models_checked().await.unwrap_or_default()
+    }
+
+    /// The same, or why the models could not be listed: a key the user entered
+    /// that does not work has to say so.
+    pub async fn list_models_checked(&self) -> Result<Vec<String>, String> {
         if self.api_key.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         {
             let cache = model_cache().lock().await;
             if let Some((expires_at, models)) = cache.get(&self.api_key) {
                 if Instant::now() < *expires_at {
-                    return models.clone();
+                    return Ok(models.clone());
                 }
             }
         }
 
-        let resp = match self
+        let resp = self
             .client
             .get("https://api.openai.com/v1/models")
             .bearer_auth(&self.api_key)
@@ -493,15 +510,19 @@ impl OpenAiProvider {
             .timeout(std::time::Duration::from_secs(10))
             .send()
             .await
-        {
-            Ok(r) => r,
-            Err(_) => return Vec::new(),
-        };
-        let Ok(body) = resp.json::<Value>().await else {
-            return Vec::new();
-        };
+            .map_err(|e| format!("Could not list OpenAI's models: {e}"))?;
+        let status = resp.status().as_u16();
+        let body: Value = resp.json().await.unwrap_or(Value::Null);
         let Some(data) = body.get("data").and_then(Value::as_array) else {
-            return Vec::new();
+            return Err(match status {
+                401 | 403 => "OpenAI rejected the API key. Check the key under Plug-in Manager → \
+                              Optional AI providers."
+                    .to_string(),
+                _ => format!(
+                    "Could not list OpenAI's models: {}",
+                    error_message(status, body.get("error"))
+                ),
+            });
         };
 
         let filtered = photo_models(
@@ -516,7 +537,7 @@ impl OpenAiProvider {
                 (Instant::now() + CACHE_TTL, filtered.clone()),
             );
         }
-        filtered
+        Ok(filtered)
     }
 }
 
@@ -541,6 +562,29 @@ fn fail_edit(uuid: &str, error: String) -> EditGenerationResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unusable_answer_says_why() {
+        let read = |choice: Value| read_answer(&choice, "gpt-6-luna", 2048);
+        assert_eq!(
+            read(json!({"finish_reason": "stop", "message": {"content": "{\"a\": 1}"}})),
+            Ok(json!({"a": 1}))
+        );
+        let refused = read(json!({
+            "finish_reason": "stop",
+            "message": {"content": null, "refusal": "I can't help with that."},
+        }));
+        assert!(refused.unwrap_err().contains("I can't help with that."));
+        let cut = read(json!({"finish_reason": "length", "message": {"content": "{"}}));
+        assert!(cut.unwrap_err().contains("Max Tokens"));
+        assert!(read(json!(null)).is_err());
+    }
+
+    #[test]
+    fn an_empty_account_is_not_a_rate_limit() {
+        assert!(credit_is_used_up(&json!({"code": "insufficient_quota"})));
+        assert!(!credit_is_used_up(&json!({"code": "rate_limit_exceeded"})));
+    }
 
     #[test]
     fn model_list_keeps_photo_models_newest_first() {

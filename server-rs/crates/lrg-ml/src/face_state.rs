@@ -760,13 +760,7 @@ impl FaceStateModel {
     }
 
     pub fn status(&self) -> (&'static str, Option<String>) {
-        if self.loaded.lock().unwrap().is_some() {
-            ("loaded", None)
-        } else if let Some(err) = self.load_error.lock().unwrap().clone() {
-            ("failed", Some(err))
-        } else {
-            ("not_loaded", None)
-        }
+        crate::tower::status_of(&self.loaded, &self.load_error)
     }
 
     fn load_into(&self, guard: &mut Option<Loaded>) -> Result<(), FaceStateError> {

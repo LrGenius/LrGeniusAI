@@ -228,6 +228,7 @@
         "not allowed": "Not allowed",
         "stopped": "Stopped",
         "repeated call": "Skipped: the same call as before",
+        "unreadable arguments": "Skipped: the request was incomplete",
         "turned off": "Turned off in the settings",
         "unknown tool": "Unknown tool",
       };
@@ -402,6 +403,7 @@
 
       function askReason(reason, card) {
         if (reason.kind === "bulk") return `This would change ${reason.photos} photos — more than your limit of ${reason.limit}.`;
+        if (reason.kind === "bulk_unknown") return `How many photos this would change cannot be told beforehand; it may be more than your limit of ${reason.limit}.`;
         if (reason.kind === "rule") return "You set this tool to always ask.";
         return card.classList.contains("read") ? "Your settings ask before every step." : "Your settings ask before changes like this.";
       }
@@ -436,7 +438,7 @@
         const deny = el("button", "danger", "Don't allow");
         deny.onclick = answer("deny");
         row.append(allow, chat);
-        if (event.reason.kind !== "bulk") row.append(always);
+        if (!event.reason.kind.startsWith("bulk")) row.append(always);
         row.append(note, deny);
         box.append(row);
         card.append(box);
@@ -608,7 +610,12 @@
       $("stop").onclick = async () => {
         $("stop").disabled = true;
         $("state").textContent = "Stopping after this step…";
-        try { await api("POST", "/stop"); } catch (_) {}
+        try {
+          await api("POST", "/stop");
+        } catch (e) {
+          $("stop").disabled = false;
+          $("state").textContent = `Could not stop: ${e.message}`;
+        }
       };
 
       function showSettings() {

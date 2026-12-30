@@ -150,8 +150,6 @@ fn rejects_medium_thinking_level(generation_config: &Value, error: &str) -> bool
         && error.to_ascii_lowercase().contains("thinking")
 }
 
-/// Port of `_clean_gemini_response`: strips markdown code-fence artifacts
-/// Gemini sometimes wraps structured output in.
 /// The entries of an error's `details` that carry `field`.
 fn error_details<'a>(error: &'a Value, field: &'a str) -> impl Iterator<Item = &'a Value> {
     error
@@ -183,6 +181,8 @@ fn daily_quota_is_used_up(error: &Value) -> bool {
         .any(|id| id.contains("PerDay"))
 }
 
+/// Port of `_clean_gemini_response`: strips markdown code-fence artifacts
+/// Gemini sometimes wraps structured output in.
 fn clean_gemini_response(text: &str) -> String {
     let mut t = text;
     if let Some(rest) = t.strip_prefix("```json") {
@@ -631,14 +631,20 @@ impl GeminiProvider {
     /// `generateContent`-capable `gemini-*` ids, apply block lists,
     /// collapse `<stem>`/`<stem>-latest` to the shorter id, cache 1h.
     pub async fn list_available_models(&self) -> Vec<String> {
+        self.list_models_checked().await.unwrap_or_default()
+    }
+
+    /// The same, or why the models could not be listed: a key the user entered
+    /// that does not work has to say so.
+    pub async fn list_models_checked(&self) -> Result<Vec<String>, String> {
         if self.api_key.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         {
             let cache = model_cache().lock().await;
             if let Some((expires_at, models)) = cache.get(&self.api_key) {
                 if Instant::now() < *expires_at {
-                    return models.clone();
+                    return Ok(models.clone());
                 }
             }
         }
@@ -650,7 +656,7 @@ impl GeminiProvider {
             if let Some(token) = &page_token {
                 url.push_str(&format!("&pageToken={token}"));
             }
-            let Ok(resp) = self
+            let resp = self
                 .client
                 .get(&url)
                 .header(API_KEY_HEADER, &self.api_key)
@@ -658,12 +664,26 @@ impl GeminiProvider {
                 .timeout(std::time::Duration::from_secs(10))
                 .send()
                 .await
-            else {
-                return Vec::new();
-            };
-            let Ok(body) = resp.json::<Value>().await else {
-                return Vec::new();
-            };
+                .map_err(|e| format!("Could not list Gemini's models: {e}"))?;
+            let status = resp.status();
+            let body: Value = resp.json().await.unwrap_or(Value::Null);
+            if !status.is_success() || body.is_null() {
+                let detail = body
+                    .pointer("/error/message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("no details");
+                // Google answers a wrong key with a 400, not a 401.
+                let bad_key = matches!(status.as_u16(), 401 | 403)
+                    || detail.to_ascii_lowercase().contains("api key");
+                return Err(if bad_key {
+                    format!(
+                        "Gemini rejected the API key ({detail}). Check the key under Plug-in \
+                         Manager → Optional AI providers."
+                    )
+                } else {
+                    format!("Could not list Gemini's models: HTTP {status} ({detail})")
+                });
+            }
             if let Some(models) = body.get("models").and_then(Value::as_array) {
                 raw_models.extend(models.iter().cloned());
             }
@@ -722,7 +742,7 @@ impl GeminiProvider {
                 (Instant::now() + CACHE_TTL, filtered.clone()),
             );
         }
-        filtered
+        Ok(filtered)
     }
 }
 

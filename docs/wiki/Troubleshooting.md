@@ -260,9 +260,9 @@ failures are about the style profile, not about models or prompts.
 ### 15. Windows: Restart/Update Endpoint Not Working
 
 - **Symptom:** "Check for Updates" or backend restart from within Lightroom fails on Windows.
-- **Resolution:** This is a known issue on Windows with the `/restart` endpoint. Restart the backend manually:
+- **Resolution:** Restart the backend manually:
   1. Close Lightroom or stop the backend process.
-  2. Run `lrgenius-server/lrgenius-server.cmd` again.
+  2. Run `C:\Program Files\LrGeniusAI\backend\lrgenius-server.exe`, or start it from the Start menu (*LrGeniusAI Backend*).
 
 ---
 

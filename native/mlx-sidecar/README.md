@@ -124,6 +124,11 @@ Photos are not embedded in the JSON: a decoded photo is several megabytes and
 base64 would inflate every batch line by a third on top of that. The Rust side
 writes raw RGB to a temp file and sends `{path,width,height,channels}`.
 
+A request that cannot be read as JSON is answered with `"ok": false` and `id` 0,
+since its own ID is unknown. The backend gives a load 15 minutes, and a
+generation 10 minutes per photo, without a sign of life; after that it stops the
+sidecar and starts a new one for the next request.
+
 ## Where models come from
 
 The sidecar only ever loads a local directory. Everything else — discovery,

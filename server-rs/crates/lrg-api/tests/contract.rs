@@ -272,6 +272,65 @@ async fn middleware_auto_binds_db_path_from_query_string() {
     assert_eq!(state.db_path(), Some(db_path));
 }
 
+/// A database that does not open must not leave the request running on the
+/// catalog that was open before.
+#[tokio::test]
+async fn a_request_for_a_database_that_does_not_open_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("lrgenius.db");
+    let blocker = dir.path().join("file");
+    std::fs::write(&blocker, "not a folder").unwrap();
+    let (app, state) = fresh_app();
+    state.ensure_db_path(first.to_str().unwrap()).await.unwrap();
+
+    let broken = blocker.join("lrgenius.db");
+    for (uri, expected) in [
+        ("/v1/faces/persons", StatusCode::SERVICE_UNAVAILABLE),
+        ("/v1/server/health", StatusCode::OK),
+    ] {
+        let uri = format!("{uri}?db_path={}", broken.display());
+        let response = app
+            .clone()
+            .oneshot(Request::get(&uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected, "{uri}");
+    }
+    assert_eq!(state.db_path(), Some(first));
+}
+
+/// A tab left open from another catalog is told so, and does not switch the
+/// backend back to its catalog.
+#[tokio::test]
+async fn a_page_of_another_catalog_does_not_switch_the_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = dir.path().join("open/lrgenius.db");
+    let stale = dir.path().join("stale/lrgenius.db");
+    let (app, state) = fresh_app();
+    let get = |uri: String| {
+        let app = app.clone();
+        async move {
+            app.oneshot(Request::get(&uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap()
+                .status()
+        }
+    };
+    let persons = |db: &std::path::Path| format!("/v1/faces/persons?page_db_path={}", db.display());
+
+    // Nothing is open yet: the page's catalog is.
+    assert_eq!(get(persons(&open)).await, StatusCode::OK);
+    assert_eq!(state.db_path(), Some(open.clone()));
+
+    assert_eq!(get(persons(&stale)).await, StatusCode::CONFLICT);
+    let page = format!("/v1/ui/people?db_path={}", stale.display());
+    assert_eq!(get(page).await, StatusCode::OK);
+    let heartbeat = format!("/v1/ui/status?page_db_path={}", stale.display());
+    assert_eq!(get(heartbeat).await, StatusCode::OK);
+    assert_eq!(state.db_path(), Some(open.clone()));
+    assert_eq!(get(persons(&open)).await, StatusCode::OK);
+}
+
 /// A remote backend (a container) is started with `--db-path`, and the plugin
 /// sends it no `db_path` at all: it must open that store without being bound.
 #[tokio::test]

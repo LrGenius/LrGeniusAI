@@ -25,7 +25,9 @@ use lrg_providers::local_chat::LocalChatModel;
 
 use crate::events::{ChatEvent, DeltaKind, EventLog};
 use crate::mcp::Connection;
-use crate::permissions::{AskReason, PermissionStore, Permissions, ToolClass, ToolRule, Verdict};
+use crate::permissions::{
+    AskReason, PermissionStore, Permissions, PhotoCount, ToolClass, ToolRule, Verdict,
+};
 use crate::prompt::system_prompt;
 
 /// Model turns per user message before the chat gives up and asks. A task
@@ -159,6 +161,29 @@ pub struct ChatSession {
     pub events: EventLog,
     inner: Mutex<Inner>,
     last_seen: Mutex<Instant>,
+}
+
+/// The calls the model made for one message, to notice when it goes in circles.
+#[derive(Default)]
+struct CallsMade {
+    /// Asking these again would only get the same answer.
+    answered: Vec<(String, Value)>,
+    /// Failed once. Worth a second try, but not a third.
+    failed: Vec<(String, Value)>,
+}
+
+impl CallsMade {
+    fn record(&mut self, call: (String, Value), class: ToolClass, failed: bool) {
+        if failed && !self.failed.contains(&call) {
+            self.failed.push(call);
+            return;
+        }
+        if !failed && class != ToolClass::Read {
+            // Something changed, so a look at it again is a new question.
+            self.answered.clear();
+        }
+        self.answered.push(call);
+    }
 }
 
 impl ChatSession {
@@ -359,7 +384,7 @@ impl ChatSession {
     }
 
     async fn work(&self, cancel: &CancellationToken) -> Result<(), String> {
-        let mut made: Vec<(String, Value)> = Vec::new();
+        let mut made = CallsMade::default();
         for _ in 0..MAX_STEPS {
             if cancel.is_cancelled() {
                 return Ok(());
@@ -445,15 +470,23 @@ impl ChatSession {
         &self,
         call: &ToolCall,
         cancel: &CancellationToken,
-        made: &mut Vec<(String, Value)>,
+        made: &mut CallsMade,
     ) -> ToolResult {
         let Some(tool) = self.connection.tool(&call.name) else {
             return self.skip(call, "unknown tool", "There is no tool by that name.");
         };
+        if !call.arguments.is_object() {
+            return self.skip(
+                call,
+                "unreadable arguments",
+                "The arguments of this call are not valid JSON, so it did not run. Send it again \
+                 with complete arguments.",
+            );
+        }
         let photos = if tool.class == ToolClass::Destructive {
             self.count_photos(&call.arguments).await
         } else {
-            None
+            PhotoCount::NoPhotos
         };
         self.events.emit(ChatEvent::ToolCall {
             call_id: call.id.clone(),
@@ -461,12 +494,12 @@ impl ChatSession {
             title: tool.title.clone(),
             class: tool.class,
             arguments: call.arguments.clone(),
-            photos,
+            photos: photos.known(),
         });
 
         // The loop seen with Gemma 4 12B: the same search, again and again.
         let key = (call.name.clone(), call.arguments.clone());
-        if made.contains(&key) {
+        if made.answered.contains(&key) {
             return self.skip(
                 call,
                 "repeated call",
@@ -474,8 +507,6 @@ impl ChatSession {
                  Use it, try something different, or reply to the user.",
             );
         }
-        made.push(key);
-
         let allowed_in_chat = self
             .inner
             .lock()
@@ -512,6 +543,7 @@ impl ChatSession {
             call_id: call.id.clone(),
         });
         let result = self.connection.call(call).await;
+        made.record(key, tool.class, result.is_error);
         let (set_id, count, warnings) = summarize(&result.text);
         self.events.emit(ChatEvent::ToolDone {
             call_id: call.id.clone(),
@@ -603,15 +635,34 @@ impl ChatSession {
     }
 
     /// How many photos a call that changes photos is aimed at, for the bulk
-    /// limit. `None` when it cannot be told beforehand.
-    async fn count_photos(&self, arguments: &Value) -> Option<usize> {
-        if let Some(ids) = arguments.get("photo_ids").and_then(Value::as_array) {
-            return Some(ids.len());
+    /// limit. Reads the arguments the way `resolve_photos` in `lrg-mcp` does:
+    /// an empty list or a blank set counts as not given.
+    async fn count_photos(&self, arguments: &Value) -> PhotoCount {
+        if let Some(ids) = arguments
+            .get("photo_ids")
+            .and_then(Value::as_array)
+            .filter(|ids| !ids.is_empty())
+        {
+            return PhotoCount::Known(ids.len());
         }
         if arguments.get("photo_id").is_some() {
-            return Some(1);
+            return PhotoCount::Known(1);
         }
-        let set = arguments.get("set").and_then(Value::as_str)?;
+        let set = arguments
+            .get("set")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|set| !set.is_empty());
+        match set {
+            None => PhotoCount::NoPhotos,
+            Some(set) => self
+                .count_set(set)
+                .await
+                .map_or(PhotoCount::Unknown, PhotoCount::Known),
+        }
+    }
+
+    async fn count_set(&self, set: &str) -> Option<usize> {
         if let scope @ ("selection" | "view") = set {
             let reply = self
                 .state
@@ -625,7 +676,8 @@ impl ChatSession {
                 .ok()?;
             return reply.result["photo_ids"].as_array().map(Vec::len);
         }
-        self.shared.sets.get(set).map(|s| s.photo_ids.len())
+        // A set that does not exist fails the call; it cannot change anything.
+        Some(self.shared.sets.get(set).map_or(0, |s| s.photo_ids.len()))
     }
 
     /// The history as it fits the model's window, and its estimated size.
@@ -742,6 +794,22 @@ mod tests {
                 is_error: false,
             })],
         }
+    }
+
+    #[test]
+    fn a_repeated_call_is_one_that_can_only_answer_the_same() {
+        let call = |name: &str| (name.to_string(), json!({}));
+        let mut made = CallsMade::default();
+        made.record(call("get_photo_details"), ToolClass::Read, false);
+        assert!(made.answered.contains(&call("get_photo_details")));
+        // After a change the photo may read differently.
+        made.record(call("update_photos"), ToolClass::Destructive, false);
+        assert_eq!(made.answered, [call("update_photos")]);
+        // A failure may be retried once.
+        made.record(call("search_photos"), ToolClass::Read, true);
+        assert!(!made.answered.contains(&call("search_photos")));
+        made.record(call("search_photos"), ToolClass::Read, true);
+        assert!(made.answered.contains(&call("search_photos")));
     }
 
     #[test]

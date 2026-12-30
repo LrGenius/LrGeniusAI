@@ -108,7 +108,11 @@ fn foreign_origin(headers: &HeaderMap) -> bool {
         .get(header::HOST)
         .and_then(|h| h.to_str().ok())
         .unwrap_or_default();
-    origin.strip_prefix("http://") != Some(host)
+    // https when the backend sits behind a proxy that adds TLS.
+    let own = origin
+        .strip_prefix("http://")
+        .or_else(|| origin.strip_prefix("https://"));
+    own != Some(host)
 }
 
 /// A page request turned away: a wrong token, a foreign origin, or a chat

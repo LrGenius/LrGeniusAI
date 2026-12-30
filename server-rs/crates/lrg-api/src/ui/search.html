@@ -216,9 +216,9 @@
       "use strict";
 
       // The plugin passes its catalog's db_path when it opens this page, and
-      // every request carries it back, exactly as the People page does: a
-      // backend that restarted underneath us re-binds instead of answering
-      // about an empty catalog.
+      // every request carries it back as page_db_path: a backend that restarted
+      // underneath us opens that catalog again, and one that has moved on to
+      // another catalog refuses instead of answering about the wrong photos.
       const DB_PATH = new URLSearchParams(location.search).get("db_path") || "";
 
       // The backend's access token, from the address's #fragment (which the
@@ -274,7 +274,7 @@
 
       function withDbPath(path) {
         if (!DB_PATH) return path;
-        return path + (path.includes("?") ? "&" : "?") + "db_path=" + encodeURIComponent(DB_PATH);
+        return path + (path.includes("?") ? "&" : "?") + "page_db_path=" + encodeURIComponent(DB_PATH);
       }
 
       // Returns the decoded body. Failures throw with a message the user can
@@ -481,6 +481,7 @@
         button.disabled = true;
         const label = button.textContent;
         button.textContent = "Reading from Lightroom…";
+        const scopeBefore = el("scope").value;
         try {
           const data = await api("POST", API.actions, { page: PAGE, action: "refresh_search_context" });
           if (!data.plugin_connected) {
@@ -490,7 +491,9 @@
           // A large folder takes Lightroom a while to list.
           if (await loadContext(contextRevision, 90000)) {
             banner("Updated the current view and selection from Lightroom.", "info");
-            if (el("scope").value !== "all") scheduleSearch(0);
+            // Also when the scope fell back to "all" because the old one is
+            // empty now: the results on the page are still the old scope's.
+            if (el("scope").value !== "all" || scopeBefore !== "all") scheduleSearch(0);
           } else {
             banner(
               "Lightroom did not answer in time. If its progress bar still says it is reading the view, " +
@@ -735,8 +738,8 @@
 
       function notListening() {
         return (
-          "Lightroom is not listening, so nothing will happen. The Search window was closed there — " +
-          "reopen Library ▸ Plug-in Extras ▸ Search (browser)…, then try again."
+          "Lightroom is not answering. If it is busy or shows a message, it carries this out afterwards. " +
+          "If Search was closed there, reopen Library ▸ Plug-in Extras ▸ Search (browser)…, then try again."
         );
       }
 

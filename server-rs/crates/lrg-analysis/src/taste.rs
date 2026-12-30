@@ -164,11 +164,13 @@ fn decisions(groups: &[Group], labels: &HashMap<String, Label>) -> Vec<Pair> {
                     std::cmp::Ordering::Less => (b, a),
                     std::cmp::Ordering::Equal => continue,
                 };
+                // `signum` calls a tie 1.0; `agrees` counts a tie as half.
+                let lead = better.cull_score - worse.cull_score;
                 out.push(Pair {
                     group: g,
                     better: features_of(better),
                     worse: features_of(worse),
-                    default_says: (better.cull_score - worse.cull_score).signum(),
+                    default_says: if lead == 0.0 { 0.0 } else { lead.signum() },
                 });
             }
         }

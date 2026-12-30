@@ -5,7 +5,7 @@
 -- warnings survive into the dialog. Everything around them is HTTP and
 -- Lightroom state, which is why these were pulled out to be reachable.
 
-requireSearchIndexAPI()
+_G.requireSearchIndexAPI()
 
 describe("SearchIndexAPI.interpretIndexResponse", function()
 	it("treats a processed response with successes as success", function()
@@ -116,6 +116,7 @@ describe("SearchIndexAPI.personPhotosQuery", function()
 
 	it("turns a count into the best photos first", function()
 		assert.are.equal("?sort=best&limit=20", SearchIndexAPI.personPhotosQuery({ best = 20 }))
+		assert.are.equal("?sort=best", SearchIndexAPI.personPhotosQuery({ best = 20, rankOnly = true }))
 	end)
 end)
 
@@ -398,5 +399,58 @@ describe("the local model's settings on every request that can load it", functio
 		}
 		SearchIndexAPI.generateEditRecipePhoto("photo-1", "/tmp/export/a.jpg", { provider = "llamacpp" })
 		assert.are.equal("16384", chunkValue(sent, "llm_n_ctx"))
+	end)
+end)
+
+describe("SearchIndexAPI._buildUrlWithParams", function()
+	it("encodes the values", function()
+		assert.are.equal(
+			"http://x/search?term=black%20%26%20white%20%23%C3%BC",
+			SearchIndexAPI._buildUrlWithParams("http://x/search", { term = "black & white #ü" })
+		)
+		assert.are.equal("http://x/search", SearchIndexAPI._buildUrlWithParams("http://x/search", {}))
+	end)
+end)
+
+describe("starting the backend on Windows", function()
+	local exists, parent, child
+	local present
+	local fileUtils, pathUtils = _G.LrFileUtils, _G.LrPathUtils
+
+	before_each(function()
+		exists, parent, child = fileUtils.exists, pathUtils.parent, pathUtils.child
+		present = {}
+		fileUtils.exists = function(path)
+			return present[path] or false
+		end
+		pathUtils.parent = function(path)
+			return (path:match("^(.*)\\[^\\]*$"))
+		end
+		pathUtils.child = function(dir, leaf)
+			return dir .. "\\" .. leaf
+		end
+	end)
+
+	after_each(function()
+		fileUtils.exists, pathUtils.parent, pathUtils.child = exists, parent, child
+	end)
+
+	local EXE = "C:\\Program Files\\LrGeniusAI\\backend\\lrgenius-server.exe"
+
+	it("goes through the installer's hidden launcher", function()
+		present["C:\\Program Files\\LrGeniusAI\\backend\\run_hidden.vbs"] = "file"
+		assert.are.equal(
+			'wscript.exe "C:\\Program Files\\LrGeniusAI\\backend\\run_hidden.vbs" "'
+				.. EXE
+				.. '" --db-path "D:\\My Photos\\lrgenius.db"',
+			SearchIndexAPI._windowsStartCommand(EXE, "D:\\My Photos\\lrgenius.db")
+		)
+	end)
+
+	it("falls back to start /b without it", function()
+		assert.are.equal(
+			'start /b /d "C:\\Program Files\\LrGeniusAI\\backend" "" "' .. EXE .. '" --db-path "D:\\a.db"',
+			SearchIndexAPI._windowsStartCommand(EXE, "D:\\a.db")
+		)
 	end)
 end)

@@ -1216,6 +1216,8 @@ turns it into `DevelopSettings` for the Lua writer.
   (exposure in EV, the rest ±100). A second mask on one target, an unknown
   target or a mask without a non-zero adjustment is left out; the first two
   with a note.
+- **What cannot be read is said:** a number sent as text (`"0.5"`) is read; a
+  value that is no number, and a global the recipe does not know, get a note.
 
 `starting_values(&settings)` is the way back for telling the model where a
 photo starts: the basic sliders always, every other recipe global that is not

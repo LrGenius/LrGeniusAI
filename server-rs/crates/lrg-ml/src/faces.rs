@@ -496,13 +496,7 @@ impl FaceModel {
     }
 
     pub fn status(&self) -> (&'static str, Option<String>) {
-        if self.loaded.lock().unwrap().is_some() {
-            ("loaded", None)
-        } else if let Some(err) = self.load_error.lock().unwrap().clone() {
-            ("failed", Some(err))
-        } else {
-            ("not_loaded", None)
-        }
+        crate::tower::status_of(&self.loaded, &self.load_error)
     }
 
     /// Port of `detect_faces`: RGB8 image in, quality-scored face

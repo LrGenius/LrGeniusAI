@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use axum::extract::State;
 use axum::response::{IntoResponse, Json, Response};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use lrg_store::{meta, IMAGE_TABLE};
 
@@ -156,6 +156,18 @@ async fn find_similar(State(state): State<Arc<AppState>>, body: Option<Json<Valu
         })
         .collect();
 
+    // Photos analyzed with another model than this one cannot be compared by
+    // embedding.
+    let model_of = |metadata: &Map<String, Value>| {
+        metadata
+            .get(meta::EMBEDDING_MODEL_FIELD)
+            .and_then(Value::as_str)
+            .unwrap_or(lrg_ml::siglip::MODEL_ID)
+            .to_string()
+    };
+    let target_model = model_of(&target.metadata);
+    let comparable = |metadata: &Map<String, Value>| model_of(metadata) == target_model;
+
     if similarity_mode == "clip" {
         let Some(target_emb) = target.vector.as_ref() else {
             return Json(json!({
@@ -164,8 +176,13 @@ async fn find_similar(State(state): State<Arc<AppState>>, body: Option<Json<Valu
             }))
             .into_response();
         };
+        let skipped = candidates
+            .iter()
+            .filter(|r| r.vector.is_some() && !comparable(&r.metadata))
+            .count();
         let mut scored: Vec<(String, f64)> = candidates
             .iter()
+            .filter(|r| comparable(&r.metadata))
             .filter_map(|r| {
                 Some((
                     r.id.clone(),
@@ -180,7 +197,15 @@ async fn find_similar(State(state): State<Arc<AppState>>, body: Option<Json<Valu
             .map(|(pid, d)| json!({"photo_id": pid, "phash_distance": null, "clip_distance": d}))
             .collect();
         log::info!("find_similar: returning {} results", results.len());
-        return Json(json!({"results": results})).into_response();
+        let mut answer = json!({"results": results});
+        if skipped > 0 {
+            answer["warning"] = json!(format!(
+                "{skipped} photo(s) were left out because they and this photo were analyzed \
+                 with different versions of the AI search model. Run 'Analyze & Index Photos' \
+                 on the older ones again to compare them."
+            ));
+        }
+        return Json(answer).into_response();
     }
 
     // Default: pHash mode, optionally re-ranked by CLIP distance.
@@ -215,8 +240,11 @@ async fn find_similar(State(state): State<Arc<AppState>>, body: Option<Json<Valu
             if phash_dist > phash_max_hamming {
                 return None;
             }
-            let clip_dist =
-                target_emb.and_then(|te| r.vector.as_ref().map(|ce| cosine_distance(te, ce)));
+            // Only the order among equal hashes rests on this, so a photo that
+            // cannot be compared just sorts last there.
+            let clip_dist = target_emb
+                .filter(|_| comparable(&r.metadata))
+                .and_then(|te| r.vector.as_ref().map(|ce| cosine_distance(te, ce)));
             Some((r.id.clone(), phash_dist, clip_dist))
         })
         .collect();

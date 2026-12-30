@@ -97,8 +97,8 @@ LrTasks.startAsyncTask(function()
 		if status == "canceled" then
 			LrDialogs.message(
 				LOC("$$$/LrGeniusAI/common/TaskCanceled/Title=Task Canceled"),
-				LOC("$$$/LrGeniusAI/common/TaskCanceled/Message=The task was canceled by the user."),
-				"info"
+				LOC("$$$/LrGeniusAI/common/TaskCanceled/Message=The task was canceled by the user.") .. reasonSuffix,
+				importErrors and "warning" or "info"
 			)
 		elseif status == "allfailed" then
 			ErrorHandler.handleError(
@@ -125,8 +125,8 @@ LrTasks.startAsyncTask(function()
 				LOC(
 					"$$$/LrGeniusAI/ImportMetadata/SuccessMessage=Successfully imported metadata for ^1 photos.",
 					tostring(processed)
-				),
-				"info"
+				) .. reasonSuffix,
+				importErrors and "warning" or "info"
 			)
 		end
 

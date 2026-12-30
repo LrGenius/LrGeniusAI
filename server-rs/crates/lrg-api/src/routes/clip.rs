@@ -298,7 +298,7 @@ pub(crate) async fn resolve_sizes(
 /// is the length of the body it received, and a HEAD response has none, so it
 /// is 0 for every asset (seanmonstar/reqwest#1814) — which is how every
 /// download here used to run with a `total` of 0 until it had finished.
-fn announced_size(resp: &reqwest::Response) -> u64 {
+pub(super) fn announced_size(resp: &reqwest::Response) -> u64 {
     resp.headers()
         .get(reqwest::header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())

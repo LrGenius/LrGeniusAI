@@ -111,6 +111,16 @@ fn parse_validation_response(raw: &str, expected_len: usize) -> Option<Vec<Vec<S
     Some(validated)
 }
 
+/// What [`validate_clusters_with_llm`] is left with.
+#[derive(Debug, Default)]
+pub struct Validation {
+    pub clusters: Vec<Vec<String>>,
+    /// How many of them the model gave no usable answer for. They are only
+    /// what the search model takes for similar, which the caller has to say:
+    /// merging them unread is what the check is meant to prevent.
+    pub unchecked: usize,
+}
+
 /// Port of `validate_clusters_with_llm`: chunk candidate clusters, ask
 /// the LLM to confirm/split each group, and fall back to the raw CLIP
 /// candidates (any group with >=2 members) for any chunk whose LLM call
@@ -125,37 +135,36 @@ pub async fn validate_clusters_with_llm(
     candidate_clusters: &[Vec<String>],
     config: &TextLlmConfig,
     on_chunk: impl Fn(usize, usize),
-) -> Vec<Vec<String>> {
+) -> Validation {
     const CHUNK_SIZE: usize = 15;
     if candidate_clusters.is_empty() {
-        return Vec::new();
+        return Validation::default();
     }
 
     let total_chunks = candidate_clusters.len().div_ceil(CHUNK_SIZE);
     on_chunk(0, total_chunks);
 
     let mut validated = Vec::new();
+    let mut unchecked = 0;
     for (chunk_index, chunk) in candidate_clusters.chunks(CHUNK_SIZE).enumerate() {
         let user_prompt = build_validation_prompt(chunk);
         let raw = call_llm_text(config, VALIDATION_SYSTEM, &user_prompt).await;
 
-        let fallback = || {
-            chunk
-                .iter()
-                .filter(|g| g.len() >= 2)
-                .cloned()
-                .collect::<Vec<_>>()
-        };
-        match raw {
-            None => validated.extend(fallback()),
-            Some(text) => match parse_validation_response(&text, chunk.len()) {
-                Some(groups) => validated.extend(groups),
-                None => validated.extend(fallback()),
-            },
+        match raw.and_then(|text| parse_validation_response(&text, chunk.len())) {
+            Some(groups) => validated.extend(groups),
+            None => {
+                let candidates = chunk.iter().filter(|g| g.len() >= 2).cloned();
+                let before = validated.len();
+                validated.extend(candidates);
+                unchecked += validated.len() - before;
+            }
         }
         on_chunk(chunk_index + 1, total_chunks);
     }
-    validated
+    Validation {
+        clusters: validated,
+        unchecked,
+    }
 }
 
 #[cfg(test)]
@@ -215,12 +224,13 @@ mod tests {
             .collect();
         let seen = std::sync::Mutex::new(Vec::new());
 
-        validate_clusters_with_llm(&clusters, &offline_config(), |done, total| {
+        let result = validate_clusters_with_llm(&clusters, &offline_config(), |done, total| {
             seen.lock().unwrap().push((done, total));
         })
         .await;
 
         assert_eq!(seen.into_inner().unwrap(), vec![(0, 2), (1, 2), (2, 2)]);
+        assert_eq!((result.clusters.len(), result.unchecked), (16, 16));
     }
 
     #[tokio::test]
@@ -231,7 +241,7 @@ mod tests {
         })
         .await;
 
-        assert!(result.is_empty());
+        assert!(result.clusters.is_empty());
         assert!(seen.into_inner().unwrap().is_empty());
     }
 

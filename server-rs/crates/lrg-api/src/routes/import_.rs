@@ -114,11 +114,6 @@ async fn import_metadata_batch(
             continue;
         }
 
-        let existing = store
-            .get(IMAGE_TABLE, std::slice::from_ref(&photo_id))
-            .await
-            .ok()
-            .and_then(|mut v| v.pop());
         let run_date = Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
         metadata_to_update.insert("run_date".into(), json!(run_date));
         let uuid = item
@@ -128,34 +123,32 @@ async fn import_metadata_batch(
             .to_string();
         metadata_to_update.insert("uuid".into(), json!(uuid));
 
-        let (mut metadata, vector) = match existing {
-            Some(record) => {
-                let mut m = record.metadata;
-                m.extend(metadata_to_update);
-                (m, record.vector)
-            }
-            None => (metadata_to_update, None),
-        };
-        meta::ensure_photo_metadata(&photo_id, &mut metadata);
-        if let Some(cid) = &catalog_id {
-            let mut ids_set = meta::parse_catalog_ids(&metadata);
-            ids_set.insert(cid.clone());
-            metadata.insert(
-                meta::CATALOG_IDS_FIELD.into(),
-                json!(meta::serialize_catalog_ids(&ids_set)),
-            );
-        }
-
-        let record = StoreRecord {
-            id: photo_id.clone(),
-            vector,
-            metadata,
-        };
-        match store
-            .upsert(IMAGE_TABLE, std::slice::from_ref(&record))
-            .await
-        {
-            Ok(()) => {
+        let stored = store
+            .modify(
+                IMAGE_TABLE,
+                std::slice::from_ref(&photo_id),
+                |id, existing| {
+                    let mut record = existing.unwrap_or_else(|| StoreRecord {
+                        id: id.to_string(),
+                        vector: None,
+                        metadata: Map::new(),
+                    });
+                    record.metadata.extend(metadata_to_update.clone());
+                    meta::ensure_photo_metadata(id, &mut record.metadata);
+                    if let Some(cid) = &catalog_id {
+                        let mut ids_set = meta::parse_catalog_ids(&record.metadata);
+                        ids_set.insert(cid.clone());
+                        record.metadata.insert(
+                            meta::CATALOG_IDS_FIELD.into(),
+                            json!(meta::serialize_catalog_ids(&ids_set)),
+                        );
+                    }
+                    Some(record)
+                },
+            )
+            .await;
+        match stored {
+            Ok(_) => {
                 log::info!("Successfully imported metadata for photo_id {photo_id}.");
                 success_count += 1;
             }

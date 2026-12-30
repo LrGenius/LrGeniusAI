@@ -179,10 +179,10 @@ pub async fn available_models(state: &AppState, connections: &ProviderConnection
 
     // A key that is set is checked, not just probed: a rejected one comes
     // back as a warning. `build_provider` only fails for a missing key.
-    let anthropic_models = async {
+    let cloud_models = |name: &'static str, api_key: Option<String>| async move {
         match build_provider(&ProviderSelection {
-            name: "anthropic".to_string(),
-            api_key: anthropic_key,
+            name: name.to_string(),
+            api_key,
             ..Default::default()
         }) {
             Ok(provider) => provider.list_models_checked().await,
@@ -217,29 +217,23 @@ pub async fn available_models(state: &AppState, connections: &ProviderConnection
                 .await
             }
         },
-        models_for(ProviderSelection {
-            name: "chatgpt".to_string(),
-            api_key: openai_key,
-            ..Default::default()
-        }),
-        models_for(ProviderSelection {
-            name: "gemini".to_string(),
-            api_key: gemini_key,
-            ..Default::default()
-        }),
-        anthropic_models,
+        cloud_models("chatgpt", openai_key),
+        cloud_models("gemini", gemini_key),
+        cloud_models("anthropic", anthropic_key),
         custom_models,
     );
 
     let mut warnings: Vec<String> = Vec::new();
-    let custom_models = custom_models.unwrap_or_else(|e| {
-        warnings.push(e);
-        Vec::new()
-    });
-    let anthropic_models = anthropic_models.unwrap_or_else(|e| {
-        warnings.push(e);
-        Vec::new()
-    });
+    let mut or_warn = |models: Result<Vec<String>, String>| {
+        models.unwrap_or_else(|e| {
+            warnings.push(e);
+            Vec::new()
+        })
+    };
+    let custom_models = or_warn(custom_models);
+    let openai_models = or_warn(openai_models);
+    let gemini_models = or_warn(gemini_models);
+    let anthropic_models = or_warn(anthropic_models);
     let mut servers = serde_json::Map::new();
     if let Some(Ok(provider)) = &custom {
         servers.insert(
@@ -319,6 +313,11 @@ pub(super) async fn shutdown(State(state): State<Arc<AppState>>) -> Json<Value> 
 
 async fn restart(State(state): State<Arc<AppState>>) -> Json<Value> {
     log::info!("Restart request received via API");
+    // Without this the backend only stops: nothing on Windows starts it again.
+    match std::env::current_exe() {
+        Ok(exe) => *state.relaunch_after_shutdown.lock().unwrap() = Some(exe),
+        Err(e) => log::error!("The backend will stop but not start again: {e}"),
+    }
     schedule_shutdown(state);
     Json(json!({"status": "Restarting..."}))
 }
@@ -360,10 +359,8 @@ pub(super) async fn initialize(
             return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e}))).into_response();
         }
     };
-    if !switched {
-        return Json(json!({"status": "already_initialized", "db_path": db_path})).into_response();
-    }
-
+    // Also when the database was open already: a request that came first may
+    // have opened it, and that writes no files.
     let path = PathBuf::from(db_path);
     if let Err(e) = lifecycle::write_ok_file(&path).and_then(|_| lifecycle::write_pid_file(&path)) {
         log::error!("Failed to initialize database at {db_path}: {e}");
@@ -373,7 +370,12 @@ pub(super) async fn initialize(
         )
             .into_response();
     }
-    Json(json!({"status": "success", "db_path": db_path})).into_response()
+    let status = if switched {
+        "success"
+    } else {
+        "already_initialized"
+    };
+    Json(json!({"status": status, "db_path": db_path})).into_response()
 }
 
 pub(super) async fn get_version() -> Json<Value> {

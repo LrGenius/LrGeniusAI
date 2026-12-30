@@ -692,7 +692,8 @@ fn edit_fail(uuid: &str, error: String) -> EditGenerationResponse {
 
 /// Port of `_persist_edit_recipe`: merge the recipe into the photo's
 /// existing metadata record (preserving its embedding untouched), or
-/// create a metadata-only record if the photo was never indexed.
+/// create a metadata-only record if the photo was never indexed. A record that
+/// cannot be read is an error, not a photo that was never indexed.
 pub(crate) async fn persist_edit_recipe(
     store: &Store,
     photo_id: &str,
@@ -700,18 +701,34 @@ pub(crate) async fn persist_edit_recipe(
     recipe: &Value,
     options: &EditOptions,
 ) -> Result<(), String> {
-    let existing = store
-        .get(IMAGE_TABLE, &[photo_id.to_string()])
+    store
+        .modify(IMAGE_TABLE, &[photo_id.to_string()], |id, existing| {
+            let mut record = existing.unwrap_or_else(|| StoreRecord {
+                id: id.to_string(),
+                vector: None,
+                metadata: Map::new(),
+            });
+            write_edit_fields(&mut record.metadata, photo_id, filename, recipe, options);
+            Some(record)
+        })
         .await
-        .ok()
-        .and_then(|mut v| v.pop());
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
 
-    let mut metadata = existing
-        .as_ref()
-        .map(|r| r.metadata.clone())
-        .unwrap_or_default();
-    let existing_vector = existing.and_then(|r| r.vector);
+/// What the user is told when [`persist_edit_recipe`] failed.
+pub(crate) const EDIT_NOT_STORED: &str =
+    "The edit is ready, but the backend could not store a copy of it with the photo's record in \
+     the index. Nothing on the photo is affected; the backend log has the cause.";
 
+/// The fields an edit leaves on its photo's record.
+fn write_edit_fields(
+    metadata: &mut Map<String, Value>,
+    photo_id: &str,
+    filename: Option<&str>,
+    recipe: &Value,
+    options: &EditOptions,
+) {
     if let Some(f) = filename {
         metadata.insert("filename".into(), json!(f));
     }
@@ -774,26 +791,16 @@ pub(crate) async fn persist_edit_recipe(
         .entry("has_embedding")
         .or_insert(json!(has_embedding_existing));
 
-    meta::ensure_photo_metadata(photo_id, &mut metadata);
+    meta::ensure_photo_metadata(photo_id, metadata);
 
     if let Some(catalog_id) = &options.catalog_id {
-        let mut ids_set = meta::parse_catalog_ids(&metadata);
+        let mut ids_set = meta::parse_catalog_ids(metadata);
         ids_set.insert(catalog_id.clone());
         metadata.insert(
             meta::CATALOG_IDS_FIELD.into(),
             json!(meta::serialize_catalog_ids(&ids_set)),
         );
     }
-
-    let record = StoreRecord {
-        id: photo_id.to_string(),
-        vector: existing_vector,
-        metadata,
-    };
-    store
-        .upsert(IMAGE_TABLE, std::slice::from_ref(&record))
-        .await
-        .map_err(|e| e.to_string())
 }
 
 /// The provider's warning slot as one list entry per note.
@@ -898,10 +905,8 @@ async fn edit_multipart(State(state): State<Arc<AppState>>, mut multipart: Multi
         fields,
     } = form.into_single_photo();
 
-    if let Some(db_path) = fields.get("db_path") {
-        if let Err(e) = state.ensure_db_path(db_path).await {
-            log::error!("Auto-bind to db_path {db_path} failed: {e}");
-        }
+    if let Some(refused) = crate::middleware::bind_from_fields(&state, &fields).await {
+        return refused;
     }
 
     let Some(image_bytes) = image_bytes else {
@@ -989,13 +994,14 @@ async fn finish_edit(
             .into_response();
     };
 
+    let mut warnings = warning_entries(response.warning);
     if let Some(store) = &store {
         if let Err(e) = persist_edit_recipe(store, photo_id, filename, &recipe, options).await {
             log::error!("Failed to persist edit recipe for {photo_id}: {e}");
+            warnings.push(EDIT_NOT_STORED.to_string());
         }
     }
 
-    let warnings = warning_entries(response.warning);
     let mut payload = success_payload(
         photo_id,
         &recipe,

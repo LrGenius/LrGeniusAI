@@ -27,7 +27,8 @@ use lrg_store::{StoreRecord, IMAGE_TABLE, TRAINING_TABLE};
 
 use super::edit::{
     cosine_distance, generate_edit_recipe_for_photo, parse_edit_options_form, persist_edit_recipe,
-    success_payload, training_example_is_current, warning_entries, OUTDATED_TRAINING_EXAMPLES,
+    success_payload, training_example_is_current, warning_entries, EDIT_NOT_STORED,
+    OUTDATED_TRAINING_EXAMPLES,
 };
 use crate::routes::route_util::{
     local_hour, parse_multipart, reasoning_effort_field, SinglePhotoForm,
@@ -287,10 +288,8 @@ async fn style_edit(State(state): State<Arc<AppState>>, mut multipart: Multipart
         fields,
     } = form.into_single_photo();
 
-    if let Some(db_path) = fields.get("db_path") {
-        if let Err(e) = state.ensure_db_path(db_path).await {
-            log::error!("Auto-bind to db_path {db_path} failed: {e}");
-        }
+    if let Some(refused) = crate::middleware::bind_from_fields(&state, &fields).await {
+        return refused;
     }
 
     let (Some(image_bytes), true) = (image_bytes, photo_ids.len() == 1) else {
@@ -425,12 +424,13 @@ async fn style_edit(State(state): State<Arc<AppState>>, mut multipart: Multipart
             )
                 .into_response();
         };
+        let mut llm_warnings = warning_entries(llm_response.warning);
         if let Err(e) =
             persist_edit_recipe(&store, &photo_id, filename.as_deref(), &recipe, &options).await
         {
             log::error!("Failed to persist style_edit LLM-fallback recipe for {photo_id}: {e}");
+            llm_warnings.push(EDIT_NOT_STORED.to_string());
         }
-        let llm_warnings = warning_entries(llm_response.warning);
         let mut payload = success_payload(
             &photo_id,
             &recipe,
@@ -511,21 +511,22 @@ async fn style_edit(State(state): State<Arc<AppState>>, mut multipart: Multipart
         );
     }
 
-    if let Err(e) = persist_edit_recipe(
+    let stored = persist_edit_recipe(
         &store,
         &photo_id,
         filename.as_deref(),
         &styled_recipe,
         &options,
     )
-    .await
-    {
-        log::error!("Failed to persist style_edit recipe for {photo_id}: {e}");
-    }
+    .await;
     // The style engine's notes first, then what the frame would not take: a
     // list, so the guardrails' note never erases the engine's.
     let mut warnings = result.warnings;
     warnings.extend(applied.warning);
+    if let Err(e) = stored {
+        log::error!("Failed to persist style_edit recipe for {photo_id}: {e}");
+        warnings.push(EDIT_NOT_STORED.to_string());
+    }
     let mut payload = success_payload(
         &photo_id,
         &styled_recipe,

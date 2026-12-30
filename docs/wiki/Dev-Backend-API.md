@@ -84,6 +84,9 @@ built-in engines, Ollama and LM Studio); see `SearchIndexAPI.getDetailedHealth()
 `APIServer.lua`, which backs the Plugin Manager's "System Health" panel
 and the Setup Wizard.
 
+The answer never waits for a model: one that is loading or working right now
+is reported as `loaded`.
+
 ### `GET /version`
 Returns the running backend version string.
 
@@ -92,6 +95,12 @@ Checks whether the backend version is compatible with the plugin version passed 
 
 ### `POST /v1/db/bind`
 Called by the Lightroom plugin on first connect. Accepts catalog/configuration parameters and initializes per-catalog state.
+Answers `status` `success`, or `already_initialized` when that database was open already.
+
+Every other route opens the database named by `db_path` in the request by itself. When that fails, the
+request gets a **503** with the reason instead of running against the database opened before. A browser
+page sends its catalog as `page_db_path` instead: it opens a database only when none is open, and gets a
+**409** when another catalog's is, so a page left open cannot pull the backend away from Lightroom's.
 
 ### `POST /v1/llm/providers/models`
 Returns the list of available AI models grouped by provider (`gemini`, `chatgpt`, `anthropic`, `ollama`, `lmstudio`, `openai_compatible`, `llamacpp`, `mlx`). The two local backends report what is installed on disk, so they are empty when no local model has been downloaded.
@@ -115,7 +124,7 @@ Body (all optional; POST so that no key ends up in a URL):
 
 `aliases` maps names a model used to be offered under, and that the backend still accepts as `model`, onto its current name: MLX models from the Hugging Face cache were listed under their snapshot hash before they were listed under their repo name. The plugin uses it to keep a saved choice selected.
 
-A provider that is only probed and not running (Ollama, LM Studio) is simply empty. The user's own server is different: they entered it, so any failure to list it — unreachable, rejected key, malformed address — is reported in `warnings` in words the user can act on. So is an Anthropic key that is set but does not work (rejected, no credit, unreachable API): its listing failure comes back in `warnings` too. OpenAI, Gemini and Anthropic listings time out after 10 s so that a hanging network cannot hold up the whole list. The `anthropic` list is Anthropic's own `/v1/models`, filtered on each model's published capabilities: a model that cannot take images or structured outputs is left out. `servers.openai_compatible.label` (`OpenRouter`, or host and port) is what the plugin shows in front of that server's models. Only models that can take a photo are listed: entries a server marks as text-only (OpenRouter's `architecture.input_modalities`) and embedding models are dropped. An LM Studio entered as the user's server is not also listed under `lmstudio`.
+A provider that is only probed and not running (Ollama, LM Studio) is simply empty. The user's own server is different: they entered it, so any failure to list it — unreachable, rejected key, malformed address — is reported in `warnings` in words the user can act on. So is an OpenAI, Gemini or Anthropic key that is set but does not work (rejected, no credit, unreachable API): its listing failure comes back in `warnings` too. OpenAI, Gemini and Anthropic listings time out after 10 s so that a hanging network cannot hold up the whole list. The `anthropic` list is Anthropic's own `/v1/models`, filtered on each model's published capabilities: a model that cannot take images or structured outputs is left out. `servers.openai_compatible.label` (`OpenRouter`, or host and port) is what the plugin shows in front of that server's models. Only models that can take a photo are listed: entries a server marks as text-only (OpenRouter's `architecture.input_modalities`) and embedding models are dropped. An LM Studio entered as the user's server is not also listed under `lmstudio`.
 
 ### `GET /v1/server/logs`
 Returns recent log lines from the server log.
@@ -127,7 +136,7 @@ Streams raw log file content. `log_type` can be `server` or `plugin`.
 Gracefully shuts down the backend process.
 
 ### `POST /v1/server/restart`
-Restarts the backend process. Note: this endpoint is known to be unreliable on Windows (see [Troubleshooting](Troubleshooting)).
+Restarts the backend process. The new process starts once this one has let go of the port; under the macOS installer's LaunchAgent, launchd starts it.
 
 ### `POST /v1/server/unload`
 Unloads heavy ML models from memory without shutting the server down (useful to reclaim VRAM/RAM between sessions).
@@ -585,6 +594,7 @@ the upgrade has run.
 
 ### `POST /v1/photos/remove`
 Removes all data (embeddings, metadata, face data, the search-page preview) for a given `photo_id`.
+A failure is a **500** with `error`, never a success that left data behind.
 
 ### `POST /v1/photos/metadata/remove`
 Removes only the AI-generated metadata fields for a given `photo_id`, leaving embeddings intact.
@@ -724,6 +734,9 @@ Finds photos similar to a reference photo using perceptual hash (phash) or CLIP 
 | `scope_ids` | array | Optional photo_id scope |
 | `max_results` | int | Maximum results |
 | `strictness` | string | `strict`, `normal`, or `loose` (phash mode) |
+
+`warning` (one text) says when the photo itself could not be compared, or others were left out because
+they were indexed with an earlier AI search model.
 
 ### `POST /v1/cull/groups`
 Groups a set of photos into similarity clusters (used internally by the culling workflow).
@@ -1662,8 +1675,9 @@ quitting). Pending commands fail with "the user stopped agent control" so a
 waiting agent stops instead of retrying.
 
 ### `GET /v1/agent/commands`
-The plugin claims every queued command, oldest first: `commands` is a list of
-`{id, action, args, timeout_seconds}`. Claiming also counts as the plugin being
+The plugin claims the oldest queued command: `commands` is a list of at most
+one `{id, action, args, timeout_seconds}`. One at a time, so that a command
+still waiting can be cancelled or time out without ever running. Claiming also counts as the plugin being
 alive while its socket is down.
 
 ### `POST /v1/agent/commands/<id>/result`
@@ -1813,6 +1827,8 @@ the container, so a root left in would come back nested inside itself.
 
 ### `POST /v1/keywords/clusters`
 Synchronous keyword clustering: groups catalog keywords by semantic similarity.
+With an AI model chosen, it checks the groups; `warning` says how many it gave
+no usable answer for, which are then returned unchecked.
 
 ### `POST /v1/keywords/clusters/jobs`
 Async version: starts a background clustering job. Returns `202` with a

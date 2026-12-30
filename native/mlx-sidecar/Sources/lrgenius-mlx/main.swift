@@ -139,9 +139,13 @@ Log.info("lrgenius-mlx sidecar started")
 
 await readLines(FileHandle.standardInput) { line in
     guard let request = try? decoder.decode(SidecarRequest.self, from: line) else {
-        // No id to echo, so this cannot be tied to a caller's pending request.
-        // The supervisor times that one out; logging is all we can usefully do.
+        // Answered all the same, or the caller waits for its timeout. Without
+        // a readable id it goes out as 0, which no request has; the server
+        // takes that as the answer to the one request under way.
         Log.error("could not decode request: \(String(decoding: line, as: UTF8.self).prefix(200))")
+        let fields = try? JSONSerialization.jsonObject(with: line) as? [String: Any]
+        let id = fields?["id"] as? Int ?? 0
+        respond(.failure(id: id, "the sidecar could not read the request; its version may not match the server's"))
         return
     }
     await handle(request)

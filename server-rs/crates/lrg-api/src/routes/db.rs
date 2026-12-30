@@ -195,10 +195,20 @@ async fn backup_database(State(state): State<Arc<AppState>>) -> Response {
         Utc::now().format("%Y%m%d-%H%M%S")
     );
 
+    // A file compacted away between listing and reading fails the backup, and
+    // one written meanwhile can leave it without the rows it refers to. The
+    // hold goes into the task, which outlives a client that hangs up.
+    let still = match state.store() {
+        Some(store) => Some(store.hold_still().await),
+        None => None,
+    };
     let task_result = tokio::task::spawn_blocking({
         let lance_root = lance_root.clone();
         let backup_name = backup_name.clone();
-        move || build_backup_zip(&lance_root, &backup_name)
+        move || {
+            let _still = still;
+            build_backup_zip(&lance_root, &backup_name)
+        }
     })
     .await;
 
@@ -254,7 +264,10 @@ fn build_backup_zip(lance_root: &Path, backup_name: &str) -> Result<Vec<u8>, Str
         let data = std::fs::read(full_path)
             .map_err(|e| format!("failed to read {}: {e}", full_path.display()))?;
         archive
-            .start_file(&arcname, options)
+            .start_file(
+                &arcname,
+                options.large_file(data.len() as u64 >= u64::from(u32::MAX)),
+            )
             .map_err(|e| e.to_string())?;
         archive.write_all(&data).map_err(|e| e.to_string())?;
         included += 1;

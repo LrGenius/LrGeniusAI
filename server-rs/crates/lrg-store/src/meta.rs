@@ -98,6 +98,17 @@ pub fn has_embedding(metadata: &Map<String, Value>) -> bool {
         .unwrap_or(true)
 }
 
+/// Whether a row's embedding came from another model than `current`. Vectors of
+/// two models cannot be compared: their distance is a number without meaning.
+/// A row that names no model counts as current.
+pub fn embedding_is_outdated(metadata: &Map<String, Value>, current: &str) -> bool {
+    has_embedding(metadata)
+        && metadata
+            .get(EMBEDDING_MODEL_FIELD)
+            .and_then(Value::as_str)
+            .is_some_and(|stored| stored != current)
+}
+
 /// Keys holding AI-generated metadata, cleared by /v1/photos/metadata/remove while
 /// the photo stays indexed (port of AI_METADATA_KEYS).
 ///
@@ -131,6 +142,29 @@ pub const AI_METADATA_KEYS: [&str; 25] = [
     "species_checked",
     "species_model",
 ];
+
+/// Puts the changes a run made to a photo's metadata onto the row as it is now.
+///
+/// `base` is the metadata the run started from and `ours` what it made of it.
+/// Only the fields that differ between the two are written to `current`, so
+/// whatever another request stored while the run was busy (an AI Edit recipe, a
+/// keyword merge, another catalog's claim) stays.
+pub fn apply_changes(
+    base: &Map<String, Value>,
+    ours: &Map<String, Value>,
+    current: &mut Map<String, Value>,
+) {
+    for (key, value) in ours {
+        if base.get(key) != Some(value) {
+            current.insert(key.clone(), value.clone());
+        }
+    }
+    for key in base.keys() {
+        if !ours.contains_key(key) {
+            current.remove(key);
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -180,5 +214,19 @@ mod tests {
         assert_eq!(normalize_photo_id(None, Some("u")), Some("u".into()));
         assert_eq!(normalize_photo_id(Some("  "), None), None);
         assert_eq!(normalize_photo_id(None, None), None);
+    }
+
+    #[test]
+    fn only_a_runs_own_changes_reach_the_current_row() {
+        let map = |v: serde_json::Value| v.as_object().unwrap().clone();
+        let base = map(serde_json::json!({"title": "old", "species": "x", "kept": 1}));
+        let ours = map(serde_json::json!({"title": "new", "kept": 1, "added": 2}));
+        let mut current =
+            map(serde_json::json!({"title": "old", "species": "x", "kept": 9, "recipe": "r"}));
+        apply_changes(&base, &ours, &mut current);
+        assert_eq!(
+            current,
+            map(serde_json::json!({"title": "new", "kept": 9, "added": 2, "recipe": "r"}))
+        );
     }
 }

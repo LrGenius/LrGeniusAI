@@ -21,7 +21,7 @@ use std::collections::HashSet;
 
 use serde_json::{json, Map, Value};
 
-use crate::{meta, Result, Store, FACE_TABLE, IMAGE_TABLE, SPECIES_TABLE};
+use crate::{meta, Result, Store, StoreRecord, FACE_TABLE, IMAGE_TABLE, SPECIES_TABLE};
 
 /// How long a photo that is in no catalog keeps its data.
 pub const ORPHAN_GRACE_DAYS: i64 = 30;
@@ -140,8 +140,8 @@ pub async fn apply(
     let mut outcome = CleanupOutcome::default();
 
     for chunk in plan.release.chunks(WRITE_CHUNK) {
-        let mut records = store.get(IMAGE_TABLE, chunk).await?;
-        for record in &mut records {
+        let change = |id: &str, record: Option<StoreRecord>| {
+            let mut record = record?;
             let mut catalogs = meta::parse_catalog_ids(&record.metadata);
             catalogs.remove(catalog_id);
             if catalogs.is_empty() {
@@ -154,16 +154,15 @@ pub async fn apply(
                 meta::CATALOG_IDS_FIELD.into(),
                 Value::String(meta::serialize_catalog_ids(&catalogs)),
             );
-            let id = record.id.clone();
-            meta::ensure_photo_metadata(&id, &mut record.metadata);
-        }
-        store.upsert(IMAGE_TABLE, &records).await?;
-        outcome.released += records.len();
+            meta::ensure_photo_metadata(id, &mut record.metadata);
+            Some(record)
+        };
+        outcome.released += store.modify(IMAGE_TABLE, chunk, change).await?;
     }
 
     for chunk in plan.readopt.chunks(WRITE_CHUNK) {
-        let mut records = store.get(IMAGE_TABLE, chunk).await?;
-        for record in &mut records {
+        let change = |id: &str, record: Option<StoreRecord>| {
+            let mut record = record?;
             let mut catalogs = meta::parse_catalog_ids(&record.metadata);
             catalogs.insert(catalog_id.to_string());
             record.metadata.insert(
@@ -171,11 +170,10 @@ pub async fn apply(
                 Value::String(meta::serialize_catalog_ids(&catalogs)),
             );
             record.metadata.remove(meta::ORPHANED_AT_FIELD);
-            let id = record.id.clone();
-            meta::ensure_photo_metadata(&id, &mut record.metadata);
-        }
-        store.upsert(IMAGE_TABLE, &records).await?;
-        outcome.readopted += records.len();
+            meta::ensure_photo_metadata(id, &mut record.metadata);
+            Some(record)
+        };
+        outcome.readopted += store.modify(IMAGE_TABLE, chunk, change).await?;
     }
 
     if !plan.purge.is_empty() {

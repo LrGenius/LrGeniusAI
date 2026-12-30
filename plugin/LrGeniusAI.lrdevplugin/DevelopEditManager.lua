@@ -540,6 +540,13 @@ local function scaleDevelopSettings(baseline, settings, strength)
 			scaled[key] = target
 		end
 	end
+	-- Lightroom ignores a temperature and tint next to any other mode, so a
+	-- scaled white balance takes the mode with it at every strength.
+	if strength > 0 and settings and settings.WhiteBalance == "Custom" then
+		if scaled.Temperature or scaled.Tint or scaled.IncrementalTemperature or scaled.IncrementalTint then
+			scaled.WhiteBalance = "Custom"
+		end
+	end
 	return scaled
 end
 
@@ -1976,6 +1983,11 @@ function DevelopEditManager.applyRecipe(photo, response, options)
 			scaling = { strength = options.strength, baseline = options.baseline }
 		end
 		globalApplied = applyGlobalDevelopSettings(photo, recipe, warnings, scaling)
+		if not globalApplied then
+			-- Masks made for an edit that is not there would be half an edit, and
+			-- the photo must not be recorded as edited. The warnings say why.
+			return false, warnings
+		end
 	end
 	if applyMasks then
 		applyMaskEdits(photo, recipe, warnings)

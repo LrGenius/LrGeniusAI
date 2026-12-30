@@ -86,7 +86,11 @@ function SearchIndexAPI.personPhotosQuery(options)
 	end
 	if type(options.best) == "number" and options.best > 0 then
 		parts[#parts + 1] = "sort=best"
-		parts[#parts + 1] = string.format("limit=%d", options.best)
+		-- `rankOnly`: all of them in that order, for a caller that still has to
+		-- drop some before it can count to `best`.
+		if not options.rankOnly then
+			parts[#parts + 1] = string.format("limit=%d", options.best)
+		end
 	end
 	if #parts == 0 then
 		return ""

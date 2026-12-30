@@ -14,7 +14,7 @@ use axum::{
 use serde_json::{json, Map, Value};
 
 use lrg_providers::custom_fields::parse_fields;
-use lrg_store::{cleanup, meta, StoreRecord, FACE_TABLE, IMAGE_TABLE};
+use lrg_store::{cleanup, meta, StoreRecord, FACE_TABLE, IMAGE_TABLE, SPECIES_TABLE};
 
 use crate::custom_answers;
 use crate::state::AppState;
@@ -480,29 +480,19 @@ async fn sync_claim(State(state): State<Arc<AppState>>, body: Option<Json<Value>
     let mut claimed = 0usize;
     let mut errors = 0usize;
     for chunk in unique.chunks(200) {
-        let result: Result<usize, String> = async {
-            let mut records = store
-                .get(IMAGE_TABLE, chunk)
-                .await
-                .map_err(|e| e.to_string())?;
-            for record in &mut records {
+        let result = store
+            .modify(IMAGE_TABLE, chunk, |id, record| {
+                let mut record = record?;
                 let mut ids_set = meta::parse_catalog_ids(&record.metadata);
                 ids_set.insert(catalog_id.to_string());
                 record.metadata.insert(
                     meta::CATALOG_IDS_FIELD.into(),
                     Value::String(meta::serialize_catalog_ids(&ids_set)),
                 );
-                let id = record.id.clone();
-                meta::ensure_photo_metadata(&id, &mut record.metadata);
-            }
-            let n = records.len();
-            store
-                .upsert(IMAGE_TABLE, &records)
-                .await
-                .map_err(|e| e.to_string())?;
-            Ok(n)
-        }
-        .await;
+                meta::ensure_photo_metadata(id, &mut record.metadata);
+                Some(record)
+            })
+            .await;
         match result {
             Ok(n) => claimed += n,
             Err(e) => {
@@ -920,20 +910,22 @@ async fn remove_image(State(state): State<Arc<AppState>>, body: Option<Json<Valu
     };
 
     let result: Result<(), String> = async {
-        let ids = [photo_id.clone()];
-        store
-            .delete(IMAGE_TABLE, &ids)
-            .await
-            .map_err(|e| e.to_string())?;
+        // The faces and the species row go first: once the photo's own row is
+        // gone, nothing would lead back to what a failure left behind.
         // delete_faces_by_photo_uuid: face ids are always `{photo_id}_{n}`
         // (index_upload.rs stamps both photo_id and photo_uuid to the same
         // value), so a prefix delete finds them without a full-table
         // scan_meta — see Store::delete_by_id_prefix for why that scan
         // (decoding every face's metadata, including its base64 thumbnail,
         // on every call) was a real memory-growth hazard.
-        let _ = store
+        store
             .delete_by_id_prefix(FACE_TABLE, &format!("{photo_id}_"))
-            .await;
+            .await
+            .map_err(|e| e.to_string())?;
+        let ids = [photo_id.clone()];
+        for table in [SPECIES_TABLE, IMAGE_TABLE] {
+            store.delete(table, &ids).await.map_err(|e| e.to_string())?;
+        }
         if let Some(root) = state.lance_root() {
             for (id, e) in crate::thumbnails::delete(&root, std::slice::from_ref(&photo_id)) {
                 log::warn!("Could not delete the preview of {id}: {e}");
@@ -952,8 +944,10 @@ async fn remove_image(State(state): State<Arc<AppState>>, body: Option<Json<Valu
         Err(e) => {
             log::error!("Error removing image {photo_id}: {e}");
             (
-                StatusCode::NOT_FOUND,
-                Json(json!({"error": "photo_id not found or error during removal"})),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(
+                    json!({"error": format!("The photo could not be removed from the index: {e}")}),
+                ),
             )
                 .into_response()
         }
@@ -1048,21 +1042,22 @@ async fn remove_metadata(
     };
 
     let ids = [photo_id.clone()];
-    match store.get(IMAGE_TABLE, &ids).await {
-        Ok(records) => {
-            let Some(record) = records.into_iter().next() else {
-                return not_found();
-            };
-            if let Err(e) = store.upsert(IMAGE_TABLE, &[clear_table(record)]).await {
-                log::error!("Error clearing metadata for {photo_id}: {e}");
-                return not_found();
-            }
+    let cleared = store
+        .modify(IMAGE_TABLE, &ids, |_, record| record.map(clear_table))
+        .await;
+    match cleared {
+        Ok(0) => not_found(),
+        Ok(_) => {
             log::info!("Metadata cleared for photo_id {photo_id} (embeddings kept).");
             Json(json!({"status": "ok", "photo_id": photo_id, "uuid": photo_id})).into_response()
         }
         Err(e) => {
             log::error!("Error clearing metadata for {photo_id}: {e}");
-            not_found()
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": format!("The metadata could not be removed: {e}")})),
+            )
+                .into_response()
         }
     }
 }

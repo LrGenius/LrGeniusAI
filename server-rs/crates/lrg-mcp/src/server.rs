@@ -9,13 +9,16 @@ use std::sync::Arc;
 
 use rmcp::handler::server::router::prompt::PromptRouter;
 use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    CallToolResult, ContentBlock, Implementation, ProgressNotificationParam, PromptMessage, Role,
-    ServerCapabilities, ServerConfig,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
+    ProgressNotificationParam, PromptMessage, Role, ServerCapabilities, ServerConfig,
 };
 use rmcp::service::RequestContext;
-use rmcp::{prompt, prompt_handler, prompt_router, tool_handler, RoleServer, ServerHandler};
+use rmcp::{
+    prompt, prompt_handler, prompt_router, tool_handler, ErrorData, RoleServer, ServerHandler,
+};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -84,7 +87,7 @@ impl LrGeniusMcp {
 /// Which photos a tool works on. Exactly one of the two fields.
 #[derive(Debug, Default, Clone, Deserialize, JsonSchema)]
 pub struct Photos {
-    /// A result set from an earlier tool ("s1", "s2", ...), or "selection"
+    /// A result set from an earlier tool (its set_id, such as "sxyz1"), or "selection"
     /// for the photos selected in Lightroom right now, or "view" for every
     /// photo in the folder or collection Lightroom is showing.
     #[serde(default)]
@@ -445,6 +448,26 @@ analyze_photos indexes more; get_status says how many are missing.
 #[tool_handler(router = self.tool_router)]
 #[prompt_handler(router = self.prompt_router)]
 impl ServerHandler for LrGeniusMcp {
+    /// Runs a tool until it answers or the client cancels the call. Dropping
+    /// the tool's future is what takes its command out of the queue, or asks
+    /// Lightroom to stop between photos — so this is the one place that has to
+    /// watch for it, not every tool.
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let cancelled = context.ct.clone();
+        let call = ToolCallContext::new(self, request, context);
+        tokio::select! {
+            biased;
+            answer = self.tool_router.call(call) => answer,
+            () = cancelled.cancelled() => {
+                Err(ErrorData::internal_error("The call was cancelled.", None))
+            }
+        }
+    }
+
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(
             ServerCapabilities::builder()

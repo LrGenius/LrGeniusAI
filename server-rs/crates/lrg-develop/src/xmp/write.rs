@@ -450,7 +450,11 @@ fn write_preset(settings: &DevelopSettings, spec: &PresetSpec) -> Result<Written
     if wb_numbers.iter().any(|k| has(&global, k)) && !has(&global, "WhiteBalance") {
         global.values.insert(g("WhiteBalance"), text("Custom"));
     }
-    if let Some(curve @ Value::Curve(_)) = global.values.get(&g("ToneCurvePV2012")) {
+    if let Some(curve) = global
+        .values
+        .get(&g("ToneCurvePV2012"))
+        .filter(|v| matches!(v, Value::Curve(points) if points.len() >= 2))
+    {
         let linear = curve.equals_lit(&registry::Lit::IntList(&[0, 0, 255, 255]));
         global.values.insert(
             g("ToneCurveName2012"),
@@ -921,6 +925,11 @@ impl Conv {
             (ValueKind::Hex32, Value::Str(s)) => text_node(self.hex(s, path)?),
             (ValueKind::Enum(_) | ValueKind::Str | ValueKind::VersionStr, Value::Str(s)) => {
                 text_node(self.compound(spec, s, path)?)
+            }
+            // One point or none is no curve, and Lightroom does not expect it.
+            (ValueKind::Curve(_), Value::Curve(points)) if self.preset && points.len() < 2 => {
+                self.skip(path.to_owned(), SkipReason::Opaque);
+                return Ok(None);
             }
             (ValueKind::Curve(curve), Value::Curve(points)) => seq(points
                 .iter()

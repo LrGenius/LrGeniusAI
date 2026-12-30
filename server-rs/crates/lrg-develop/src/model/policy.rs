@@ -149,7 +149,22 @@ impl Skipped {
     pub fn sentence(&self) -> String {
         let why = match &self.reason {
             SkipReason::Policy(_) => "it is not a setting an edit carries".to_string(),
-            SkipReason::Gate(_) => "a setting it depends on is off".to_string(),
+            SkipReason::Gate(gate) => match gate {
+                Gate::RawOnly => "it exists for raw files only",
+                Gate::NonRawOnly => "it exists for non-raw files only",
+                Gate::CameraRestricted => "it only fits the camera it was made for",
+                Gate::FileKindDefault => {
+                    "it differs between raw and other files, and it is not known which kind \
+                     this is"
+                }
+                Gate::OnlyValues(_) => "this value belongs to one photo only",
+                Gate::DependsOn(_) => "a setting it depends on is off",
+                Gate::Categorical
+                | Gate::CircularHue(_)
+                | Gate::ByMaskType
+                | Gate::NeedsAiUpdate => "it cannot be carried over to this photo",
+            }
+            .to_string(),
             SkipReason::ProcessVersion { min, .. } => format!(
                 "it needs process version {} or later, and the photo is older; update it \
                  in Lightroom's Calibration panel to use it",

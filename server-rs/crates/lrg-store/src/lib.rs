@@ -226,6 +226,14 @@ pub struct Store {
     /// RSS climb unbounded (OOM around ~3600 photos) even with the
     /// interval-only version of this maintenance loop.
     write_ops: AtomicU64,
+    /// Held for every write, and by [`Store::modify`] and
+    /// [`Store::replace_by_id_prefix`] from the read to the write. LanceDB has
+    /// no transaction spanning the two: without this, a row changed by another
+    /// request in between would be put back to what it was.
+    write_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Held by [`Store::optimize_all`]. Apart from `write_lock`, because
+    /// compaction takes a while and LanceDB lets writes go on beside it.
+    maintenance_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 fn table_dim(table: &str) -> Result<i32> {
@@ -485,6 +493,8 @@ impl Store {
             conn,
             session,
             write_ops: AtomicU64::new(0),
+            write_lock: Arc::default(),
+            maintenance_lock: Arc::default(),
         };
         store.ensure_id_indices().await?;
         Ok(store)
@@ -544,6 +554,7 @@ impl Store {
     /// exercise the seal-and-skip behaviour on a handful of rows instead
     /// of thousands.
     async fn optimize_all_with_target(&self, target_rows: usize) -> Result<OptimizeSummary> {
+        let _maintenance = self.maintenance_lock.lock().await;
         let mut summary = OptimizeSummary::default();
         // The text table is written rarely, but each write still mints a
         // version, and pruning is the only thing that ever reclaims one.
@@ -589,6 +600,15 @@ impl Store {
         Ok(summary)
     }
 
+    /// Keeps the files on disk as they are for as long as the result lives: no
+    /// photo or face is written, nothing is compacted or pruned. For copying
+    /// the store as files.
+    pub async fn hold_still(&self) -> impl Send + 'static {
+        let maintenance = Arc::clone(&self.maintenance_lock).lock_owned().await;
+        let write = Arc::clone(&self.write_lock).lock_owned().await;
+        (maintenance, write)
+    }
+
     /// Number of `upsert`/`append` calls since the last successful
     /// `optimize_all` — see the `write_ops` field doc for why this exists.
     pub fn pending_write_ops(&self) -> u64 {
@@ -608,8 +628,63 @@ impl Store {
     /// [`UPSERT_CHUNK_BYTES`]), each a commit of its own: when one fails, the
     /// chunks before it have already been written.
     pub async fn upsert(&self, table: &str, records: &[StoreRecord]) -> Result<()> {
+        let _write = self.write_lock.lock().await;
         self.upsert_in_chunks(table, records, UPSERT_CHUNK_BYTES)
             .await
+    }
+
+    /// Changes rows in one read-modify-write that no other write can come
+    /// between. `change` gets each id with its current row (`None` when there
+    /// is none) and returns the row to store, or `None` to leave it alone.
+    /// Returns how many rows were written.
+    ///
+    /// A failed read is an error, never "no such row": taking it for one would
+    /// replace the stored row, and lose whatever the caller did not know about.
+    ///
+    /// The rows are handled a thousand at a time, so a failure part-way leaves
+    /// the earlier ones written.
+    pub async fn modify<F>(&self, table: &str, ids: &[String], mut change: F) -> Result<usize>
+    where
+        F: FnMut(&str, Option<StoreRecord>) -> Option<StoreRecord> + Send,
+    {
+        let mut seen = std::collections::HashSet::new();
+        let mut written = 0;
+        for chunk in ids.chunks(GET_IDS_CHUNK_SIZE) {
+            let _write = self.write_lock.lock().await;
+            let mut current: std::collections::HashMap<String, StoreRecord> = self
+                .get(table, chunk)
+                .await?
+                .into_iter()
+                .map(|r| (r.id.clone(), r))
+                .collect();
+            let records: Vec<StoreRecord> = chunk
+                .iter()
+                .filter(|id| seen.insert(id.as_str()))
+                .filter_map(|id| change(id, current.remove(id)))
+                .collect();
+            self.upsert_in_chunks(table, &records, UPSERT_CHUNK_BYTES)
+                .await?;
+            written += records.len();
+        }
+        Ok(written)
+    }
+
+    /// Replaces every row whose id starts with `prefix` with what `build`
+    /// makes of the current ones. The new rows are written before the ones
+    /// that are left over go, so a failure or a dropped request in between
+    /// never leaves nothing.
+    pub async fn replace_by_id_prefix<F>(&self, table: &str, prefix: &str, build: F) -> Result<()>
+    where
+        F: FnOnce(Vec<StoreRecord>) -> Vec<StoreRecord> + Send,
+    {
+        let _write = self.write_lock.lock().await;
+        let previous = self.get_by_id_prefix(table, prefix).await?;
+        let mut leftover: Vec<String> = previous.iter().map(|r| r.id.clone()).collect();
+        let records = build(previous);
+        leftover.retain(|id| !records.iter().any(|r| r.id == *id));
+        self.upsert_in_chunks(table, &records, UPSERT_CHUNK_BYTES)
+            .await?;
+        self.delete_rows(table, &leftover).await
     }
 
     /// `upsert` with an explicit chunk budget, so tests can split a handful
@@ -646,6 +721,7 @@ impl Store {
             return Ok(());
         }
         let batch = records_to_batch(table, records)?;
+        let _write = self.write_lock.lock().await;
         let tbl = self.table(table).await?;
         tbl.add(batch).execute().await?;
         self.write_ops.fetch_add(1, Ordering::Relaxed);
@@ -676,6 +752,11 @@ impl Store {
     }
 
     pub async fn delete(&self, table: &str, ids: &[String]) -> Result<()> {
+        let _write = self.write_lock.lock().await;
+        self.delete_rows(table, ids).await
+    }
+
+    async fn delete_rows(&self, table: &str, ids: &[String]) -> Result<()> {
         if ids.is_empty() {
             return Ok(());
         }
@@ -700,6 +781,7 @@ impl Store {
     /// table on every single indexed photo, which is what drove unbounded
     /// RSS growth on large face-indexing runs.
     pub async fn delete_by_id_prefix(&self, table: &str, prefix: &str) -> Result<()> {
+        let _write = self.write_lock.lock().await;
         let tbl = self.table(table).await?;
         tbl.delete(&id_prefix_predicate(prefix)).await?;
         Ok(())
@@ -713,6 +795,7 @@ impl Store {
         if prefixes.is_empty() {
             return Ok(());
         }
+        let _write = self.write_lock.lock().await;
         let tbl = self.table(table).await?;
         for chunk in prefixes.chunks(PREFIX_DELETE_CHUNK_SIZE) {
             let predicate = chunk
@@ -1355,6 +1438,87 @@ mod tests {
         // An empty list is a no-op, not a `DELETE` with no predicate.
         store.delete_by_id_prefixes(FACE_TABLE, &[]).await.unwrap();
         assert_eq!(store.count(FACE_TABLE).await.unwrap(), 2);
+    }
+
+    /// `modify` hands over the row as stored, creates the ones it is asked to
+    /// and leaves alone those the closure returns `None` for.
+    #[tokio::test]
+    async fn modify_changes_creates_and_skips_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).await.unwrap();
+        store
+            .append(
+                FACE_TABLE,
+                &[
+                    record("a", Some(vec![1.0; 512]), json!({"name": "Anna", "n": 1})),
+                    record("b", Some(vec![1.0; 512]), json!({"n": 1})),
+                ],
+            )
+            .await
+            .unwrap();
+        let ids = ["a", "b", "c", "a"].map(String::from);
+        let written = store
+            .modify(FACE_TABLE, &ids, |id, row| match id {
+                "b" => None,
+                _ => {
+                    let mut row =
+                        row.unwrap_or_else(|| record(id, Some(vec![0.0; 512]), json!({})));
+                    row.metadata.insert("n".into(), json!(2));
+                    Some(row)
+                }
+            })
+            .await
+            .unwrap();
+        assert_eq!(written, 2);
+        let a = &store.get(FACE_TABLE, &ids[..1]).await.unwrap()[0];
+        assert_eq!(a.metadata["name"], json!("Anna"));
+        assert_eq!(a.metadata["n"], json!(2));
+        let b = &store.get(FACE_TABLE, &ids[1..2]).await.unwrap()[0];
+        assert_eq!(b.metadata["n"], json!(1));
+        assert_eq!(store.count(FACE_TABLE).await.unwrap(), 3);
+    }
+
+    /// Two requests changing the same row must both be in it afterwards.
+    #[tokio::test]
+    async fn concurrent_modifies_lose_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).await.unwrap();
+        let ids = ["a".to_string()];
+        let set = |key: &'static str| {
+            store.modify(FACE_TABLE, &ids, move |id, row| {
+                let mut row = row.unwrap_or_else(|| record(id, Some(vec![0.0; 512]), json!({})));
+                row.metadata.insert(key.into(), json!(true));
+                Some(row)
+            })
+        };
+        let (x, y) = tokio::join!(set("x"), set("y"));
+        x.unwrap();
+        y.unwrap();
+        let row = &store.get(FACE_TABLE, &ids).await.unwrap()[0];
+        assert!(row.metadata.contains_key("x") && row.metadata.contains_key("y"));
+    }
+
+    #[tokio::test]
+    async fn replace_by_id_prefix_sees_the_old_rows_and_drops_the_leftovers() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).await.unwrap();
+        let row = |id: &str| record(id, Some(vec![0.0; 512]), json!({}));
+        store
+            .append(FACE_TABLE, &[row("p1_0"), row("p1_1"), row("p10_0")])
+            .await
+            .unwrap();
+        let mut seen = 0;
+        store
+            .replace_by_id_prefix(FACE_TABLE, "p1_", |old| {
+                seen = old.len();
+                vec![row("p1_0")]
+            })
+            .await
+            .unwrap();
+        assert_eq!(seen, 2);
+        let mut left = store.scan_ids(FACE_TABLE).await.unwrap();
+        left.sort();
+        assert_eq!(left, ["p10_0", "p1_0"]);
     }
 
     /// The read side has to cover exactly the rows the delete side clears —

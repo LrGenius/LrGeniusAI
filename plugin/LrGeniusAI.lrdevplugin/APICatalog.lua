@@ -39,6 +39,11 @@ local SESSION_START_TIME = LrDate.currentTime()
 -- what's persisted in the plugin property. Survives nothing; exists only to defend against
 -- logic bugs where the property check doesn't fire fast enough.
 local _migrationTaskRunning = false
+-- No new try before this time. Every request asks for the catalog's ID and so
+-- starts what is pending: without a pause, a claim that failed or was canceled
+-- would start over, and make its caller wait, on every single request.
+local _migrationRetryAt = 0
+local MIGRATION_RETRY_PAUSE_SECONDS = 15 * 60
 
 local function formatInProgressMarker()
 	return MIGRATION_IN_PROGRESS_PREFIX .. ":" .. tostring(math.floor(LrDate.currentTime()))
@@ -144,7 +149,7 @@ local function ensureDbMigrationsDone()
 	if not catalog then
 		return
 	end
-	if _migrationTaskRunning then
+	if _migrationTaskRunning or LrDate.currentTime() < _migrationRetryAt then
 		return
 	end
 	local raw = catalog:getPropertyForPlugin(_PLUGIN, "catalogDbMigrations") or ""
@@ -186,6 +191,7 @@ local function ensureDbMigrationsDone()
 		return (current == "" or current:match("%S") == nil) and marker or (current .. "," .. marker)
 	end, "mark the catalog migrations as running")
 	if not marked then
+		_migrationRetryAt = LrDate.currentTime() + MIGRATION_RETRY_PAUSE_SECONDS
 		return
 	end
 	_migrationTaskRunning = true
@@ -241,6 +247,7 @@ local function ensureDbMigrationsDone()
 					writeMigrationState(catalog, function(current)
 						return (current == "" or current:match("%S") == nil) and m.id or (current .. "," .. m.id)
 					end, "record the completed migration " .. tostring(m.id))
+					_migrationRetryAt = 0
 					log:info("Catalog DB migration completed: " .. tostring(m.id))
 					if userMessage and userMessage ~= "" then
 						LrDialogs.message(
@@ -250,6 +257,7 @@ local function ensureDbMigrationsDone()
 						)
 					end
 				else
+					_migrationRetryAt = LrDate.currentTime() + MIGRATION_RETRY_PAUSE_SECONDS
 					log:warn("Catalog DB migration failed: " .. tostring(m.id) .. " - " .. tostring(err))
 					if m.id == "claim_photos_v1" then
 						LrDialogs.message(
@@ -277,6 +285,7 @@ local function ensureDbMigrationsDone()
 		writeMigrationState(catalog, stripInProgressMarkers, "clear the migration marker")
 		_migrationTaskRunning = false
 		if not runOk then
+			_migrationRetryAt = LrDate.currentTime() + MIGRATION_RETRY_PAUSE_SECONDS
 			log:error("Catalog DB migration task crashed: " .. tostring(runErr))
 		end
 	end)
@@ -333,8 +342,8 @@ local function waitForCatalogDbMigrationsDone(timeoutSeconds)
 				return false
 			end
 			sawInProgress = true
-		elseif sawInProgress then
-			-- Previously observed in_progress, now gone but not all completed → migration failed.
+		elseif sawInProgress or not _migrationTaskRunning then
+			-- Nothing runs: it failed, or it could not be started.
 			return false
 		end
 
