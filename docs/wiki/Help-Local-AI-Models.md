@@ -226,8 +226,9 @@ Qwen2.5-VL 3B), or reduce **Photos in parallel** to 1.
 **"the local model started repeating itself and was stopped after N tokens"**
 The model fell into a loop on this photo, and the backend stopped it early
 instead of letting it run to Max Tokens. Raising Max Tokens does not help. Try
-another local model for these photos, or a slightly higher **Temperature** in
-the run dialog. With Gemma 4 this was frequent before LrGeniusAI rendered its
+another local model for these photos or, with llama.cpp, a slightly higher
+**Temperature** in the run dialog (MLX does not use that setting when it
+analyzes photos). With Gemma 4 this was frequent before LrGeniusAI rendered its
 prompts in Gemma 4's own turn format; if it still happens often, report it with
 the backend log (see *Diagnostics* below).
 

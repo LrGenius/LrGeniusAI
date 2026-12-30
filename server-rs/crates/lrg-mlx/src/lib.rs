@@ -112,6 +112,9 @@ pub struct GenerationOutput {
     pub completion_tokens: u32,
     /// Only ever true for a chat turn — see the module docs.
     pub prefix_reused: bool,
+    /// The sidecar stopped the answer because it kept repeating itself, so
+    /// `text` ends partway. Indexing only; a chat turn is not watched.
+    pub looped: bool,
 }
 
 #[derive(Debug, thiserror::Error)]

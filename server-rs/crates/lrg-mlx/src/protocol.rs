@@ -87,6 +87,9 @@ pub struct GenerationResultPayload {
     pub completion_tokens: Option<u32>,
     #[serde(default)]
     pub prefix_reused: bool,
+    /// Defaults to false for a sidecar from before it was reported.
+    #[serde(default)]
+    pub looped: bool,
     pub error: Option<String>,
 }
 
@@ -140,6 +143,15 @@ mod tests {
             assert!(json.get(key).is_some(), "missing key {key}");
         }
         assert_eq!(json["image"]["channels"], 3);
+    }
+
+    /// A sidecar that never reports a loop is one from before it could: its
+    /// answers are still read.
+    #[test]
+    fn a_result_says_when_the_answer_was_looping() {
+        let read = |json: &str| serde_json::from_str::<GenerationResultPayload>(json).unwrap();
+        assert!(read(r#"{"ok":true,"text":"{","completion_tokens":60,"looped":true}"#).looped);
+        assert!(!read(r#"{"ok":true,"text":"{}","completion_tokens":2}"#).looped);
     }
 
     /// An absent image must be omitted, not sent as `null`: the Swift decoder

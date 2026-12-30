@@ -108,12 +108,13 @@ impl LocalProvider {
     }
 
     fn metadata_from_text(
+        backend: &str,
         request: &MetadataGenerationRequest,
         output: &LocalResponse,
     ) -> MetadataGenerationResponse {
         let prompt_tokens = output.prompt_tokens;
         let completion_tokens = output.completion_tokens;
-        let parsed = match parse_answer(&request.uuid, output) {
+        let parsed = match parse_answer(backend, &request.uuid, output) {
             Ok(parsed) => parsed,
             Err(message) => return fail_after(&request.uuid, message, output),
         };
@@ -231,7 +232,7 @@ impl LlmProvider for LocalProvider {
                             output.completion_tokens,
                             output.prefix_reused
                         );
-                        Self::metadata_from_text(request, &output)
+                        Self::metadata_from_text(self.backend, request, &output)
                     }
                     Some(Err(e)) => fail(&request.uuid, e),
                     None => fail(
@@ -277,7 +278,7 @@ impl LlmProvider for LocalProvider {
             }
         };
 
-        let parsed = match parse_answer(&request.uuid, &output) {
+        let parsed = match parse_answer(self.backend, &request.uuid, &output) {
             Ok(parsed) => parsed,
             Err(message) => {
                 return EditGenerationResponse {
@@ -342,16 +343,23 @@ impl LlmProvider for LocalProvider {
 /// only lengthens one that was looping. At debug level the start and end of
 /// the raw answer are logged, so the next report can be read straight off the
 /// log; never at info, where a few thousand photos would flood it.
-fn parse_answer(uuid: &str, output: &LocalResponse) -> Result<Value, String> {
+fn parse_answer(backend: &str, uuid: &str, output: &LocalResponse) -> Result<Value, String> {
     let tokens = output.completion_tokens;
     if output.finish == FinishReason::Repetition {
         // Checked before parsing: the engine stopped the answer partway, so it
         // is never complete JSON.
         log_raw_answer(uuid, output, "stopped while repeating itself");
+        // The MLX sidecar always takes the likeliest token when it decodes
+        // against a schema, so the slider changes nothing there.
+        let temperature = if backend == "mlx" {
+            ""
+        } else {
+            ", or with a slightly higher Temperature"
+        };
         return Err(format!(
             "the local model started repeating itself and was stopped after {tokens} tokens, so \
              its answer is incomplete. Raising Max Tokens will not help. Try this photo with \
-             another model, or with a slightly higher Temperature."
+             another model{temperature}."
         ));
     }
     let error = match serde_json::from_str(output.text.trim()) {
@@ -614,7 +622,7 @@ mod tests {
         assert!(looped.contains("repeating itself"), "{looped}");
         assert!(!looped.contains("Raise Max Tokens"), "{looped}");
 
-        // MLX does not say why it stopped, so both causes are named.
+        // Without a reason from the engine, both causes are named.
         let unknown = error_for(FinishReason::Unknown).await.error.unwrap();
         assert!(unknown.contains("Max Tokens"), "{unknown}");
         assert!(unknown.contains("repeating"), "{unknown}");
@@ -659,6 +667,22 @@ mod tests {
         let error = response.error.unwrap();
         assert!(error.contains("repeating itself"), "{error}");
         assert!(error.contains("will not help"), "{error}");
+        assert!(error.contains("Temperature"), "{error}");
+    }
+
+    /// MLX decodes greedily against a schema, so its advice must not send the
+    /// user to a slider that does nothing.
+    #[tokio::test]
+    async fn a_loop_on_mlx_does_not_suggest_the_temperature() {
+        let engine = FakeEngine::new(vec![cut_off(FinishReason::Repetition)]);
+        let response = LocalProvider::mlx(engine)
+            .generate_metadata(&request("p1"))
+            .await;
+
+        let error = response.error.unwrap();
+        assert!(error.contains("repeating itself"), "{error}");
+        assert!(error.contains("another model."), "{error}");
+        assert!(!error.contains("Temperature"), "{error}");
     }
 
     #[tokio::test]

@@ -44,7 +44,7 @@ pub struct LocalRequest {
 /// advice for one that was looping.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FinishReason {
-    /// The engine does not report it (the MLX sidecar).
+    /// The engine does not report it (the MLX sidecar, except for a loop).
     #[default]
     Unknown,
     /// The model ended the answer itself.

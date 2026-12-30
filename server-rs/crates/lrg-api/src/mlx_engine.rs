@@ -96,8 +96,7 @@ impl LocalEngine for MlxLocalEngine {
                             prompt_tokens: output.prompt_tokens,
                             completion_tokens: output.completion_tokens,
                             prefix_reused: output.prefix_reused,
-                            // The sidecar does not say why an answer ended.
-                            finish: FinishReason::Unknown,
+                            finish: finish_of(output.looped),
                         })
                         .map_err(|e| e.to_string())
                 })
@@ -160,8 +159,18 @@ impl LocalEngine for MlxLocalEngine {
             prompt_tokens: output.prompt_tokens,
             completion_tokens: output.completion_tokens,
             prefix_reused: output.prefix_reused,
-            finish: FinishReason::Unknown,
+            finish: finish_of(output.looped),
         })
+    }
+}
+
+/// A loop is the one ending the sidecar tells apart. An answer that ran out of
+/// tokens arrives as an error, and the rest is left unsaid.
+fn finish_of(looped: bool) -> FinishReason {
+    if looped {
+        FinishReason::Repetition
+    } else {
+        FinishReason::Unknown
     }
 }
 

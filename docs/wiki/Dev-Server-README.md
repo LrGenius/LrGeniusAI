@@ -595,7 +595,8 @@ Three things keep a local answer from running away (also issue #490):
   run of up to 64 tokens has repeated exactly three times in a row over at
   least 48 tokens. The answer ends with `FinishReason::Repetition`, and the
   photo fails with an error that says so instead of telling the user to
-  raise Max Tokens.
+  raise Max Tokens. The MLX sidecar has the same guard for indexing
+  (`RepetitionGuard.swift`); change the limits in both.
 
 ### Local LLM (MLX, Apple silicon)
 

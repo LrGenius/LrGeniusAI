@@ -637,6 +637,12 @@ final class Engine {
             // token and changes nothing about the generation.
             let telemetry = GuidedGenerationDiagnosticSink()
             var output = ""
+            // Fed from the sink, which holds each sampled token by the time its
+            // text arrives here. Tokens the grammar forces are left out: they
+            // are not the model's doing, and a loop shows without them.
+            var repetition = RepetitionGuard()
+            var checked = 0
+            var looped = false
             // Marks the end of vision-encode + prefill: everything after the
             // first token is pure decode.
             var firstTokenNs: UInt64?
@@ -685,7 +691,11 @@ final class Engine {
                         }
                         output += delta
                         onDelta?(delta)
-                        return true
+                        while checked < telemetry.sampledTokenIDs.count {
+                            looped = repetition.push(telemetry.sampledTokenIDs[checked]) || looped
+                            checked += 1
+                        }
+                        return !looped
                     }
                 }
             } catch {
@@ -695,6 +705,11 @@ final class Engine {
                         + "\(maxTokens) tokens); tail: \(String(output.suffix(120)))")
                 throw error
             }
+            if looped {
+                Log.info(
+                    "answer stopped after \(produced) tokens: it kept repeating itself; tail: "
+                        + "\(String(output.suffix(120)))")
+            }
             Self.logStages(
                 prepareMs: prepareMs, grammarMs: grammarMs, genStart: genStart,
                 firstTokenNs: firstTokenNs, textTokens: textOnlyTokens,
@@ -702,7 +717,8 @@ final class Engine {
                 sampled: telemetry.sampledTokenIDs.count,
                 forced: telemetry.fastForwardTokenIDs.count)
             return .success(
-                text: output, promptTokens: promptTokens, completionTokens: produced)
+                text: output, promptTokens: promptTokens, completionTokens: produced,
+                looped: looped)
         }
     }
 
