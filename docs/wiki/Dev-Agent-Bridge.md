@@ -176,7 +176,7 @@ can write metadata itself (`view_photo`, then `update_photos`).
 | Bridge queue, sessions, doorbell, routes | `cargo test -p lrg-api agent` | nothing |
 | MCP server end to end with a simulated plugin | `cargo test -p lrg-mcp` | nothing |
 | Lua helpers (search descriptors, keyword paths, JSON safety, dispatch) | `busted` | nothing |
-| The plugin inside Lightroom | `run_plugin_tests`, or `Help → Developer: Run Automated Tests...` | Lightroom |
+| The plugin inside Lightroom | `run_plugin_tests`, or *Plug-in Manager → Developer tools → Run Automated Tests...* (development installs only) | Lightroom |
 | Everything through MCP against the real Lightroom | `cargo test -p lrg-mcp --test live_lightroom -- --ignored --test-threads=1` | Lightroom, bridge running |
 
 The live suite connects to `LRG_LIVE_MCP_URL` (default

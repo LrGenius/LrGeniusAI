@@ -466,7 +466,7 @@
             make("p", {
               className: "dim",
               textContent: loaded
-                ? "No sets yet. Add one on the left: a template to change to your needs, or an empty one. You then pick the set in Analyze & Index."
+                ? "No sets yet. Add one on the left: a template to change to your needs, or an empty one. You then pick the set in Tag & Describe."
                 : "",
             })
           );
@@ -518,7 +518,7 @@
           if (JSON.stringify(doc) === before) {
             doc = saved;
             dirty = false;
-            el("state").textContent = "Saved. Pick the set in Analyze & Index.";
+            el("state").textContent = "Saved. Pick the set in Tag & Describe.";
             render();
           } else {
             doc.revision = saved.revision;

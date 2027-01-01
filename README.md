@@ -25,11 +25,11 @@ Whether you prefer running local models to ensure maximum privacy or want to lev
 
 - **🤖 AI-Powered Tagging & Describing:** Uses advanced LLMs to accurately recognize image content, generate metadata, and provide detailed descriptions of your photos.
 - **🎛️ AI Lightroom Edit (Develop) *(beta)*:** Edits each photo and applies the result as ordinary develop settings, to the photo itself or to a new virtual copy. The **AI retoucher** works like a person at the Develop panel: a vision model edits, Lightroom renders the edit, the model looks at the render with its measurements and corrects it — with looks (natural, moody, cinematic, film, black & white, …), your own instructions, and Lightroom's AI masks for sky, subject, background, skin, eyes and more. With five or more saved edits it starts from your own style and only fixes what does not suit the frame. **My style only** needs no language model at all: the recipe is interpolated from the edits you saved yourself (see *Style Training*). Per-photo review is on by default.
-- **🔍 Semantic Free-Text Search (Advanced Search):** Find images naturally through descriptive queries (e.g., *"Red sports car parked in front of a garage"* or *"Sunset over the mountains"*). LrGeniusAI automatically creates a relevance-sorted Collection in Lightroom based on your prompt.
+- **🔍 Semantic Free-Text Search:** Find images naturally through descriptive queries (e.g., *"Red sports car parked in front of a garage"* or *"Sunset over the mountains"*). LrGeniusAI automatically creates a relevance-sorted Collection in Lightroom based on your prompt.
 - **📸 Image Culling *(beta)*:** Group similar photos into bursts or near-duplicate stacks, automatically pick the strongest frames, and create Lightroom collections for picks, alternates, reject candidates, and optional duplicates.
 - **👥 People & Faces:** Detect and cluster faces, assign names to persons, browse person collections, and find similar faces across your catalog.
-- **🦋 Species Identification (on-device):** Identify animals, plants and fungi down to the species with **BioCLIP 2**, running entirely on your machine — no LLM, so no invented binomials. Results land in searchable metadata fields (kingdom → species) and, optionally, as a keyword branch under `Species`. An uncertain call stops at the rank it is sure of rather than guessing. Enable it in *Analyze & Index Photos* after downloading the model in the Plug-in Manager.
-- **🔎 Find Similar Images:** Find near-duplicate or visually similar photos for any selected image using perceptual hash or semantic CLIP comparison.
+- **🦋 Species Identification (on-device):** Identify animals, plants and fungi down to the species with **BioCLIP 2**, running entirely on your machine — no LLM, so no invented binomials. Results land in searchable metadata fields (kingdom → species) and, optionally, as a keyword branch under `Species`. An uncertain call stops at the rank it is sure of rather than guessing. Enable it in *Tag & Describe Photos* after downloading the model in the Plug-in Manager.
+- **🔎 Find Similar Photos:** Find near-duplicate or visually similar photos for any selected image using perceptual hash or semantic CLIP comparison.
 - **🏠 Built-In Local AI (no external app):** The backend runs vision models itself, using whichever engine suits the platform — **MLX** on macOS (Apple silicon, via a small Metal helper process) and **llama.cpp** in-process on Windows (GGUF, Vulkan). Pick a model in the Plug-in Manager, click *Download*, and analysis runs entirely on your machine. Models you already have in LM Studio (or the Hugging Face cache) are picked up without a second copy.
 - **☁️ Local & Cloud Models:** Also supports local AI models via **Ollama** and **LM Studio** (found automatically), cloud providers like **ChatGPT/OpenAI**, **Google Gemini** and **Anthropic Claude**, and any **OpenAI-compatible server** — OpenRouter, llama.cpp's `llama-server`, LiteLLM, vLLM — with an optional API key.
 - **🎨 Customizable Prompts & Analysis Depth:** System prompts for the AI can be added, edited, and deleted directly within the Lightroom Plug-In Manager. For cloud models that reason, *Analysis depth* (Fast / Balanced / Thorough) sets how long the model thinks before it answers; for local models, the temperature slider controls whether the wording should be varied or strictly consistent.
@@ -51,20 +51,20 @@ Whether you prefer running local models to ensure maximum privacy or want to lev
 
 1. Download the latest release from the [GitHub Releases page](https://github.com/LrGenius/LrGeniusAI/releases).
 2. Extract the ZIP file and add the plugin via the **Plug-in Manager** in Lightroom Classic.
-3. **Backend Server Setup (First Launch):**
+3. **First launch:**
    - The backend starts automatically from Lightroom.
    - **Bypassing Security Warnings:** Because the installers are currently not code-signed, you will see warnings from **Windows SmartScreen** or **macOS Gatekeeper**.
      - **Windows:** Click *More info* -> *Run anyway*.
      - **macOS:** Right-click the `.pkg` -> *Open* -> *Open anyway*.
    - Optional troubleshooting: if you want to start it manually, run `C:\Program Files\LrGeniusAI\backend\lrgenius-server.exe` on Windows or `/Applications/LrGeniusAI/Server/lrgenius-server` on macOS.
-4. **Pick an AI model.** Either enter a cloud API key in the **Plug-in Manager**, or stay fully local: the **Local AI Model** section offers a curated list of vision models (Gemma 4, Ministral 3, Qwen3-VL, Qwen2.5-VL) — choose one and click *Download*. The section shows the engine your platform ships: **MLX** on macOS, **llama.cpp** on Windows. See [Local AI Models](https://github.com/LrGenius/LrGeniusAI/wiki/Help-Local-AI-Models).
+4. **Pick an AI model.** Either enter a cloud API key in the **Plug-in Manager**, or stay fully local: the **Setup Wizard** that opens on the first start downloads everything recommended with one click, and *AI on this computer* in the Plug-in Manager offers a curated list of vision models (Gemma 4, Ministral 3, Qwen3-VL, Qwen2.5-VL) — choose one and click *Download*. The section shows the engine your platform ships: **MLX** on macOS, **llama.cpp** on Windows. See [Local AI Models](https://github.com/LrGenius/LrGeniusAI/wiki/Help-Local-AI-Models).
 5. Select photos in the library and choose one of the AI actions from **Library -> Plug-in Extras**:
-   - **Analyze & Index Photos...** — AI tagging, descriptions, search index, faces, and optional species identification
+   - **Tag & Describe Photos...** — AI tagging, descriptions, search index, faces, and optional species identification
    - **AI Edit Photos...** *(beta)* — an AI retoucher edits, looks at the result and refines it; or apply edits learned from your own
-   - **Advanced Search...** — semantic free-text search
+   - **Search Photos...** — semantic free-text search
    - **Cull Similar Photos...** *(beta)* — burst grouping and auto-ranking
    - **People...** — face clusters and named person collections
-   - **Find Similar Images...** — find near-duplicates or visually similar photos
+   - **Find Similar Photos...** — find near-duplicates, visually similar photos, or the same person
    - **Deduplicate Keyword Synonyms...** — clean up synonym sprawl in your catalog (in the **Help** menu)
 6. For AI Edit, pick a vision model for the **AI retoucher** in its dialog (larger models edit better). To have it keep your own look, edit a few photos by hand and run **Save Edits as AI Training Examples...** (in the **Help** menu); with five or more it starts from your style, and **My style only** uses nothing else. Keep **Review each edit** enabled while you validate the results.
 

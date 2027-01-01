@@ -169,7 +169,7 @@ describe("MetadataManager.speciesSummary", function()
 end)
 
 -- The import sends each photo's catalog keywords to the backend as a
--- hierarchy, and "Retrieve Metadata" later writes that hierarchy back under
+-- hierarchy, and "Restore Saved AI Metadata" later writes that hierarchy back under
 -- the current top-level keyword. The plugin's own container ("LrGeniusAI",
 -- "ChatGPT", ...) therefore has to be left out, or it comes back nested inside
 -- itself. The check used to compare the LrKeyword object against the list of
@@ -576,7 +576,7 @@ end)
 
 -- Applying a response that still carries the container as a category: from a
 -- catalog structure sent before the fix, or a hierarchy the backend stored
--- then and "Retrieve Metadata" writes back.
+-- then and "Restore Saved AI Metadata" writes back.
 describe("MetadataManager.addKeywordRecursively", function()
 	local saved = {}
 

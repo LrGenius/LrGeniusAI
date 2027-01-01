@@ -234,7 +234,7 @@ fn set_aside_warning(set_aside: usize, total: usize, active: &str) -> Option<Str
         return None;
     }
     let reindex = "They come back once their photos are indexed again with face detection \
-                   on: run Analyze & Index Photos with \"New or unprocessed photos\".";
+                   on: run Tag & Describe Photos with \"New or unprocessed photos\".";
     Some(if set_aside >= total {
         format!(
             "None of the {total} faces in the index was found with {active}, the face \
@@ -1254,7 +1254,7 @@ async fn person_photos(
         warnings.push(format!(
             "{not_judged} photo(s) of this person could not be judged for {} and were left out. A \
              face too small or turned too far cannot be read. One indexed before the eye and \
-             expression model was on disk can: run 'Analyze & Index Photos' with face detection \
+             expression model was on disk can: run 'Tag & Describe Photos' with face detection \
              on those photos, after \"Download AI models\" in Plug-in Manager.",
             filter.describe()
         ));

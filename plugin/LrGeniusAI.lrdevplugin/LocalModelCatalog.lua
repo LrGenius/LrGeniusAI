@@ -103,7 +103,7 @@ end
 local function updateLlamaCppFields(propertyTable, catalog, status)
 	if catalog.supported == false then
 		propertyTable.llmStatusText =
-			"This backend build has no local-model support; use Ollama, LM Studio or another AI server."
+			"This version cannot run a model itself; use Ollama, LM Studio or another AI server."
 		propertyTable.llmDownloadChoices = {}
 		-- Also clear the selection, not just the list: the Download button is
 		-- gated on it, and a choice left over from an earlier refresh would
@@ -240,7 +240,7 @@ function LocalModelCatalog.onDownloaded(propertyTable, provider)
 		LrTasks.pcall(LocalModelCatalog.refresh, propertyTable)
 		if Util.nilOrEmpty(name) then
 			LrDialogs.message(
-				"Local AI Model",
+				"AI writing model",
 				"Local AI model downloaded. Select it as the model for AI metadata.",
 				"info"
 			)
@@ -372,6 +372,122 @@ local function downloadCustom(propertyTable, isMlx)
 			SearchIndexAPI.startLlmDownload({ repo = repo, engine = provider, revision = check.revision }, onDone)
 		if not started then
 			ErrorHandler.handleError("Error downloading the model", startErr)
+			return
+		end
+		LocalModelCatalog.refresh(propertyTable)
+	end)
+end
+
+---
+-- The model a first-time user should get, from /v1/llm/catalog: the entry of
+-- this backend's engine whose label says "(recommended)".
+--
+-- @param catalog table|nil The catalog response.
+-- @param engine string "mlx" or "llm", as from offeredEngine().
+-- @return table|nil entry What to download, or nil when there is nothing to.
+-- @return string|nil installed The name of a model that is already there.
+--
+function LocalModelCatalog.recommendedDownload(catalog, engine)
+	local half = catalog or {}
+	if engine == "mlx" then
+		half = half.mlx or {}
+	end
+	if half.supported ~= true then
+		return nil
+	end
+	for _, model in ipairs(half.installed or {}) do
+		if model.name then
+			return nil, model.name
+		end
+	end
+	for _, entry in ipairs(half.downloadable or {}) do
+		if not entry.installed and tostring(entry.label):lower():find("(recommended)", 1, true) then
+			return entry
+		end
+	end
+	return nil
+end
+
+---
+-- Makes a local model the one the tasks use, unless the user has chosen one.
+--
+-- @return boolean Whether it was set.
+--
+function LocalModelCatalog.useIfNoneChosen(engine, name)
+	if not Util.nilOrEmpty(prefs.modelKey) then
+		return false
+	end
+	local provider = engine == "mlx" and "mlx" or "llamacpp"
+	prefs.modelKey = provider .. "::" .. name
+	prefs.ai = provider
+	return true
+end
+
+---
+-- Gets a new installation ready with one click: downloads the on-device models
+-- (search, faces, species) and the recommended writing model, and selects the
+-- latter for the tasks. What is already there is not downloaded again.
+--
+-- Runs in its own task. Every failure ends in a dialog: startAssetDownload
+-- reports its own, the writing model's is reported here.
+--
+-- @param propertyTable table The calling dialog's fields, refreshed. Its
+--   `recommendedStarted` is cleared when the writing model did not start.
+--
+function LocalModelCatalog.downloadRecommended(propertyTable)
+	LrTasks.startAsyncTask(function()
+		local engine = LocalModelCatalog.offeredEngine()
+		local catalog, catalogErr = SearchIndexAPI.getLlmCatalog()
+		SearchIndexAPI.startAssetDownload()
+
+		if not catalog then
+			propertyTable.recommendedStarted = false
+			ErrorHandler.handleError("The AI writing model could not be downloaded", catalogErr)
+			return
+		end
+		local entry, installed = LocalModelCatalog.recommendedDownload(catalog, engine)
+		if installed then
+			LocalModelCatalog.useIfNoneChosen(engine, installed)
+			return
+		end
+		if not entry then
+			local half = engine == "mlx" and (catalog.mlx or {}) or catalog
+			LrDialogs.message(
+				"No AI writing model for this computer",
+				(half.reason or "This LrGeniusAI service cannot run a writing model itself.")
+					.. "\n\nSearch, faces and species work without one. For keywords, titles and captions, use "
+					.. "Ollama, LM Studio or a cloud service: see the Cloud AI tab.",
+				"warning"
+			)
+			return
+		end
+
+		local started, startErr = SearchIndexAPI.startLlmDownload(entry.id, function(name)
+			-- The dialog may have been closed during the download.
+			LrTasks.pcall(LocalModelCatalog.refresh, propertyTable)
+			if Util.nilOrEmpty(name) then
+				LrDialogs.message(
+					"AI writing model downloaded",
+					"Choose it as the AI model in Library > Plug-in Extras > Tag & Describe Photos.",
+					"info"
+				)
+			elseif LocalModelCatalog.useIfNoneChosen(engine, name) then
+				LrDialogs.message(
+					"The AI writing model is ready",
+					"Select a few photos and choose Library > Plug-in Extras > Tag & Describe Photos.",
+					"info"
+				)
+			else
+				LrDialogs.message(
+					"The AI writing model is ready",
+					name .. " is downloaded. Your chosen AI model has not been changed.",
+					"info"
+				)
+			end
+		end)
+		if not started then
+			propertyTable.recommendedStarted = false
+			ErrorHandler.handleError("The AI writing model could not be downloaded", startErr)
 			return
 		end
 		LocalModelCatalog.refresh(propertyTable)

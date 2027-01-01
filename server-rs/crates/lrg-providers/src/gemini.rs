@@ -290,7 +290,7 @@ impl GeminiProvider {
                 Ok((
                     result,
                     Some(format!(
-                        "{model_name} does not offer the Balanced analysis depth, so the photo was analyzed at Thorough instead. Choose Fast or Thorough in the Analyze & Index dialog for this model."
+                        "{model_name} does not offer the Balanced analysis depth, so the photo was analyzed at Thorough instead. Choose Fast or Thorough in the Tag & Describe dialog for this model."
                     )),
                 ))
             }
@@ -678,7 +678,7 @@ impl GeminiProvider {
                 return Err(if bad_key {
                     format!(
                         "Gemini rejected the API key ({detail}). Check the key under Plug-in \
-                         Manager → Optional AI providers."
+                         Manager → Cloud AI and other servers."
                     )
                 } else {
                     format!("Could not list Gemini's models: HTTP {status} ({detail})")

@@ -320,7 +320,7 @@ describe("Secrets backend access token", function()
 		Secrets.storage = fakeStorage({ retrieveFails = true })
 		local value, problem = Secrets.getBackendToken()
 		assert.are.equal("", value)
-		assert.truthy(problem:find("Backend Server", 1, true))
+		assert.truthy(problem:find("LrGeniusAI service", 1, true))
 	end)
 
 	it("still works for the session when the storage refuses it", function()

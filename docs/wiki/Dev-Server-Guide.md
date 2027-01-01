@@ -30,7 +30,7 @@ Given the importance of your generated search indexes and AI metadata, the backe
 - Output: A comprehensive ZIP archive containing the complete LanceDB data directory.
 
 **To create a backup via Lightroom:**
-Open `File -> Plug-in Manager -> LrGeniusAI -> Backend Server` and click **Download DB backup**.
+Open `File -> Plug-in Manager -> LrGeniusAI -> Advanced: LrGeniusAI service` and click **Download DB backup**.
 
 **When to backup:**
 We highly recommend initiating a backup prior to running large one-time DB migrations, moving the server to a new machine, or updating backend dependencies.

@@ -1,16 +1,16 @@
 -- SearchBrowser.lua
--- The pure half of TaskSearchBrowser.lua (Library > Plug-in Extras > Search
--- (browser)...): what the task hands the browser search page, and how it reads
+-- The pure half of TaskSearchBrowser.lua (Search Photos > Open in Browser):
+-- what the task hands the browser search page, and how it reads
 -- what the page sends back. Tested headless in
 -- plugin/spec/search_browser_spec.lua; the catalog work stays in the task.
 
 SearchBrowser = {}
 
---- The Advanced Search dialog's scope values, as the page names them.
+--- The Search Photos dialog's scope values, as the page names them.
 local SCOPE_FROM_PREF = { all = "all", view = "view", selected = "selection" }
 
 ---
--- The page's starting options, from the Advanced Search dialog's saved
+-- The page's starting options, from the Search Photos dialog's saved
 -- settings, so both start where the user left off.
 --
 -- @param p table|nil The plug-in prefs.
@@ -60,7 +60,7 @@ end
 
 ---
 -- Notes for the top of the page about what a search cannot see — the same
--- things the Advanced Search dialog says before it opens: an empty result
+-- things the Search Photos dialog says before it opens: an empty result
 -- reads as an empty catalog otherwise.
 --
 -- @param args table `{ searchModelMissing, coverage }`; `coverage` as
@@ -78,7 +78,7 @@ function SearchBrowser.coverageNotices(args)
 	if coverage and (tonumber(coverage.outdated) or 0) > 0 then
 		notices[#notices + 1] = string.format(
 			"New AI search model: %d of %d photos were indexed with the previous one and cannot be found by a "
-				.. 'search yet. Run Library > Plug-in Extras > Analyze & Index Photos with "Enable smart photo '
+				.. 'search yet. Run Library > Plug-in Extras > Tag & Describe Photos with "Enable smart photo '
 				.. 'search" again to bring them up to date.',
 			coverage.outdated,
 			coverage.total
@@ -87,7 +87,7 @@ function SearchBrowser.coverageNotices(args)
 	if coverage and (tonumber(coverage.unindexed) or 0) > 0 then
 		notices[#notices + 1] = string.format(
 			"%d of %d photos have no search index yet and cannot be found by a search. Run Library > Plug-in "
-				.. 'Extras > Analyze & Index Photos with "Enable smart photo search" to include them.',
+				.. 'Extras > Tag & Describe Photos with "Enable smart photo search" to include them.',
 			coverage.unindexed,
 			coverage.total
 		)
@@ -105,7 +105,7 @@ end
 --
 -- @param args table `{ catalogId, viewIds, viewLabel, viewUnresolved,
 --   viewWholeCatalog, viewCount, selectionIds, selectionUnresolved, notices,
---   prefs }`.
+--   prefs, term }`; `term` is the search term the page starts with.
 -- @return table
 --
 function SearchBrowser.context(args)
@@ -121,6 +121,10 @@ function SearchBrowser.context(args)
 		view.photo_ids = {}
 		view.count = tonumber(args.viewCount) or 0
 	end
+	local defaults = SearchBrowser.defaultsFromPrefs(p)
+	if type(args.term) == "string" and Util.trim(args.term) ~= "" then
+		defaults.term = args.term
+	end
 	return {
 		catalog_id = args.catalogId,
 		scopes = {
@@ -130,7 +134,7 @@ function SearchBrowser.context(args)
 				unresolved = args.selectionUnresolved or 0,
 			},
 		},
-		defaults = SearchBrowser.defaultsFromPrefs(p),
+		defaults = defaults,
 		history = type(p.searchHistory) == "table" and p.searchHistory or {},
 		notices = type(args.notices) == "table" and args.notices or {},
 	}
@@ -155,7 +159,7 @@ end
 
 ---
 -- The arguments for Util.searchCollectionName, from what the page sent with
--- the results: the collection is named like the Advanced Search dialog's.
+-- the results: the collection is named like the Search Photos dialog's.
 --
 -- @param action table The `show_search_results` action.
 -- @param time string The formatted time.

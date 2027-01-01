@@ -520,8 +520,8 @@ impl OpenAiCompatibleProvider {
                         .to_string()
                 }
                 ServerKind::Custom => format!(
-                    "Could not reach {name}. Check the address under Plug-in Manager → Optional AI \
-                     providers → Other AI server, and that the server is running."
+                    "Could not reach {name}. Check the address under Plug-in Manager → Cloud AI \
+                     and other servers → Other AI server, and that the server is running."
                 ),
             };
         }
@@ -538,12 +538,12 @@ impl OpenAiCompatibleProvider {
         };
         match status {
             401 | 403 if self.api_key.is_some() => format!(
-                "{name} rejected the API key. Check the key under Plug-in Manager → Optional AI \
-                 providers.{detail_suffix}"
+                "{name} rejected the API key. Check the key under Plug-in Manager → Cloud AI \
+                 and other servers.{detail_suffix}"
             ),
             401 | 403 => format!(
-                "{name} needs an API key. Enter it under Plug-in Manager → Optional AI \
-                 providers.{detail_suffix}"
+                "{name} needs an API key. Enter it under Plug-in Manager → Cloud AI \
+                 and other servers.{detail_suffix}"
             ),
             402 => format!("{name} says there is no credit left on the account.{detail_suffix}"),
             404 if !model.is_empty() && detail.contains(model) => format!(

@@ -3,10 +3,13 @@ OnboardingWizard = {}
 ---
 -- First-run setup wizard.
 --
--- Three steps, in the order the pieces actually depend on each other: the
--- backend server has to be up before anything can be listed or downloaded, then
--- the AI provider that writes the metadata, then the models that make the
--- plug-in work without a cloud account at all.
+-- Opens by itself once on a new installation (OnboardingWizard.showOnFirstRun,
+-- from Init.lua) and from the Plug-in Manager after that.
+--
+-- Three tabs, in the order the pieces depend on each other: the LrGeniusAI
+-- service has to be up before anything can be downloaded, then the models, then
+-- the cloud services, which nobody needs to get started. One button downloads
+-- everything recommended; picking a different model is a second step.
 --
 -- The model step is the point of the wizard: semantic search needs the SigLIP2
 -- model, and the local (MLX / llama.cpp) providers do nothing until a model is
@@ -21,7 +24,24 @@ OnboardingWizard = {}
 local BACKUP_HELP_URL =
 	"https://github.com/LrGenius/LrGeniusAI/wiki/Getting-Started#before-you-start-back-up-your-catalog"
 
-function OnboardingWizard.show(manualTrigger)
+--- True on a computer LrGeniusAI has not been set up on: the wizard was never
+--- finished or offered, and no AI model was ever chosen (which covers everyone
+--- who installed before the wizard opened by itself).
+function OnboardingWizard.isFirstRun(p)
+	return not p.onboardingCompleted and not p.onboardingOffered and Util.nilOrEmpty(p.modelKey)
+end
+
+--- Opens the wizard on the first run, and only then: someone who closes it has
+--- seen where it is, and is not asked again at every start of Lightroom.
+function OnboardingWizard.showOnFirstRun()
+	if not OnboardingWizard.isFirstRun(prefs) then
+		return
+	end
+	prefs.onboardingOffered = true
+	OnboardingWizard.show()
+end
+
+function OnboardingWizard.show()
 	LrTasks.startAsyncTask(function()
 		LrFunctionContext.callWithContext("OnboardingWizard", function(context)
 			local propertyTable = LrBinding.makePropertyTable(context)
@@ -29,7 +49,10 @@ function OnboardingWizard.show(manualTrigger)
 			-- Initial states with robust defaults
 			propertyTable.backendRunning = SearchIndexAPI.pingServer() or false
 			propertyTable.assetsReady = false
-			propertyTable.assetsSizeText = ""
+			propertyTable.writingModelReady = false
+			propertyTable.recommendedSizeText = ""
+			propertyTable.canDownload = false
+			propertyTable.recommendedStarted = false
 			propertyTable.useClip = prefs.useClip or false
 			local loadedApiKeys =
 				Secrets.loadInto(propertyTable, { "geminiApiKey", "chatgptApiKey", "anthropicApiKey" })
@@ -43,29 +66,32 @@ function OnboardingWizard.show(manualTrigger)
 				propertyTable.backendRunning = SearchIndexAPI.pingServer()
 			end
 
-			-- The on-device models answer through /v1/models/assets, which covers
-			-- every family in one request. Same source as the Plug-in Manager's
-			-- indicator, so the two cannot disagree about what is on disk.
-			local function refreshAssetStatus()
+			-- What the one-click button would still download. The on-device
+			-- models answer through /v1/models/assets, which covers every family
+			-- in one request: the same source as the Plug-in Manager's indicator,
+			-- so the two cannot disagree about what is on disk.
+			local function refreshModelStatus()
 				local assets = SearchIndexAPI.getAssetStatus()
-				if not assets then
+				local catalog = SearchIndexAPI.getLlmCatalog()
+				LocalModelCatalog.refresh(propertyTable)
+				if not assets or not catalog then
+					propertyTable.canDownload = false
 					return
 				end
+				local entry, installed =
+					LocalModelCatalog.recommendedDownload(catalog, LocalModelCatalog.offeredEngine())
 				propertyTable.assetsReady = assets.ready == true
-				local missing = tonumber(assets.missing_approx_bytes) or 0
-				if assets.ready == true or missing <= 0 then
-					propertyTable.assetsSizeText = ""
-				else
-					propertyTable.assetsSizeText = LOC(
-						"$$$/LrGeniusAI/Onboarding/AssetsSize=A one-time download of about ^1 GB.",
-						string.format("%.1f", missing / 1e9)
-					)
+				propertyTable.writingModelReady = installed ~= nil
+				local bytes = entry and tonumber(entry.approx_bytes) or 0
+				if assets.ready ~= true then
+					bytes = bytes + (tonumber(assets.missing_approx_bytes) or 0)
 				end
-			end
-
-			local function refreshModelStatus()
-				refreshAssetStatus()
-				LocalModelCatalog.refresh(propertyTable)
+				-- Not a second time while the first download is on its way.
+				propertyTable.canDownload = not propertyTable.recommendedStarted
+					and (assets.ready ~= true or entry ~= nil)
+				propertyTable.recommendedSizeText = bytes > 0
+						and string.format("A one-time download of about %.1f GB.", bytes / 1e9)
+					or ""
 			end
 
 			local function startBackend()
@@ -154,6 +180,8 @@ function OnboardingWizard.show(manualTrigger)
 				})
 			end
 
+			local writingModelDescription = "Smaller models are faster, larger ones write better but need more memory."
+
 			local dialogContents = f:column({
 				bind_to_object = propertyTable,
 				spacing = f:control_spacing(),
@@ -164,7 +192,7 @@ function OnboardingWizard.show(manualTrigger)
 
 					-- BACKEND TAB
 					f:tab_view_item({
-						title = LOC("$$$/LrGeniusAI/Onboarding/BackendTitle=Backend Server"),
+						title = LOC("$$$/LrGeniusAI/Onboarding/BackendTitle=Welcome"),
 						identifier = "backend",
 
 						f:group_box({
@@ -221,11 +249,11 @@ function OnboardingWizard.show(manualTrigger)
 						}),
 
 						f:group_box({
-							title = LOC("$$$/LrGeniusAI/Onboarding/BackendTitle=Backend Server"),
+							title = "LrGeniusAI service",
 							fill_horizontal = 1,
 							f:static_text({
 								title = LOC(
-									"$$$/LrGeniusAI/Onboarding/BackendDesc=LrGeniusAI requires a local backend server to process your photos. We will attempt to start it now."
+									"$$$/LrGeniusAI/Onboarding/BackendDesc=A small program in the background that does the work for the plug-in. It starts with Lightroom."
 								),
 								width_in_chars = 60,
 								wrap = true,
@@ -233,7 +261,7 @@ function OnboardingWizard.show(manualTrigger)
 							f:spacer({ height = 5 }),
 							f:row({
 								f:static_text({
-									title = LOC("$$$/LrGeniusAI/Onboarding/BackendStatus=Server Status:"),
+									title = LOC("$$$/LrGeniusAI/Onboarding/BackendStatus=Status:"),
 									width = share("label"),
 								}),
 								Util.statusIcon(f, "backendRunning", function(v)
@@ -279,7 +307,7 @@ function OnboardingWizard.show(manualTrigger)
 							f:spacer({ height = 5 }),
 							f:static_text({
 								title = LOC(
-									"$$$/LrGeniusAI/Onboarding/BackendHint=If the server fails to start, check if another application is using port 19819 or if your firewall is blocking it."
+									"$$$/LrGeniusAI/Onboarding/BackendHint=If it does not start, check if another application is using port 19819 or if your firewall is blocking it."
 								),
 								size = "small",
 								width_in_chars = 60,
@@ -294,74 +322,52 @@ function OnboardingWizard.show(manualTrigger)
 						identifier = "models",
 
 						f:group_box({
-							title = LOC("$$$/LrGeniusAI/Onboarding/ModelsTitle=AI Models"),
+							title = "Set up with one click",
 							fill_horizontal = 1,
 							f:static_text({
-								title = LOC(
-									"$$$/LrGeniusAI/Onboarding/ModelsDesc=These models run on your own computer, and downloading them now\nis recommended: the search model is what makes search-by-content\nwork, and a local AI model generates metadata without an API key\nor an internet connection.\nDownloads run in the background — you can keep working while\nthey finish."
-								),
-								width_in_chars = 60,
-							}),
-							f:spacer({ height = 5 }),
-							f:row({
-								f:push_button({
-									title = LOC("$$$/LrGeniusAI/Onboarding/RefreshModels=Refresh"),
-									action = function()
-										LrTasks.startAsyncTask(refreshModelStatus)
-									end,
-								}),
-							}),
-						}),
-
-						-- Semantic search model (SigLIP2). Separate from the two
-						-- LLM backends below: it is an embedding model for search,
-						-- not something that writes metadata, and it is needed
-						-- whichever AI provider the user ends up with.
-						f:group_box({
-							title = LOC("$$$/LrGeniusAI/Onboarding/OnDeviceTitle=On-Device Models"),
-							fill_horizontal = 1,
-							f:static_text({
-								title = LOC(
-									"$$$/LrGeniusAI/Onboarding/OnDeviceDesc=Search your catalog by what is in the picture, and identify\nanimals and plants down to the species. Both run entirely on\nthis computer."
-								),
+								title = "Downloads everything LrGeniusAI needs and selects it: the models for\nsearch, faces and species, and the AI that writes keywords, titles and\ncaptions. It all runs on this computer, without an account. The downloads\ncontinue in the background when you close this window.",
 								width_in_chars = 60,
 							}),
 							f:static_text({
-								title = bind("assetsSizeText"),
+								title = bind("recommendedSizeText"),
 								width_in_chars = 60,
 							}),
-							f:spacer({ height = 5 }),
-							f:checkbox({
-								title = LOC(
-									"$$$/LrGeniusAI/Onboarding/UseClip=Enable smart photo search (recommended)"
-								),
-								value = bind("useClip"),
+							f:push_button({
+								title = "Download Everything Recommended",
+								enabled = bind("canDownload"),
+								action = function()
+									-- Clicking Download is an unambiguous request for the
+									-- feature, so turn it on rather than silently doing nothing.
+									propertyTable.useClip = true
+									prefs.useClip = true
+									propertyTable.recommendedStarted = true
+									propertyTable.canDownload = false
+									LocalModelCatalog.downloadRecommended(propertyTable)
+								end,
 							}),
 							f:row({
-								Util.statusIndicator(
-									f,
-									"assetsReady",
-									LOC("$$$/LrGeniusAI/Onboarding/AssetsReady=The AI models are ready.")
-								),
-								f:push_button({
-									title = LOC("$$$/LrGeniusAI/Onboarding/DownloadModels=Download AI Models"),
-									action = function()
-										LrTasks.startAsyncTask(function()
-											-- Clicking Download is an unambiguous request for the
-											-- feature, so turn it on rather than silently doing nothing.
-											propertyTable.useClip = true
-											prefs.useClip = true
-											SearchIndexAPI.startAssetDownload()
-											refreshModelStatus()
-										end)
+								Util.statusIndicator(f, "assetsReady", "Search, faces and species are ready."),
+							}),
+							f:row({
+								Util.statusIndicator(f, "writingModelReady", "The AI writing model is ready."),
+							}),
+							f:push_button({
+								title = "Only Search, Faces and Species",
+								tooltip = "For those who use a cloud service, Ollama or LM Studio for keywords and captions.",
+								enabled = bind({
+									key = "assetsReady",
+									transform = function(v)
+										return not v
 									end,
-									enabled = bind({
-										key = "assetsReady",
-										transform = function(v)
-											return not v
-										end,
-									}),
 								}),
+								action = function()
+									LrTasks.startAsyncTask(function()
+										propertyTable.useClip = true
+										prefs.useClip = true
+										SearchIndexAPI.startAssetDownload()
+										refreshModelStatus()
+									end)
+								end,
 							}),
 						}),
 
@@ -373,47 +379,34 @@ function OnboardingWizard.show(manualTrigger)
 						-- reasoning as in
 						-- PluginInfoDialogSections.sectionsForTopOfDialog; the
 						-- rule is LocalModelCatalog.engineFor.
-						LocalModelCatalog.offeredEngine() == "mlx"
-								and localModelGroup({
-									kind = "mlx",
-									title = LOC("$$$/LrGeniusAI/MlxModel/Title=Local AI Model — MLX (Apple silicon)"),
-									description = LOC(
-										"$$$/LrGeniusAI/Onboarding/MlxDesc=On Apple silicon, MLX is the fastest way to run an AI model\nlocally. Pick a model and download it to generate keywords,\ntitles and captions without a cloud account."
-									),
-									statusKey = "mlxStatusText",
-									installedKey = "mlxInstalledText",
-									choicesKey = "mlxDownloadChoices",
-									choiceKey = "mlxDownloadChoice",
-									supportedKey = "mlxSupported",
-								})
-							or localModelGroup({
-								kind = "llm",
-								title = LOC("$$$/LrGeniusAI/LocalModel/Title=Local AI Model — llama.cpp"),
-								description = LOC(
-									"$$$/LrGeniusAI/Onboarding/LlamaDesc=The built-in llama.cpp engine runs GGUF models with or without\na GPU. Pick a model and download it to generate keywords, titles\nand captions without a cloud account."
-								),
-								statusKey = "llmStatusText",
-								installedKey = "llmInstalledText",
-								choicesKey = "llmDownloadChoices",
-								choiceKey = "llmDownloadChoice",
-								supportedKey = "llmSupported",
-							}),
+						LocalModelCatalog.offeredEngine() == "mlx" and localModelGroup({
+							kind = "mlx",
+							title = "Choose a different AI writing model (optional)",
+							description = writingModelDescription,
+							statusKey = "mlxStatusText",
+							installedKey = "mlxInstalledText",
+							choicesKey = "mlxDownloadChoices",
+							choiceKey = "mlxDownloadChoice",
+							supportedKey = "mlxSupported",
+						}) or localModelGroup({
+							kind = "llm",
+							title = "Choose a different AI writing model (optional)",
+							description = writingModelDescription,
+							statusKey = "llmStatusText",
+							installedKey = "llmInstalledText",
+							choicesKey = "llmDownloadChoices",
+							choiceKey = "llmDownloadChoice",
+							supportedKey = "llmSupported",
+						}),
 
-						f:group_box({
-							title = LOC("$$$/LrGeniusAI/Onboarding/FinishTitle=All Set!"),
-							fill_horizontal = 1,
-							f:static_text({
-								title = LOC(
-									"$$$/LrGeniusAI/Onboarding/FinishDesc=Configuration complete. LrGeniusAI is ready to help you manage\nyour Lightroom catalog. You can change any of this later under\nFile → Plug-in Manager → LrGeniusAI."
-								),
-								width_in_chars = 60,
-							}),
+						f:static_text({
+							title = "You can change all of this later: File > Plug-in Manager > LrGeniusAI.",
 						}),
 					}),
 
 					-- PROVIDERS TAB
 					f:tab_view_item({
-						title = LOC("$$$/LrGeniusAI/Onboarding/ProvidersTitle=Optional AI Providers"),
+						title = LOC("$$$/LrGeniusAI/Onboarding/ProvidersTitle=Cloud AI (optional)"),
 						identifier = "providers",
 
 						-- One box: nothing here is needed to get started. Ollama and LM
@@ -427,7 +420,7 @@ function OnboardingWizard.show(manualTrigger)
 								title = "Not needed: the model on the AI Models tab runs on this computer, and Ollama\n"
 									.. "or LM Studio are found automatically. For a cloud service, enter its key.\n"
 									.. "Your own AI server (OpenRouter, llama.cpp, LiteLLM) can be added later\n"
-									.. "under Plug-in Manager → Optional AI providers.",
+									.. "under Plug-in Manager → Cloud AI and other servers.",
 							}),
 							f:spacer({ height = 5 }),
 							f:row({

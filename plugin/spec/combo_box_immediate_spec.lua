@@ -1,6 +1,6 @@
 -- Every combo box for free text has `immediate = true`. Without it, Lightroom
 -- on Windows can leave typed text out of the bound property, so the dialog runs
--- with the old value and says nothing: Advanced Search ranked by aesthetic
+-- with the old value and says nothing: Search Photos ranked by aesthetic
 -- score instead of using the typed term (#538).
 --
 -- Run from the repo root with:  busted

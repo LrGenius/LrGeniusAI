@@ -22,7 +22,7 @@ undone afterwards:
 
 - **The Edit Date of your photos changes.** Lightroom counts every change a
   plug-in makes to a photo as an edit, so each photo LrGeniusAI processes gets
-  the time of the run as its **Edit Date** — even on an *Analyze & Index* run
+  the time of the run as its **Edit Date** — even on a *Tag & Describe* run
   that writes no titles, captions or keywords. Smart collections that filter on
   *Edit Date* will pick those photos up. Lightroom gives a plug-in no way to set
   the old date back, and putting old metadata back would itself count as another
@@ -80,20 +80,17 @@ LrGeniusAI server in the background.
 
 ## 2. Download the models
 
-1. In Lightroom, open **File → Plug-in Manager…** and select **LrGeniusAI**.
-2. Under **Status**, click **Run Setup Wizard**.
-3. On the **Backend Server** tab, read the **Before you start** box (the same
-   advice as [above](#before-you-start-back-up-your-catalog)) and check that
-   *Server Status* says **Running**.
-4. Switch to the **AI Models** tab:
-   1. Click **Download AI Models** (about 4.2 GB). These power search, quality
-      scoring, species and face detection, and the eye and expression analysis
-      culling uses.
-   2. Further down, in **Local AI Model — MLX** (Mac) or **Local AI Model —
-      llama.cpp** (Windows), pick **Gemma 4 E4B (recommended)** and click
-      **Download** (about 5–6 GB). This is the model that writes your
-      keywords, titles and captions.
-5. Click **OK**.
+1. **LrGeniusAI Setup** opens by itself the first time you start Lightroom. (Later,
+   or if you closed it: **File → Plug-in Manager… → LrGeniusAI → Run Setup
+   Wizard**.)
+2. On the **Welcome** tab, read the **Before you start** box (the same advice as
+   [above](#before-you-start-back-up-your-catalog)) and check that *Status* says
+   **Running**.
+3. On the **AI Models** tab, click **Download Everything Recommended**. That is
+   about 10 GB: the models for search, quality scoring, species, faces and eyes,
+   and **Gemma 4 E4B**, which writes your keywords, titles and captions and is
+   selected for you.
+4. Click **OK**.
 
 The downloads keep running in the background — watch the progress bar in the
 top-left corner of Lightroom. Wait until both are finished before you go on.
@@ -105,8 +102,8 @@ top-left corner of Lightroom. Wait until both are finished before you go on.
 1. In the **Library**, select a few photos (start with 10–20). Back up your
    catalog first if you have not — see
    [Before you start](#before-you-start-back-up-your-catalog).
-2. Open **Library → Plug-in Extras → Analyze & Index Photos…**
-3. Under **AI Model**, choose:
+2. Open **Library → Plug-in Extras → Tag & Describe Photos…**
+3. Check that **AI Model** says:
    - **Mac:** `On this Mac · gemma-4-e4b-it-4bit`
    - **Windows:** `On this PC · gemma-4-E4B-it-Q4_K_M.gguf`
 4. Leave everything else as it is and click **Start**.
@@ -132,7 +129,7 @@ they load again on the next analysis or search, which takes a few seconds.
 
 ## 4. Search your photos
 
-1. Open **Library → Plug-in Extras → Advanced Search…**
+1. Open **Library → Plug-in Extras → Search Photos…**
 2. Describe what you are looking for, e.g. `dog on the beach` or
    `red car in front of a house`.
 3. Click **Search**.
@@ -144,7 +141,7 @@ Collections panel.
 
 ## Done
 
-Now run **Analyze & Index Photos** over the rest of your catalog.
+Now run **Tag & Describe Photos** over the rest of your catalog.
 
 When you want to explore more, the [Plugin Guide](Plugin-Guide) lists every
 feature. Stuck? See [Troubleshooting](Troubleshooting).

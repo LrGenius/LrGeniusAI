@@ -116,8 +116,8 @@ user can read (`lrg_common::api_token`):
 | Linux | `$XDG_CONFIG_HOME/LrGeniusAI/api-token`, or `~/.config/LrGeniusAI/api-token` |
 
 A plug-in on the same computer reads that file itself. For one on another
-computer, print the token and paste it under *Plug-in Manager → Backend
-Server → Access token*:
+computer, print the token and paste it under *Plug-in Manager → Advanced:
+LrGeniusAI service → Access token*:
 
 ```bash
 geniusai-server token          # prints it (makes it if there is none yet)
@@ -544,7 +544,7 @@ Studio is offered without a second copy.
 export LRG_LLAMA_MODEL_GGUF=/path/to/model-Q4_K_M.gguf
 export LRG_LLAMA_MMPROJ_GGUF=/path/to/mmproj-BF16.gguf
 
-# Tuning. The plugin's "Local AI Model" settings send these per request and
+# Tuning. The plugin's "Advanced: AI engine" settings send these per request and
 # take precedence; these are the fallback when it does not.
 export LRG_LLAMA_N_CTX=8192       # context window
 export LRG_LLAMA_N_PARALLEL=1     # photos decoded concurrently

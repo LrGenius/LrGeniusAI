@@ -122,7 +122,7 @@ function Secrets.get(field)
 			.. LABELS[field]
 			.. " could not be read from the system's password storage ("
 			.. err
-			.. "). Enter it again under Plug-in Manager → Optional AI providers."
+			.. "). Enter it again under Plug-in Manager → Cloud AI and other servers."
 		addProblem(problem)
 		return "", problem
 	end
@@ -394,7 +394,7 @@ function Secrets.getBackendToken()
 	if value == nil then
 		local problem = "The backend's access token could not be read from the system's password storage ("
 			.. err
-			.. "). Enter it again under Plug-in Manager → Backend Server."
+			.. "). Enter it again under Plug-in Manager → Advanced: LrGeniusAI service."
 		addProblem(problem)
 		return "", problem
 	end

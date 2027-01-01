@@ -293,7 +293,7 @@ stream ends; it reconnects and catches up from the log.
 ## The page and the menu item
 
 *Library → Plug-in Extras → Chat with Your Catalog...* (`TaskChat.lua`)
-picks the model to start with — the one chosen for Analyze & Index, whichever
+picks the model to start with — the one chosen for Tag & Describe, whichever
 provider it is on, otherwise the first installed local one, MLX first on a Mac
 — opens a chat with the agent token, every connection the user has set up and
 the same engine settings indexing uses (so the backend does not reload the

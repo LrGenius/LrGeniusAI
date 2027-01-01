@@ -34,7 +34,7 @@ local RECIPIENTS = {
 	openai_compatible = "your AI server",
 }
 
---- The model to chat with: the one chosen for Analyze & Index, whichever
+--- The model to chat with: the one chosen for Tag & Describe, whichever
 --- provider it is on, otherwise the first installed local one — MLX first on
 --- a Mac, where the release build has no llama.cpp.
 --- @return string|nil provider
@@ -66,10 +66,10 @@ local function confirmRecipient(provider)
 	end
 	local answer = LrDialogs.confirm(
 		"This chat sends your catalog to " .. recipient,
-		"The chat runs on the model chosen for Analyze & Index. What it reads to do its work — your "
+		"The chat runs on the model chosen for Tag & Describe. What it reads to do its work — your "
 			.. "messages, photo previews, metadata and the names of recognised people — goes to "
 			.. recipient
-			.. " with every step, under their terms. Pick a local model for Analyze & Index to keep "
+			.. " with every step, under their terms. Pick a local model for Tag & Describe to keep "
 			.. "the chat on this computer.",
 		"Open the chat",
 		"Cancel"
@@ -92,8 +92,8 @@ LrTasks.startAsyncTask(function()
 		if not provider then
 			LrDialogs.message(
 				"The chat needs an AI model",
-				"Choose a model for Analyze & Index — a cloud model, an AI server, or a model on this "
-					.. "computer (Plug-in Manager > LrGeniusAI > Local AI Model) — then open the chat again.",
+				"Choose a model for Tag & Describe — a cloud model, an AI server, or a model on this "
+					.. "computer (Plug-in Manager > LrGeniusAI > AI on this computer) — then open the chat again.",
 				"info"
 			)
 			return

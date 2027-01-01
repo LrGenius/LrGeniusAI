@@ -1,4 +1,4 @@
--- Analyze & Index: exporting photos, sending them to the backend, and the run
+-- Tag & Describe: exporting photos, sending them to the backend, and the run
 -- over a selection that writes the results back.
 -- Part of SearchIndexAPI; the request code it uses is in APISearchIndex.lua.
 
@@ -732,13 +732,13 @@ local function buildPhotoOptions(photo, photoId, options)
 end
 
 -- The warning for a photo whose results were indexed but whose per-photo
--- callback (writing them to the catalog, in Analyze & Index) failed. Before,
+-- callback (writing them to the catalog, in Tag & Describe) failed. Before,
 -- this went to the log only and the photo counted as a plain success.
 local function callbackWarning(filename, err)
 	return tostring(filename)
 		.. ": indexed, but writing the results to the catalog failed ("
 		.. tostring(err)
-		.. '). Run "Retrieve Metadata from Backend" on the photo to write them.'
+		.. '). Run "Restore Saved AI Metadata" on the photo to write them.'
 end
 
 ---
@@ -1397,7 +1397,7 @@ function SearchIndexAPI.analyzeAndIndexSelectedPhotos(selectedPhotos, progressSc
 			errorMessages,
 			string.format(
 				runError
-						and "%d photo(s) were not indexed because the run stopped early. Run Analyze & Index on them again."
+						and "%d photo(s) were not indexed because the run stopped early. Run Tag & Describe on them again."
 					or "%d photo(s) were not indexed because Lightroom did not export them. Videos cannot be indexed; for photos, check that the original or a smart preview is available.",
 				unreached
 			)

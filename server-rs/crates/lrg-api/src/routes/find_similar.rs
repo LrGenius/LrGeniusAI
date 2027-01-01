@@ -106,7 +106,7 @@ async fn find_similar(State(state): State<Arc<AppState>>, body: Option<Json<Valu
     let not_indexed = || {
         Json(json!({
             "results": [],
-            "warning": "This photo is not in the search index. Run 'Analyze & Index' first.",
+            "warning": "This photo is not in the search index. Run 'Tag & Describe' first.",
         }))
         .into_response()
     };
@@ -172,7 +172,7 @@ async fn find_similar(State(state): State<Arc<AppState>>, body: Option<Json<Valu
         let Some(target_emb) = target.vector.as_ref() else {
             return Json(json!({
                 "results": [],
-                "warning": "This photo has no image embedding. Run 'Analyze & Index' with embeddings enabled.",
+                "warning": "This photo has no image embedding. Run 'Tag & Describe' with embeddings enabled.",
             }))
             .into_response();
         };
@@ -201,7 +201,7 @@ async fn find_similar(State(state): State<Arc<AppState>>, body: Option<Json<Valu
         if skipped > 0 {
             answer["warning"] = json!(format!(
                 "{skipped} photo(s) were left out because they and this photo were analyzed \
-                 with different versions of the AI search model. Run 'Analyze & Index Photos' \
+                 with different versions of the AI search model. Run 'Tag & Describe Photos' \
                  on the older ones again to compare them."
             ));
         }
@@ -218,7 +218,7 @@ async fn find_similar(State(state): State<Arc<AppState>>, body: Option<Json<Valu
     let Some(target_phash) = target_phash else {
         return Json(json!({
             "results": [],
-            "warning": "This photo has no perceptual hash. Run 'Analyze & Index' first.",
+            "warning": "This photo has no perceptual hash. Run 'Tag & Describe' first.",
         }))
         .into_response();
     };

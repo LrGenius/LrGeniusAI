@@ -382,7 +382,7 @@ pub(crate) fn parse_options(fields: &HashMap<String, String>) -> ParsedOptions {
     // deliberately does *not* imply `embeddings` or `metadata` — the SigLIP2
     // embedding is ~316-480ms/photo and the LLM is seconds, while culling uses
     // the embedding only as a secondary near-duplicate signal that pHash plus
-    // capture time already covers for bursts. A later full Analyze & Index run
+    // capture time already covers for bursts. A later full Tag & Describe run
     // backfills embeddings without redoing any of this.
     let cull_pass = has_task("cull");
 
@@ -2631,7 +2631,7 @@ async fn finish_one(
                             main_metadata.insert(FACE_ROWS_BEHIND_KEY.into(), json!(true));
                             warnings.push(format!(
                                 "{filename}: the faces could not be saved for People ({e}). \
-                                 Run 'Analyze & Index Photos' on it again."
+                                 Run 'Tag & Describe Photos' on it again."
                             ));
                         }
                     }

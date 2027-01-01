@@ -1,7 +1,9 @@
 --[[
-    Provides an advanced search dialog: semantic and metadata search over the photos LrGeniusAI
+    The Search Photos dialog: semantic and metadata search over the photos LrGeniusAI
     has indexed, which can be ordered and restricted by the stored aesthetic score and genre.
     With no search term it lists the best photos by aesthetic score instead.
+    "Open in Browser" hands the same search to the page of TaskSearchBrowser.lua, which previews
+    every result.
 ]]
 
 ---
@@ -49,7 +51,7 @@ local function buildCoverageWarning()
 		table.insert(
 			lines,
 			string.format(
-				'New AI search model: %d of %d photos were indexed with the previous one and cannot be found by a search yet.\nRun Library > Plug-in Extras > Analyze & Index Photos with "Enable smart photo search" again to bring them up to date.',
+				'New AI search model: %d of %d photos were indexed with the previous one and cannot be found by a search yet.\nRun Library > Plug-in Extras > Tag & Describe Photos with "Enable smart photo search" again to bring them up to date.',
 				coverage.outdated,
 				coverage.total
 			)
@@ -59,7 +61,7 @@ local function buildCoverageWarning()
 		table.insert(
 			lines,
 			LOC(
-				'$$$/LrGeniusAI/AdvancedSearchTask/WarnUnindexed=^1 of ^2 photos have no search index yet and cannot be found by a search.\nRun Library > Plug-in Extras > Analyze & Index Photos with "Enable smart photo search" to include them.',
+				'$$$/LrGeniusAI/AdvancedSearchTask/WarnUnindexed=^1 of ^2 photos have no search index yet and cannot be found by a search.\nRun Library > Plug-in Extras > Tag & Describe Photos with "Enable smart photo search" to include them.',
 				tostring(coverage.unindexed),
 				tostring(coverage.total)
 			)
@@ -335,14 +337,16 @@ local function showAdvancedSearchDialog(ctx, coverageWarning, genres)
 	})
 
 	local result = LrDialogs.presentModalDialog({
-		title = LOC("$$$/LrGeniusAI/AdvancedSearchTask/WindowTitle=Advanced Search"),
+		title = "Search Photos",
 		contents = contents,
 		actionVerb = LOC("$$$/LrGeniusAI/common/Search=Search"),
 		cancelVerb = LOC("$$$/LrGeniusAI/common/Cancel=Cancel"),
+		-- The same search as a page with a preview of every result.
+		otherVerb = "Open in Browser",
 		resizable = false,
 	})
 
-	if result == "ok" then
+	if result == "ok" or result == "other" then
 		-- Persist dialog options to prefs for next time
 		prefs.searchScope = props.searchScope
 		prefs.searchInSemanticSiglip = props.searchInSemanticSiglip
@@ -360,6 +364,7 @@ local function showAdvancedSearchDialog(ctx, coverageWarning, genres)
 			prefs.searchHistory = Util.pushHistory(prefs.searchHistory, props.searchTerm, Defaults.inputHistoryLength)
 		end
 		props.genreItems = genreItems
+		props.openInBrowser = result == "other"
 		return props
 	else
 		return nil
@@ -379,6 +384,11 @@ LrTasks.startAsyncTask(function()
 
 		local props = showAdvancedSearchDialog(context, buildCoverageWarning(), SearchIndexAPI.getSearchGenres())
 		if props == nil then
+			return
+		end
+		if props.openInBrowser then
+			-- It reads the options just saved to prefs, and runs its own task.
+			SearchBrowser.open(props.searchTerm)
 			return
 		end
 		local hasTerm = Util.trim(props.searchTerm or "") ~= ""

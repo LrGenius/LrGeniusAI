@@ -125,7 +125,7 @@ sources = [
 
 # Getting-Started and Troubleshooting used to be pure point-in-time prose, and
 # were left untracked for that reason. They now walk the reader through the
-# *On-device AI models* download and name the cache directory the models land
+# *AI on this computer* download and name the cache directory the models land
 # in, which are moving parts — a page that tells a stuck user to look in the
 # wrong directory is worse than one that says nothing. Getting-Started also
 # names the recommended local model as the dropdowns show it, so the two model
@@ -293,7 +293,7 @@ sources = [
 sources = [
   "plugin/LrGeniusAI.lrdevplugin/TaskSemanticSearch.lua",
   "server-rs/crates/lrg-api/src/routes/search.rs",
-  # Search (browser): the menu item, its pure helpers and the page it opens.
+  # Search Photos ▸ Open in Browser: the menu item, its pure helpers and the page it opens.
   "plugin/LrGeniusAI.lrdevplugin/TaskSearchBrowser.lua",
   "plugin/LrGeniusAI.lrdevplugin/SearchBrowser.lua",
   "server-rs/crates/lrg-api/src/ui/search.html",
@@ -302,6 +302,7 @@ sources = [
 [page."Help-Find-Similar.md"]
 sources = [
   "plugin/LrGeniusAI.lrdevplugin/TaskFindSimilarImages.lua",
+  "plugin/LrGeniusAI.lrdevplugin/FindSimilarFaces.lua",
   "server-rs/crates/lrg-api/src/routes/find_similar.rs",
   "server-rs/crates/lrg-api/src/routes/group_similar.rs",
 ]

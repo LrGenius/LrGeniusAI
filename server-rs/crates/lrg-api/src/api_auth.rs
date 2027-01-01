@@ -49,7 +49,7 @@ const WRONG_TOKEN: &str = "This request did not carry the backend's access token
                            backend runs on the same computer; an older plug-in does not, so \
                            update the plug-in. For a backend on another computer, run \
                            `geniusai-server token` there and paste what it prints under \
-                           Plug-in Manager > LrGeniusAI > Backend Server > Access token.";
+                           Plug-in Manager > LrGeniusAI > Advanced: LrGeniusAI service > Access token.";
 
 const NOT_THIS_COMPUTER: &str = "This backend only answers requests addressed to this computer \
                                  (127.0.0.1 or localhost).";

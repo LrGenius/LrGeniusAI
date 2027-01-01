@@ -516,7 +516,7 @@ impl OpenAiProvider {
         let Some(data) = body.get("data").and_then(Value::as_array) else {
             return Err(match status {
                 401 | 403 => "OpenAI rejected the API key. Check the key under Plug-in Manager → \
-                              Optional AI providers."
+                              Cloud AI and other servers."
                     .to_string(),
                 _ => format!(
                     "Could not list OpenAI's models: {}",

@@ -162,7 +162,7 @@ how to set it up, in the same PR.
 ---
 
 ## ✅ Testing
-- **Smoke Tests**: Run `TaskAutomatedTests.lua` within Lightroom to verify plugin-backend connectivity.
+- **Smoke Tests**: Run *Plug-in Manager → LrGeniusAI → Developer tools → Run Automated Tests...* in Lightroom (shown when the plugin is loaded from its `.lrdevplugin` folder) to verify plugin-backend connectivity.
 - **Lightroom Tests over MCP**: With Lightroom open (the agent bridge starts with it) and `LRGENIUS_MCP_TOKEN` set to the agent token from the Plug-in Manager, `cd server-rs && cargo test -p lrg-mcp --test live_lightroom -- --ignored --test-threads=1` runs the plugin's in-Lightroom tests through the MCP endpoint (see `docs/wiki/Dev-Agent-Bridge.md`). They work on whichever catalog is open, so use a test catalog that holds copies of your photos, above all with `LRG_LIVE_WRITES=1`, which changes photos. AI coding agents run the full live test from `.claude/skills/lrgenius-mcp-full-test/SKILL.md` and must not test in your production catalog without your approval.
 - **Plugin Unit Tests**: Pure Lua logic (helpers in `Util.lua`, keyword and photo-id handling) is tested headlessly with [busted](https://lunarmodules.github.io/busted/): run `busted` from the repo root (`luarocks install busted`). Specs live in `plugin/spec/`, `.busted` configures them, and `plugin/spec/spec_helper.lua` stubs the Lightroom SDK. CI runs them via `lua-tests.yml`. Add specs when you touch pure helpers.
 - **Backend Tests**: `cd server-rs && cargo test --workspace`.
@@ -209,7 +209,7 @@ Describe only what this PR ships.
 Caption and Alt Text used to get the same sentence. Alt text now describes what
 is visible in the photo, for people who use a screen reader.
 
-**Where to find it:** tick **Alt Text** in *Analyze & Index*.
+**Where to find it:** tick **Alt Text** in *Tag & Describe*.
 ```
 
 The release reads the section when the tag is built, so it can still be improved

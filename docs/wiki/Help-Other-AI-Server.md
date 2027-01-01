@@ -29,7 +29,7 @@ or, if you want Claude through OpenRouter, use OpenRouter here.
 
 ## Setting it up
 
-*File → Plug-in Manager → LrGeniusAI → Optional AI providers*:
+*File → Plug-in Manager → LrGeniusAI → Cloud AI and other servers*:
 
 1. **Other AI server** — the server's address.
 2. **API key** — only if the server needs one. Leave it empty otherwise.
@@ -80,7 +80,7 @@ Examples:
   photo, as cloud models do — LrGeniusAI cannot tell an OpenRouter model from a
   small one on your own machine. A small model copies from that list instead
   of looking at the photo, so set it to *Never* for one (see
-  [Analyze & Index](Help-Analyze-and-Index#hierarchy--language)).
+  [Tag & Describe](Help-Analyze-and-Index#hierarchy--language)).
 - **One photo at a time.** Requests to your own server are sent one after the
   other, as for Ollama and LM Studio: most such servers run a single model
   that would process them one by one anyway.

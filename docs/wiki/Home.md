@@ -15,12 +15,12 @@ Welcome to the project wiki.
 
 ### Feature guides
 
-- [Help: Analyze and Index](Help-Analyze-and-Index) — AI tagging, descriptions, search embeddings, species identification
+- [Help: Tag & Describe](Help-Analyze-and-Index) — AI tagging, descriptions, search embeddings, species identification
 - [Help: AI Edit Photos](Help-AI-Edit) *(beta)* — generate and apply Lightroom develop recipes
-- [Help: Advanced Search](Help-Advanced-Search) — semantic free-text search
+- [Help: Search Photos](Help-Advanced-Search) — semantic free-text search
 - [Help: Cull Photos](Help-Cull-Photos) *(beta)* — burst grouping, ranking, Picks/Alternates/Rejects
 - [Help: People & Faces](Help-People-Faces) — face clusters, person names, face-based collections
-- [Help: Find Similar Images](Help-Find-Similar) — near-duplicate and content-similar search
+- [Help: Find Similar Photos](Help-Find-Similar) — near-duplicate and content-similar search
 - [Help: Keyword Deduplication and De-Clutter](Help-Keyword-Dedup-and-Declutter) — synonym merging and auto de-clutter
 - [Help: Train from Edits](Help-Train-From-Edits) — save your edits as AI style examples
 - [Help: AI Agents (MCP)](Help-AI-Agents) — let Claude, LM Studio or another AI agent search your catalog and work in Lightroom

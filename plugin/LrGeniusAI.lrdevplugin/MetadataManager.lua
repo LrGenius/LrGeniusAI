@@ -21,7 +21,7 @@ local function catalogBusy()
 		.. tostring(timeout or "too many")
 		.. " seconds (another task was writing to it)."
 end
-local RETRIEVE_HINT = ' Run "Retrieve Metadata from Backend" on the photo to write it.'
+local RETRIEVE_HINT = ' Run "Restore Saved AI Metadata" on the photo to write it.'
 
 local function keywordCacheGet(sessionCache, parent, name)
 	if not sessionCache or type(name) ~= "string" or name == "" then
@@ -192,7 +192,7 @@ function MetadataManager.applyMetadata(photo, response, validatedData, options)
 	-- Gated on `options.applyKeywords` (folded into `saveKeywords` above), not
 	-- on `prefs.generateKeywords`. That preference is written by the Analyze &
 	-- Index dialog alone, so unchecking keywords there used to silently
-	-- suppress them in "Retrieve Metadata from Backend" as well, whatever that
+	-- suppress them in "Restore Saved AI Metadata" as well, whatever that
 	-- dialog's own checkbox said.
 	if saveKeywords and keywords ~= nil and type(keywords) == "table" then
 		-- Callers processing a batch should pass `options.keywordSessionCache` so the
@@ -1280,7 +1280,7 @@ end
 --
 -- The container is dropped because it is not a description of the photo: the
 -- hierarchy the LLM returns, which is what the backend stores after analysis,
--- has no such root, and "Retrieve Metadata" writes a stored hierarchy back
+-- has no such root, and "Restore Saved AI Metadata" writes a stored hierarchy back
 -- *under* the current container — so with keyword hierarchy on, a root left in
 -- here comes back as "LrGeniusAI > LrGeniusAI > ...". It would also put
 -- "LrGeniusAI" into the backend's keyword search text of every photo filed
@@ -1910,7 +1910,7 @@ function MetadataManager.applySpecies(photo, species, options)
 			warnings,
 			"The species keywords were not saved: "
 				.. catalogBusy()
-				.. " Run Analyze & Index on the photo again, with species identification on, to add them."
+				.. " Run Tag & Describe on the photo again, with species identification on, to add them."
 		)
 	end
 

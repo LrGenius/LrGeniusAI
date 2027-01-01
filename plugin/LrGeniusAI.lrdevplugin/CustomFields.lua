@@ -220,7 +220,7 @@ end
 -- A photo's stored keywords without those of the fields.
 --
 -- The index also learns the field keywords, as part of the photo's keywords in
--- the catalog. "Retrieve Metadata" writes them from the answers; from the
+-- the catalog. "Restore Saved AI Metadata" writes them from the answers; from the
 -- keyword list they would come back beside a newer answer.
 -- @param keywords table|nil The keyword hierarchy of the photo data
 -- @param fields table Field definitions

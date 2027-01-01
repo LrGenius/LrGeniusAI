@@ -20,7 +20,7 @@ LrGeniusAI adds a backend-powered AI layer to Lightroom Classic. It helps you:
   `AgentCommands.lua`); see `docs/wiki/Help-AI-Agents.md` and read
   `docs/wiki/Disclaimer.md` first
 - Chat with the catalog in the browser (*Chat with Your Catalog*, `TaskChat.lua`):
-  the model chosen for Analyze & Index — local or cloud, and switchable on the
+  the model chosen for Tag & Describe — local or cloud, and switchable on the
   chat page — does that same work, asking before it changes anything
 
 The plugin is designed to work with local and cloud providers, while keeping Lightroom as your main workspace.
@@ -29,7 +29,7 @@ The plugin is designed to work with local and cloud providers, while keeping Lig
 
 ## Core Features
 
-### Analyze and Index
+### Tag & Describe
 
 - Batch-process selected, visible, all, or missing photos
 - Generate embeddings for semantic retrieval
@@ -48,13 +48,13 @@ The plugin is designed to work with local and cloud providers, while keeping Lig
   indexed photos lack one, exports small JPEGs of those in batches, and touches nothing else.
   (Not `requestJpegThumbnail`: Lightroom delivers a few previews and then stops answering.)
 
-### Advanced Search
+### Search Photos
 
 - Semantic search using image/text embeddings
 - Metadata field search (`keywords`, `caption`, `title`, `alt_text`)
 - Scope search to current selection/view/catalog
 - Order or restrict results by aesthetic score and genre; with no search term, list the best photos by score
-- *Search (browser)...* (`TaskSearchBrowser.lua`, pure helpers in `SearchBrowser.lua`) runs the
+- *Open in Browser* in the dialog (`TaskSearchBrowser.lua`, pure helpers in `SearchBrowser.lua`) runs the
   same search in the web browser (served by the backend at `/v1/ui/search`) with a preview of
   every result, searching again as the options change. Lightroom keeps a progress bar running
   while it is open, which hands the page the current view and selection and turns the results
@@ -189,7 +189,7 @@ never has, so it could only ever fail. It has been removed rather than left in
 place as a button that does nothing.
 
 If you have an indexed backend database from a UUID-era version, run
-**Analyze & Index Photos** over the catalog again. Photos that are already
+**Tag & Describe Photos** over the catalog again. Photos that are already
 indexed under the current IDs are skipped, so this costs nothing beyond the
 photos that genuinely need re-indexing.
 
@@ -265,7 +265,7 @@ culling results or develop edits remains an intentional photo modification.
 1. Include uncached photos, photos with an older plugin ID, a virtual copy and
    offline originals. Record `getRawMetadata("lastEditTime")` for each photo and
    membership of Date Edited smart collections.
-2. Select one photo, start Analyze & Index and allow the automatic claim to
+2. Select one photo, start Tag & Describe and allow the automatic claim to
    finish. Only actual result application to selected photos may change Date
    Edited; all other photos must retain their recorded timestamps.
 3. Run manual claiming, scoped search, result lookup, “New or unprocessed
@@ -297,7 +297,7 @@ When using a **shared backend** with multiple Lightroom catalogs, the backend do
 
 ### Manual “Claim photos for this catalog”
 
-In `Plug-in Manager -> LrGeniusAI -> Backend Server` you can click **Claim photos for this catalog** to:
+In `Plug-in Manager -> LrGeniusAI -> Advanced: LrGeniusAI service` you can click **Claim photos for this catalog** to:
 
 - Re-run the claim (e.g. after restoring a backup or re-adding many photos).
 - Manually fix visibility if automatic claim did not run or failed.
@@ -321,8 +321,8 @@ When it runs:
 
 - on its own, about two minutes after Lightroom starts and then once a day (checked hourly), as
   long as *Remove photos deleted from Lightroom from the search index automatically* is ticked in
-  `Plug-in Manager -> LrGeniusAI -> Backend Server` (on by default);
-- soon after **Advanced Search** or **Find Similar Images** found matches the catalog no longer
+  `Plug-in Manager -> LrGeniusAI -> Advanced: LrGeniusAI service` (on by default);
+- soon after **Search Photos** or **Find Similar Photos** found matches the catalog no longer
   has — those are deleted photos still in the index (at most every ten minutes);
 - when you click **Clean up index now** in the same section. That run reports what it did.
 
@@ -367,7 +367,7 @@ In the plugin settings dialog you can configure:
   backend keeps (`SearchIndexAPI.backendToken`). Kept in `LrPasswords`
   (`Secrets.BACKEND_TOKEN`), shown as dots. See *Access* in
   [Dev: Backend API](https://github.com/LrGenius/LrGeniusAI/wiki/Dev-Backend-API).
-- Optional AI providers: the OpenAI, Gemini and Anthropic keys, and an **Other AI server**
+- Cloud AI and other servers: the OpenAI, Gemini and Anthropic keys, and an **Other AI server**
   (any OpenAI-compatible server) with an optional key. Ollama and LM Studio have
   no settings: they are found at their default address on this computer, and
   one running elsewhere is the Other AI server.
@@ -376,7 +376,7 @@ In the plugin settings dialog you can configure:
   writes to disk as plain text.
   The fields show dots, not the key (`f:password_field`, in the onboarding
   wizard as well).
-- **Local AI Model (no external app)** — browse, download and select vision
+- **AI on this computer (no external app)** — browse, download and select vision
   models the backend runs itself, plus the advanced knobs (context size, photos
   in parallel, layers on the GPU). Which engine backs this section is decided
   by the backend: **MLX** for a backend on this Mac, **llama.cpp** with GGUF
@@ -398,7 +398,7 @@ In the plugin settings dialog you can configure:
   preset means "no persona of my own", and the backend's built-in one is used
   for that run. `Default` cannot be deleted, and is put back if an older
   install lost it.
-- Optional CLIP model download for advanced search
+- Download of the models for search, faces and species
 - **AI Agents (MCP)** — the agent bridge's switch (on by default; it starts with
   Lightroom and shows a progress bar only while an agent works), whether agents
   may change photos, and developer commands (`.lrdevplugin` installs only; ticking
@@ -406,17 +406,17 @@ In the plugin settings dialog you can configure:
   `LrPasswords` (`Secrets.getMcpToken`), shown as dots, and copied into an AI
   app's setup by one button per app. The first copy shows the agent warning and
   needs *I understand*.
-- In-Lightroom tests (`PluginTests.lua`): *Help → Developer: Run Automated
-  Tests...*, or headless through the agent bridge (`run_plugin_tests`).
+- In-Lightroom tests (`PluginTests.lua`): *Plug-in Manager → Developer tools* (`.lrdevplugin`
+  installs only), or headless through the agent bridge (`run_plugin_tests`).
 
 ---
 
 ## Typical Workflow
 
-1. Run **Analyze and Index Photos**
+1. Run **Tag & Describe Photos**
 2. Optionally validate generated metadata
-3. Use **Advanced Search** to find related images
-4. Use **People** and **Find Similar Faces** for portrait-heavy catalogs
+3. Use **Search Photos** to find related images
+4. Use **People** and **Find Similar Photos** for portrait-heavy catalogs
 5. Run **Cull Similar Photos** on a selection or the current view to create Picks / Alternates / Reject Candidates collections
 6. Re-run **Import Metadata from Catalog** if needed for sync
 
@@ -425,7 +425,7 @@ In the plugin settings dialog you can configure:
 ## Migration Notes
 
 If you are upgrading from an older version that stored Lightroom catalog UUIDs as primary IDs,
-re-run **Analyze & Index Photos** over the catalog. There is no migration path — photos already
+re-run **Tag & Describe Photos** over the catalog. There is no migration path — photos already
 indexed under the current IDs are skipped.
 
 API keys from versions that kept them in the plug-in prefs move to the password storage at

@@ -50,7 +50,7 @@ Defaults.speciesKeywords = false
 -- identification itself is language-independent.
 Defaults.speciesLinkLang = "auto"
 
--- Offered in the Analyze & Index dialog. Not the same list as
+-- Offered in the Tag & Describe dialog. Not the same list as
 -- `Defaults.generateLanguages`: that one names languages for an LLM to write
 -- in, these are Wikipedia subdomains, and the value has to be the subdomain.
 Defaults.speciesLinkLanguages = {
@@ -484,7 +484,7 @@ Defaults.credits = {
 		},
 	},
 	{
-		section = "Optional AI providers",
+		section = "Cloud AI and other servers",
 		items = {
 			{ name = "OpenAI API", author = "OpenAI", url = "https://platform.openai.com/" },
 			{ name = "Google Gemini API", author = "Google", url = "https://ai.google.dev/" },

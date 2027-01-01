@@ -11,22 +11,22 @@ which, and what you can tune to make the slow ones faster.
 
 | Feature | Calls an LLM? | What drives the time |
 |---|---|---|
-| **Analyze & Index — AI metadata** (keywords/title/caption/alt text) | **Yes, once per photo** | Model choice, export size, prompt options |
+| **Tag & Describe — AI metadata** (keywords/title/caption/alt text) | **Yes, once per photo** | Model choice, export size, prompt options |
 | **AI Edit Photos — AI retoucher** | **Yes, once per round** (up to *Edits per photo*, default 3) | Model choice, edits per photo, one Lightroom render per round, review dialog |
 | **AI Edit Photos — My style only** | No — matches your saved edits locally | Export size, review dialog |
 | **Deduplicate Keyword Synonyms** | Optional, once per cluster (not per photo) | Number of keyword clusters, not catalog size |
-| Analyze & Index — **search embeddings** (SigLIP2) | No — local ONNX model, always | Photo count only; same speed regardless of LLM choice |
-| Analyze & Index — **species identification** (BioCLIP 2) | No — local ONNX model, always | Photo count, and how many photos clear the organism pre-filter |
+| Tag & Describe — **search embeddings** (SigLIP2) | No — local ONNX model, always | Photo count only; same speed regardless of LLM choice |
+| Tag & Describe — **species identification** (BioCLIP 2) | No — local ONNX model, always | Photo count, and how many photos clear the organism pre-filter |
 | **Cull Photos** | No | Runs on metrics already computed during indexing |
-| **People / Find Similar Faces** | No | Vector lookup against already-indexed face embeddings |
-| **Find Similar Images** | No | Vector lookup (CLIP) or perceptual hash (phash) |
-| **Advanced Search** | No | Vector lookup against existing embeddings |
+| **People / Find Similar Photos** | No | Vector lookup against already-indexed face embeddings |
+| **Find Similar Photos** | No | Vector lookup (CLIP) or perceptual hash (phash) |
+| **Search Photos** | No | Vector lookup against existing embeddings |
 
-The practical upshot: **Analyze & Index and the AI Edit retoucher are the only
+The practical upshot: **Tag & Describe and the AI Edit retoucher are the only
 per-photo features where your LLM choice matters for speed.** Everything else is bounded by
 local compute on the backend machine and is unaffected by whether you
 picked a cheap cloud model or a big local one — but those features all
-*depend on* having run Analyze & Index first (embeddings for search/cull/find
+*depend on* having run Tag & Describe first (embeddings for search/cull/find
 similar, face detection for people/faces).
 
 ### The local pass that is not free: species identification
@@ -243,7 +243,7 @@ These are secondary compared to §2–4, but worth knowing:
    before committing to a model for the whole catalog. See the comparison
    checklist in [Help: Choosing AI Model](Help-Choosing-AI-Model#practical-recommendation).
 2. **Scope tightly.** Use `New or unprocessed photos` rather than
-   `Regenerate all data` unless you actually need to overwrite existing
+   `Create everything again` unless you actually need to overwrite existing
    results — regenerating re-runs the LLM call for photos that already have
    metadata.
 3. **Pick export size/quality for the job**: 512–1024px/60% for a fast bulk
@@ -275,6 +275,6 @@ These are secondary compared to §2–4, but worth knowing:
 
 - [Help: Choosing AI Model](Help-Choosing-AI-Model)
 - [Help: Local AI Models](Help-Local-AI-Models)
-- [Help: Analyze and Index](Help-Analyze-and-Index)
+- [Help: Tag & Describe](Help-Analyze-and-Index)
 - [Help: AI Edit Photos](Help-AI-Edit)
 - [Troubleshooting](Troubleshooting#9-local-model-timeout)

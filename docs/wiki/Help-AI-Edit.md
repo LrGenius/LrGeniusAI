@@ -94,7 +94,7 @@ is greyed out and the retoucher edits with global sliders only.
 Any provider set up in Plug-in Manager works — a cloud model (Google Gemini,
 OpenAI, Anthropic Claude), an AI server (Ollama, LM Studio, the Other AI server)
 or a model on this computer — as long as it **sees images** and can **call
-tools**. The dialog defaults to the model chosen for Analyze & Index.
+tools**. The dialog defaults to the model chosen for Tag & Describe.
 
 Editing asks more of a model than tagging. Large cloud models edit noticeably
 better than small local ones; a small local model may not manage the tool calls
@@ -105,7 +105,7 @@ round and a few cents per photo for the larger models; the run's summary lists
 the tokens used.
 
 > **Privacy.** With a cloud model, renders of every photo you edit go to that
-> provider, as they do for Analyze & Index. Pick a model on this computer to keep
+> provider, as they do for Tag & Describe. Pick a model on this computer to keep
 > them here.
 
 ### Review, keep or discard

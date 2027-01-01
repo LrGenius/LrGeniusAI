@@ -272,7 +272,7 @@ async fn arguments_are_checked_before_anything_reaches_lightroom() {
         json!({"photo_ids": ["p1"], "tasks": ["metadata"]}),
     )
     .await;
-    assert!(text(&metadata).contains("Analyze & Index"));
+    assert!(text(&metadata).contains("Tag & Describe"));
 }
 
 #[tokio::test]

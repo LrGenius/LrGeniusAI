@@ -21,7 +21,7 @@ Choose based on:
 
 ### Google Gemini
 
-Configure in *Plug-in Manager → Optional AI providers → Google Gemini key*. Models exposed today:
+Configure in *Plug-in Manager → Cloud AI and other servers → Google Gemini key*. Models exposed today:
 
 - `gemini-3.5-flash-lite` — cheapest and fastest; good for bulk keywording.
 - `gemini-3.8-flash` — balanced default for analyze-and-index runs.
@@ -59,11 +59,11 @@ When Gemini answers that it is busy ("high demand") or that you are sending
 requests too fast, the backend waits and asks again up to two times before the
 photo is reported as failed. A used-up daily quota is reported at once, since
 waiting a few seconds does not bring it back. Photos that still failed are
-picked up by running Analyze & Index again with **New or unprocessed photos**.
+picked up by running Tag & Describe again with **New or unprocessed photos**.
 
 ### OpenAI / ChatGPT
 
-Configure in *Plug-in Manager → Optional AI providers → OpenAI key*. Models exposed:
+Configure in *Plug-in Manager → Cloud AI and other servers → OpenAI key*. Models exposed:
 
 - `gpt-6-luna` — by far the cheapest; good for bulk keywording.
 - `gpt-6.1-terra` — balanced default for analyze-and-index runs.
@@ -89,7 +89,7 @@ Tokens.
 
 ### Anthropic Claude
 
-Configure in *Plug-in Manager → Optional AI providers → Anthropic key* (create
+Configure in *Plug-in Manager → Cloud AI and other servers → Anthropic key* (create
 one at [platform.claude.com](https://platform.claude.com/settings/keys)). The
 list is not curated: it shows every Claude model your key can use that reads
 photos and supports structured outputs, as Anthropic's own model list reports
@@ -146,7 +146,7 @@ LM Studio, or any OpenAI-compatible server as the *Other AI server*).
 ### Built-in: llama.cpp and MLX (no external app)
 
 The backend runs vision models itself. Open *Plug-in Manager → LrGeniusAI*,
-find the **Local AI Model** sections, pick a model, and click **Download** —
+find the **AI writing model** box, pick a model, and click **Download** —
 it then appears in the model dropdown as `On this Mac · <model>` or
 `On this PC · <model>`.
 
@@ -175,7 +175,7 @@ Both reuse models you already have: llama.cpp picks up GGUFs under
 
 One caveat that applies to both: **do not enable keyword aliases or bilingual
 keywords with a local model.** They turn every keyword into a structured object,
-which small models handle badly — the Analyze & Index dialog warns about it.
+which small models handle badly — the Tag & Describe dialog warns about it.
 Leave **Catalog vocabulary** on *Automatic*, which does not send your catalog's
 keywords to them: a small model copies from that list instead of looking at
 the photo.
@@ -218,7 +218,7 @@ computer is found automatically. See [LM Studio Setup](Help-LM-Studio-Setup).
 ### Other AI server (OpenRouter, llama.cpp server, LiteLLM, vLLM)
 
 Any server that speaks the OpenAI chat API can be entered as the **Other AI
-server** in *Plug-in Manager → Optional AI providers*, with an API key if it
+server** in *Plug-in Manager → Cloud AI and other servers*, with an API key if it
 needs one. That covers [OpenRouter](https://openrouter.ai) (hundreds of cloud
 models behind one key, some free), llama.cpp's `llama-server`, LiteLLM, vLLM,
 and Ollama or LM Studio running on another computer. Its models appear under
@@ -242,7 +242,7 @@ the server's name, e.g. `OpenRouter · google/gemini-2.5-flash`. See
 
 ## Practical recommendation
 
-The dropdown in *Analyze & Index* always reflects what the
+The dropdown in *Tag & Describe* always reflects what the
 backend currently advertises — newer models that ship with future backend
 updates will appear automatically. If a model you expect is missing, check
 that the corresponding API key or server is configured and reachable from the

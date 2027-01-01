@@ -1024,7 +1024,7 @@ fn grouping_warnings(outcome: &GroupingOutcome) -> Vec<String> {
     if outcome.missing_count > 0 && outcome.indexed_count == 0 {
         warnings.push(format!(
             "None of the {} selected photo(s) have been analyzed yet, so there is nothing to \
-             group. Run 'Analyze & Index Photos' on them first.",
+             group. Run 'Tag & Describe Photos' on them first.",
             outcome.missing_count
         ));
         return warnings;
@@ -1032,14 +1032,14 @@ fn grouping_warnings(outcome: &GroupingOutcome) -> Vec<String> {
     if outcome.missing_count > 0 {
         warnings.push(format!(
             "{} selected photo(s) have not been analyzed yet and were skipped. Run \
-             'Analyze & Index Photos' on them to include them.",
+             'Tag & Describe Photos' on them to include them.",
             outcome.missing_count
         ));
     }
     if outcome.outdated_embeddings > 0 {
         warnings.push(format!(
             "{} photo(s) were analyzed with an earlier AI search model, so what they show was \
-             not compared. Run 'Analyze & Index Photos' on them again.",
+             not compared. Run 'Tag & Describe Photos' on them again.",
             outcome.outdated_embeddings
         ));
     }
@@ -1050,7 +1050,7 @@ fn grouping_warnings(outcome: &GroupingOutcome) -> Vec<String> {
             format!(
                 "{} photo(s) have no aesthetic score from the current AI model yet, so their \
                  aesthetic term rests on a contrast and colour heuristic, which can rank them \
-                 unevenly against scored photos in the same group. Run 'Analyze & Index \
+                 unevenly against scored photos in the same group. Run 'Tag & Describe \
                  Photos' on them to score them.",
                 outcome.aesthetic_missing
             )
@@ -1058,7 +1058,7 @@ fn grouping_warnings(outcome: &GroupingOutcome) -> Vec<String> {
             format!(
                 "{} photo(s) have no aesthetic score because the photo quality model is not \
                  downloaded yet, so their aesthetic term rests on a contrast and colour \
-                 heuristic. Run \"Download AI models\" in Plug-in Manager, then 'Analyze & Index \
+                 heuristic. Run \"Download AI models\" in Plug-in Manager, then 'Tag & Describe \
                  Photos' on them.",
                 outcome.aesthetic_missing
             )
@@ -1181,7 +1181,7 @@ fn grouping_warnings(outcome: &GroupingOutcome) -> Vec<String> {
             )
         } else {
             "No visual embeddings are stored for these photos, so grouping used perceptual \
-             hashes and capture time only. Re-run 'Analyze & Index Photos' with embeddings \
+             hashes and capture time only. Re-run 'Tag & Describe Photos' with embeddings \
              enabled for content-aware grouping."
                 .to_string()
         });
@@ -1585,7 +1585,7 @@ mod tests {
         let warnings = grouping_warnings(&o);
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(warnings[0].starts_with("4 photo(s) have no aesthetic score"));
-        assert!(warnings[0].contains("Analyze & Index"), "{warnings:?}");
+        assert!(warnings[0].contains("Tag & Describe"), "{warnings:?}");
         assert!(!warnings[0].contains("Download AI models"), "{warnings:?}");
 
         o.aesthetic_model_ready = false;
