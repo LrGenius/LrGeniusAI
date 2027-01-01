@@ -12,7 +12,6 @@ chrono.workspace = true
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 log.workspace = true
 lrg-api.workspace = true
-lrg-common.workspace = true
 lrg-mcp.workspace = true
 lrg-providers.workspace = true
 rmcp = { version = "3.5.1", default-features = false, features = ["client", "server", "transport-async-rw"] }

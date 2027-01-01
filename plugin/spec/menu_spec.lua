@@ -45,7 +45,7 @@ describe("Info.lua menus", function()
 			names = names + 1
 			assert.is_truthy(readFile(name), name .. " is missing")
 		end
-		assert.is_true(names >= 3)
+		assert.is_true(names >= 2)
 	end)
 end)
 

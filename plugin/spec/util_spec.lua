@@ -85,28 +85,6 @@ describe("Util.split", function()
 	end)
 end)
 
-describe("Util.table_size", function()
-	it("counts array entries", function()
-		assert.are.equal(3, Util.table_size({ 1, 2, 3 }))
-	end)
-
-	it("counts hash entries", function()
-		assert.are.equal(2, Util.table_size({ a = 1, b = 2 }))
-	end)
-
-	it("is zero for an empty table", function()
-		assert.are.equal(0, Util.table_size({}))
-	end)
-end)
-
-describe("Util.get_keys", function()
-	it("returns all keys of a hash table", function()
-		local keys = Util.get_keys({ a = 1, b = 2 })
-		table.sort(keys)
-		assert.are.same({ "a", "b" }, keys)
-	end)
-end)
-
 describe("Util.deepcopy", function()
 	it("produces an independent copy of nested tables", function()
 		local original = { a = 1, nested = { b = 2 } }
@@ -126,31 +104,6 @@ describe("Util.deepcopy", function()
 
 	it("returns nil for nil", function()
 		assert.is_nil(Util.deepcopy(nil))
-	end)
-end)
-
-describe("Util.keywordToHierarchyString", function()
-	-- Build a fake LrKeyword chain: Owl's parent is Bird, Bird's parent is Animal.
-	local function fakeKeyword(name, parent)
-		return {
-			getName = function()
-				return name
-			end,
-			getParent = function()
-				return parent
-			end,
-		}
-	end
-
-	it("joins the keyword ancestry top-down with '>'", function()
-		local animal = fakeKeyword("Animal", nil)
-		local bird = fakeKeyword("Bird", animal)
-		local owl = fakeKeyword("Owl", bird)
-		assert.are.equal("Animal>Bird>Owl", Util.keywordToHierarchyString(owl))
-	end)
-
-	it("returns just the name for a top-level keyword", function()
-		assert.are.equal("Animal", Util.keywordToHierarchyString(fakeKeyword("Animal", nil)))
 	end)
 end)
 

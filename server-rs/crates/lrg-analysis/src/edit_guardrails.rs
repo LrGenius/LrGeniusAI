@@ -377,16 +377,6 @@ pub fn derive_budget_with_faces(
     budget
 }
 
-/// The contrast-increasing moves in a recipe, summed.
-///
-/// Only the increases count. A profile that pulls contrast down and raises
-/// clarity slightly is not spending from this budget on net, and treating the
-/// sum of absolute values as spend would block edits that reduce contrast — the
-/// exact edits a harshly lit frame needs.
-pub fn contrast_spend(contrast: f64, clarity: f64, dehaze: f64, curve_strength: f64) -> f64 {
-    contrast.max(0.0) + clarity.max(0.0) + dehaze.max(0.0) + curve_strength.max(0.0)
-}
-
 /// Scale a set of contrast-increasing moves so their total fits the budget.
 ///
 /// Scaling rather than clamping each value keeps the profile's *proportions* —
@@ -550,9 +540,6 @@ mod tests {
     fn only_increases_count_against_the_contrast_budget() {
         // A harshly lit frame needs contrast pulled *down*, and a rule reading
         // magnitude rather than direction would block exactly that.
-        assert_eq!(contrast_spend(-30.0, 0.0, 0.0, 0.0), 0.0);
-        assert_eq!(contrast_spend(10.0, 5.0, 0.0, 0.0), 15.0);
-
         let mut moves = [-30.0, 0.0];
         assert!(!fit_contrast_moves(&mut moves, 0.0));
         assert_eq!(moves, [-30.0, 0.0]);

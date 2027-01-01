@@ -253,27 +253,6 @@ fn species_line(species: &DetectedSpecies) -> Option<String> {
     }
 }
 
-/// Flatten nested keyword categories to a simple list (pre-order:
-/// category, then its children), matching `_flatten_keyword_categories`.
-pub fn flatten_keyword_categories(categories: &KeywordCategories) -> Vec<String> {
-    match categories {
-        KeywordCategories::Flat(list) => list.clone(),
-        KeywordCategories::Nested(tree) => {
-            let mut out = Vec::new();
-            fn walk(tree: &crate::types::KeywordTree, out: &mut Vec<String>) {
-                for (key, children) in tree.iter() {
-                    out.push(key.clone());
-                    if !children.is_empty() {
-                        walk(children, out);
-                    }
-                }
-            }
-            walk(tree, &mut out);
-            out
-        }
-    }
-}
-
 /// The alt text item of the default user prompt.
 const ALT_TEXT_ITEM: &str = "* Alt text for screen readers: describe what is visible — the main \
      subject, where things are in the frame and how they relate — for someone who cannot see \
@@ -1258,23 +1237,6 @@ mod tests {
             "the prompt must tell the model that omission is expected"
         );
         assert!(prompt.contains("put it under \"Unsorted\""));
-    }
-
-    #[test]
-    fn nested_keyword_categories_flatten_in_preorder() {
-        use crate::types::KeywordTree;
-        let tree: KeywordTree = KeywordTree(vec![
-            (
-                "People".to_string(),
-                KeywordTree(vec![
-                    ("Family".to_string(), KeywordTree(vec![])),
-                    ("Friends".to_string(), KeywordTree(vec![])),
-                ]),
-            ),
-            ("Places".to_string(), KeywordTree(vec![])),
-        ]);
-        let flat = flatten_keyword_categories(&KeywordCategories::Nested(tree));
-        assert_eq!(flat, vec!["People", "Family", "Friends", "Places"]);
     }
 
     fn base_edit_request() -> EditGenerationRequest {

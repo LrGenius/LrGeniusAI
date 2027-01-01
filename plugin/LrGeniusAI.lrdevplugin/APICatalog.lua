@@ -445,14 +445,6 @@ end
 
 SearchIndexAPI.getPhotoIdsForPhotos = getPhotoIdsForPhotos
 
-function SearchIndexAPI.findPhotoByPhotoId(photoId)
-	if not photoId or photoId == "" then
-		return nil
-	end
-
-	return SearchIndexAPI.findPhotosByPhotoIds({ photoId })[1]
-end
-
 function SearchIndexAPI.findPhotosByPhotoIds(photoIds)
 	local photos = {}
 	if type(photoIds) ~= "table" or #photoIds == 0 then

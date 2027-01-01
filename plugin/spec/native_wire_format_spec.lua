@@ -8,8 +8,8 @@
 -- the plugin's own JSON.lua makes of each file, under Lua 5.1 in CI as in
 -- Lightroom.
 --
--- The goldens are provisional until experiments E1, E2, E4 and E11
--- (TaskDevelopExperiments.lua) have been run. The forms those experiments
+-- The goldens are provisional until the open forms of experiments E1, E2, E4 and
+-- E11 (docs/wiki/Dev-AI-Edit-XMP-Findings.md) are settled. The forms those experiments
 -- bear on (mask enums as numbers or numeric strings, 0/1 flags as numbers or
 -- booleans, ...; see LuaOptions::PROVISIONAL in
 -- server-rs/crates/lrg-develop/src/lua/write.rs) are accepted either way here.

@@ -27,5 +27,4 @@ tower = { workspace = true, features = ["util"] }
 axum.workspace = true
 http-body-util.workspace = true
 rmcp = { version = "3.5.1", default-features = false, features = ["client", "server", "macros", "schemars", "transport-async-rw"] }
-tempfile.workspace = true
 tower = { workspace = true, features = ["util"] }

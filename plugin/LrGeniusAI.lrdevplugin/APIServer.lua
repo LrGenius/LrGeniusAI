@@ -31,10 +31,6 @@ function SearchIndexAPI.formatStats(stats)
 	}, "\n")
 end
 
-function SearchIndexAPI.getBackendVersion()
-	return SearchIndexAPI._request("GET", SearchIndexAPI.url("VERSION"))
-end
-
 function SearchIndexAPI.checkVersionCompatibility()
 	local pluginVersion = tostring(Info.MAJOR) .. "." .. tostring(Info.MINOR) .. "." .. tostring(Info.REVISION)
 	local pluginReleaseTag = "v" .. pluginVersion

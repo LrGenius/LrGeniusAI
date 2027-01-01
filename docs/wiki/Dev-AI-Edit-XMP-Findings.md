@@ -5,8 +5,7 @@
 > photo, [below](#results-first-run-2026-10-03)).**
 > The page records what Camera Raw's XMP (`crs:`) can express, how that maps
 > onto the Lightroom SDK, and which questions only Lightroom itself can answer.
-> Those questions are what *Plug-in Manager → Developer tools → Run
-> Develop-Settings Experiments…* runs (see [below](#running-the-experiments)).
+> Those questions are what the [experiments](#the-experiments) measured.
 > If the XMP idea comes back, start here rather than re-running the
 > investigation.
 >
@@ -263,8 +262,8 @@ still lists until a restart, is E4f.
   next to `WhiteBalance = "Custom"` only the mode changes (E1a, E1d). *Fixed in AI Edit (step 1, PR 1d):* the style engine now
   reads the white balance typed from the real keys and sends it as
   `edit.white_balance` (see [Dev-Develop-Model](Dev-Develop-Model) and
-  `POST /v1/edit/style` in [Dev-Backend-API](Dev-Backend-API)); only the
-  develop experiments still write `Temp`, on purpose.
+  `POST /v1/edit/style` in [Dev-Backend-API](Dev-Backend-API)); nothing
+  writes `Temp` any more.
 - The dormant LLM path has several problems:
   - `EnableLensCorrections` (the panel toggle) is written where the profile
     toggle `LensProfileEnable` is meant.
@@ -298,31 +297,17 @@ backend. That model needs a whitelist with ranges, a mask builder, and a
 denylist: `FilterList`, `RetouchAreas`, digests, `CorrectionID`/`MaskID`,
 `Crop*` in presets, and camera-specific looks.
 
-## Running the experiments
+## The experiments
 
-*Plug-in Manager → Developer tools → Run Develop-Settings Experiments…*
-(`TaskDevelopExperiments.lua`; the pure helpers are in `DevelopExperiments.lua`).
+The experiments ran from a developer task in the plugin,
+`TaskDevelopExperiments.lua` with its helpers in `DevelopExperiments.lua`. The
+task has been removed; commit `bc755d1` is the last one that has both files.
+Bring them back from there if an open question below needs another run, and
+use a throwaway test catalog: the task makes virtual copies and leaves plugin
+presets behind.
 
-**Use a throwaway test catalog.**
-- Import copies of three or four photos (the task takes at most four):
-  - a raw rotated in camera (portrait) whose crop is straightened or changes
-    the aspect ratio. Without that, E13 can only answer "ambiguous";
-  - a raw that shows a person and sky. The sky and hair masks in E2 find
-    nothing on other photos;
-  - optionally a raw with strong lens distortion;
-  - a JPEG.
-
-  E13's full readback gives Lightroom's defaults only for photos without
-  develop edits (its verdict says which photos have edits), so leave at least
-  one raw and the JPEG untouched after import, with *Raw Defaults* set to
-  *Adobe Default*. E11 needs a raw. No develop preset is needed: E11b takes its
-  complete `Look` from a photo, best from a second raw with a different
-  profile. Lightroom's bundled presets carry Looks only as stubs
-  (`Stubbed="true"`, no `Parameters`), so they cannot supply one.
-- Turn *Automatically write changes into XMP* off in that catalog.
-- Select the photos, then run the task from any module. It switches to the
-  Library module on purpose, because E2 asks whether masks can be added outside
-  Develop.
+The table records what each experiment did, because the results below only make
+sense with it.
 
 | Id | Question | What it does |
 |---|---|---|
@@ -332,31 +317,10 @@ denylist: `FilterList`, `RetouchAreas`, digests, `CorrectionID`/`MaskID`,
 | E2 | Can `applyDevelopSettings` add a new AI mask, when is it computed, and how long does it take? | On an `LrG Exp E2` copy: adds a subject mask (+1 EV), then waits up to 30 s for Lightroom to compute it unasked. The first detection in a session loads the model, so a short wait would be misleading. If nothing happened, calls `photo:updateAISettings()` and polls for up to 60 s for `MaskDigest` / `ErrorReason`, recording `needsUpdateAISettings` and `isAvailableForEditing` along the way. The E2c verdict and step data carry how long the `updateAISettings()` call itself took, any wait for write access before it, and how long from the start of the call until the mask reached a final state. The time is marked as a lower bound when Lightroom was already computing: the photo was locked before the update could start, or at some point during the unasked wait. A correction whose AI tool disappears is reported as such and is not counted as a ready mask. A run-level line lists the timings per photo and marks the first measured photo, whose time may include loading the model. Then adds sky, background and hair masks in one call, updates once and polls each. "Computed, nothing found" means the definition was accepted but the photo has no such content. |
 | E4 | How do plugin presets behave, and are preset masks merged with or replacing the photo's? | Adds a preset twice under one name with different content, and records the uuid, file path, file contents and preset count. On an `LrG Exp E4` copy it first seeds a linear gradient via `applyDevelopSettings`, then applies the preset with `updateAI=true`; whether the gradient survives answers merge vs replace. It applies the preset again and counts the corrections carrying its sync id. Then it applies two amount presets, one without and one with the `SupportsAmount` flags, at 50 and 200, and reads back the before and after values. Last, E4f: creates "LrGenius Experiment E4f" (`Contrast2012=25` plus a subject mask), applies it with `updateAI=true` to an `LrG Exp E4f` copy and reads it back, then deletes the file `preset:getFile()` reports with `LrFileUtils.delete`. It deletes only a file (never a directory) whose name is the preset's name, alone or followed by a suffix starting with a non-alphanumeric character ("E4f 2"), that is not another E4 preset's file, and that sits next to the other E4 preset files or inside a `Plugin Develop Presets` folder (`DevelopExperiments.presetFileDeletable`); anything else is refused and reported. After the delete it records whether `getDevelopPresetsForPlugin` still lists the preset (by name and uuid), whether `preset:getSetting()` still works, whether the first copy kept its contrast and mask, and whether applying the deleted preset object to a second copy (`LrG Exp E4f after delete`) works, fails or does nothing. It then re-adds the same name, records whether and where a file appears, and deletes that file too. Before the add it records every preset of that name already listed, with whether its file exists. After the re-add it also records whether the new preset holds the new settings (`Contrast2012=15`) or the deleted one's, and how many presets of that name are listed. The verdict says whether "apply then delete" is viable within the session, judged only on what the apply changed: a preset with no visible effect is inconclusive, and a subject mask that was still pending at the delete limits the verdict to the settings. Restart behaviour is a manual check: plugin presets never appear in the Develop presets panel, so it looks in the `Plugin Develop Presets` folder; running E4 again after the restart reports the presets of that name still listed, split into "file missing" (kept somewhere other than the file), "file present" (left over, or written back at quit) and none. The final dialog always shows the E4f outcome, past the per-experiment cap. |
 
-**Output.**
-- A Markdown report plus the same data as JSON next to it, written where you
-  choose. If a `.json` of that name already exists, a numbered name is used
-  instead; the final dialog shows both paths. The report holds the verdicts, a checklist of things the SDK cannot read back (history
-  step names, what a mask covers, AI progress dialogs), and every step's raw
-  readback. Long step data (E13's full develop-settings readback) is cut off
-  in the Markdown; the JSON has it in full.
-- A failed step is recorded, not hidden. An error is often the answer itself
-  (e.g. `Temp` rejected).
-
-**Cleanup.**
-- Delete the `LrG Exp …` virtual copies (E1a–E1g, E11a–E11c, E2, E4, the
-  E4 amount copies, and E4f's `LrG Exp E4f` and `LrG Exp E4f after delete`).
-- E4's plugin presets ("LrGenius Experiment E4", "… E4 Amount", "… E4 Amount
-  Flagged") cannot be deleted through the SDK. They are files in Lightroom's
-  preset folder, outside the catalog and shared by every catalog, so deleting
-  the test catalog does not remove them. Their paths are in the final dialog
-  and in the report header; delete those files by hand. A later run records how
-  many presets of that name already existed.
-- E4f deletes its own preset files. The list in the final dialog and the report
-  header holds only files that still exist, so an E4f file shows up there only
-  when E4f stopped before deleting it (no virtual copy, the photo stayed
-  locked, the apply or its readback failed, or the run was canceled), when the
-  delete failed or was refused, or when applying the deleted preset wrote the
-  file back.
+**Left behind by earlier runs.** E4's plugin presets ("LrGenius Experiment
+E4", "… E4 Amount", "… E4 Amount Flagged") are files in Lightroom's preset
+folder, shared by every catalog, and cannot be deleted through the SDK. Delete
+them by hand, along with the `LrG Exp …` virtual copies.
 
 ### What the answers change
 
