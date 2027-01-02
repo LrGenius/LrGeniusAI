@@ -732,9 +732,12 @@ LrTasks.startAsyncTask(function()
 		end
 
 		if #semanticPairs == 0 then
-			local msg = LOC(
-				"$$$/LrGeniusAI/DeduplicateKeywords/NoDuplicatesMessage=No similar leaf keywords were found in the selected branches. Your catalog is already clean."
-			)
+			-- Only a scan that checked everything can call the catalog clean.
+			local incomplete = scanStoppedNote ~= nil or semanticWarning ~= nil
+			local msg = incomplete and "No similar leaf keywords were found, but not everything could be checked."
+				or LOC(
+					"$$$/LrGeniusAI/DeduplicateKeywords/NoDuplicatesMessage=No similar leaf keywords were found in the selected branches. Your catalog is already clean."
+				)
 			if scanStoppedNote then
 				msg = msg .. "\n\n" .. scanStoppedNote
 			end
@@ -744,7 +747,7 @@ LrTasks.startAsyncTask(function()
 			LrDialogs.message(
 				LOC("$$$/LrGeniusAI/DeduplicateKeywords/NoDuplicatesTitle=No Duplicates Found"),
 				msg,
-				"info"
+				incomplete and "warning" or "info"
 			)
 			return
 		end

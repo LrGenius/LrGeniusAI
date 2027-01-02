@@ -241,15 +241,13 @@ async fn cluster_keywords_start(
     let job_id_for_log = job_id.clone();
     let unique_len = req.unique.len();
     let state_for_task = state.clone();
-    tokio::spawn(async move {
+    super::jobs::spawn_job(state.jobs.clone(), job_id.clone(), async move {
         // Publish each stage on the job so a polling client can show what
         // is happening; LLM validation of a large branch can run for many
         // minutes and used to look indistinguishable from a hung job.
         let jobs = state_for_task.jobs.clone();
-        let progress_job_id = job_id.clone();
-        let sink = move |progress: Value| jobs.set_progress(&progress_job_id, progress);
-        let result = run_clustering(&state_for_task, &req, Some(&sink)).await;
-        state_for_task.jobs.complete_job(&job_id, result);
+        let sink = move |progress: Value| jobs.set_progress(&job_id, progress);
+        run_clustering(&state_for_task, &req, Some(&sink)).await
     });
     log::info!("cluster_keywords: started async job {job_id_for_log} for {unique_len} keywords");
 

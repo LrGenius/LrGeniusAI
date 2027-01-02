@@ -11,6 +11,7 @@
 //! `POST /v1/keywords/clusters/jobs`), and every one of those returns a
 //! `job_id` plus the `poll_url` to read it back here.
 
+use std::future::Future;
 use std::sync::Arc;
 
 use axum::{
@@ -20,7 +21,8 @@ use axum::{
     routing::get,
     Json, Router,
 };
-use serde_json::json;
+use lrg_common::jobs::JobRegistry;
+use serde_json::{json, Value};
 
 use crate::state::AppState;
 
@@ -28,6 +30,34 @@ use crate::state::AppState;
 /// client so the poll location is never guessed from the enqueue path.
 pub fn poll_url(job_id: &str) -> String {
     format!("/v1/jobs/{job_id}")
+}
+
+/// Runs `work` in the background as the job `job_id` and records how it ended:
+/// its value as the result, or a job error when it panicked.
+///
+/// `tokio::spawn` alone keeps a panic to itself. The job would then read
+/// "running" for good (polling keeps it from expiring), and the client would
+/// wait for its own timeout instead of hearing that the work failed.
+pub(crate) fn spawn_job(
+    jobs: Arc<JobRegistry>,
+    job_id: String,
+    work: impl Future<Output = Value> + Send + 'static,
+) {
+    let work = tokio::spawn(work);
+    tokio::spawn(async move {
+        match work.await {
+            Ok(result) => jobs.complete_job(&job_id, result),
+            Err(e) => {
+                log::error!("job {job_id} ended without a result: {e}");
+                jobs.fail_job(
+                    &job_id,
+                    "The backend hit an internal error. Try again; if it happens again, \
+                     the backend log says what went wrong."
+                        .to_string(),
+                );
+            }
+        }
+    });
 }
 
 pub fn router() -> Router<Arc<AppState>> {
@@ -49,5 +79,43 @@ async fn job_status(State(state): State<Arc<AppState>>, Path(job_id): Path<Strin
             })),
         )
             .into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lrg_common::jobs::{JobSnapshot, JobStatus};
+
+    async fn finished(jobs: &JobRegistry, job_id: &str) -> JobSnapshot {
+        for _ in 0..500 {
+            let snapshot = jobs.get_job(job_id).expect("the job is known");
+            if snapshot.status != JobStatus::Running {
+                return snapshot;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("the job still reads as running");
+    }
+
+    #[tokio::test]
+    async fn a_job_that_panics_is_reported_as_failed() {
+        let jobs = Arc::new(JobRegistry::new());
+        let id = jobs.create_job();
+        spawn_job(jobs.clone(), id.clone(), async { panic!("boom") });
+        let snapshot = finished(&jobs, &id).await;
+        assert_eq!(snapshot.status, JobStatus::Error);
+        assert!(snapshot.error.is_some_and(|e| !e.is_empty()));
+        assert_eq!(snapshot.result, None);
+    }
+
+    #[tokio::test]
+    async fn a_job_that_finishes_hands_back_its_result() {
+        let jobs = Arc::new(JobRegistry::new());
+        let id = jobs.create_job();
+        spawn_job(jobs.clone(), id.clone(), async { json!({"ok": true}) });
+        let snapshot = finished(&jobs, &id).await;
+        assert_eq!(snapshot.status, JobStatus::Done);
+        assert_eq!(snapshot.result, Some(json!({"ok": true})));
     }
 }
