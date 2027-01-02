@@ -810,7 +810,19 @@ Decode is pure CPU and by far the largest sequential cost of a batch without
 an LLM in it, so this trades wall time against peak memory directly. `1`
 restores the one-at-a-time behaviour.
 
-The SigLIP2 text tower (about 1 GB resident) is kept out of indexing, culling
+The large fp16 models are never read into memory as a whole
+(`lrg-ml/src/mapped_weights.rs`): onnxruntime gets the graph without its weights
+and maps those from the `.onnx` file, so the operating system can drop their
+pages when memory is short. The text tower, and on x86-64 the image towers too,
+also compute through a graph that converts each weight to fp32 right before its
+use (`fp32_graph.rs`); left to itself onnxruntime converts all of them at the
+start of every run. Together that took the text tower's peak from 4 GB to about
+1.1 GB, of which all but some 100 MB are file pages. A model file must therefore
+stay in place while it is loaded; replacing it by a rename is fine on macOS and
+Linux. If mapping fails, the log says "Could not map the weights" and the model
+is read the old way.
+
+The SigLIP2 text tower is kept out of indexing, culling
 and the edit routes altogether. What they score photos against is fixed text —
 the CLIP-IQA moment prompts, the genre classifier, the organism gate in front of BioCLIP, the scene probes —
 and its vectors are stored in the `text_embeddings` LanceDB table, keyed by

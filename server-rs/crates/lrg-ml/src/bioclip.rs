@@ -431,7 +431,11 @@ fn now_unix() -> i64 {
 fn build_session(path: &Path) -> ort::Result<Session> {
     let builder = crate::session_builder()?
         .with_execution_providers([ort::ep::CPU::default().with_arena_allocator(false).build()])?;
-    crate::apply_kleidiai_policy(builder)?.commit_from_file(path)
+    crate::mapped_weights::commit(
+        crate::apply_kleidiai_policy(builder)?,
+        path,
+        crate::mapped_weights::Compute::FP16_PHOTOS,
+    )
 }
 
 impl BioclipModel {

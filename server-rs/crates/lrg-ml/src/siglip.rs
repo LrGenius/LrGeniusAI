@@ -17,9 +17,10 @@ use std::sync::Mutex;
 use ort::session::Session;
 use ort::value::Tensor;
 
+use crate::mapped_weights::Compute;
 use crate::naflex_pre;
 use crate::text_pre::{clean_text, SiglipTokenizer, TokenizeError, CONTEXT_LENGTH};
-use crate::tower::{build_session, NotLoaded, Tower};
+use crate::tower::{build_session_with, NotLoaded, Tower};
 
 pub const EMBED_DIM: usize = 1152;
 
@@ -194,7 +195,7 @@ impl SiglipModel {
     ) -> Result<Vec<f32>, SiglipError> {
         self.image.with(
             "image",
-            || build_session(&self.paths.image_onnx),
+            || build_session_with(&self.paths.image_onnx, Compute::FP16_PHOTOS),
             |session| {
                 let pre =
                     naflex_pre::preprocess(pixels, width, height, naflex_pre::MAX_NUM_PATCHES);
@@ -263,7 +264,9 @@ impl SiglipModel {
     }
 
     fn build_text(&self) -> ort::Result<TextTower> {
-        let session = build_session(&self.paths.text_onnx)?;
+        // On every platform: a term is one short run, and as exported it would
+        // convert the whole word table for it.
+        let session = build_session_with(&self.paths.text_onnx, Compute::Fp32)?;
         let tokenizer = SiglipTokenizer::from_file(&self.paths.tokenizer_json)
             .map_err(|e| ort::Error::new(e.to_string()))?;
         Ok(TextTower { session, tokenizer })
@@ -277,7 +280,7 @@ impl SiglipModel {
             "text",
             || self.build_text(),
             |tower| {
-                let ids = tower.tokenizer.encode_batch(texts)?;
+                let ids = tower.tokenizer.encode_batch(texts);
                 let batch = texts.len();
                 let input = Tensor::from_array(([batch, CONTEXT_LENGTH], ids))?;
                 let outputs = tower.session.run(ort::inputs!["input_ids" => input])?;

@@ -12,12 +12,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use ort::session::Session;
 
+use crate::mapped_weights::Compute;
+
 /// How long any ONNX model of this crate may sit unused before the idle sweep
 /// drops it.
 ///
-/// Short, because Lightroom needs the memory: the towers hold one to two
-/// gigabytes each, and loading one again takes seconds. It only has to outlast
-/// the gap between two photos of a run, and a user reading search results.
+/// Short, because Lightroom needs the memory: the towers keep up to a gigabyte
+/// each of their model file mapped, and loading one again takes about a second.
+/// It only has to outlast the gap between two photos of a run, and a user
+/// reading search results.
 pub(crate) const IDLE_UNLOAD_SECONDS: i64 = 2 * 60;
 
 /// What [`Tower::with`] reports when, after a successful build, there is still
@@ -118,10 +121,10 @@ impl<T> Tower<T> {
 /// Drops the model in `slot` and gives its memory back to the operating system;
 /// true when there was one.
 ///
-/// Dropping alone does not do that. onnxruntime copies a model's weights into
-/// allocations the C library keeps for reuse after they are freed: on Linux
-/// 1.0 of the text tower's 1.7 GB and nearly all of the image tower's 0.9 GB
-/// stayed with the process until this asked for them. Windows needs no such
+/// Dropping alone does not do that. The C library keeps what onnxruntime
+/// allocated for reuse after it is freed: on Linux, before the large models'
+/// weights were mapped, 1.0 of the text tower's 1.7 GB and nearly all of the
+/// image tower's 0.9 GB stayed with the process until this asked for them. Windows needs no such
 /// call, its heap returns large blocks as they are freed.
 pub(crate) fn take<T>(slot: &mut Option<T>) -> bool {
     let Some(model) = slot.take() else {
@@ -197,6 +200,11 @@ fn now_unix() -> i64 {
 /// session is CPU-only: see [`crate::session_builder`] for why that has to be
 /// said to onnxruntime explicitly.
 pub(crate) fn build_session(path: &Path) -> ort::Result<Session> {
+    build_session_with(path, Compute::AsExported)
+}
+
+/// [`build_session`], choosing how the graph computes.
+pub(crate) fn build_session_with(path: &Path, compute: Compute) -> ort::Result<Session> {
     let mut builder = crate::session_builder()?;
     #[cfg(target_os = "macos")]
     if std::env::var("LRG_ML_EP").as_deref() == Ok("coreml") {
@@ -217,7 +225,7 @@ pub(crate) fn build_session(path: &Path) -> ort::Result<Session> {
         .with_execution_providers([ort::ep::CPU::default().with_arena_allocator(false).build()])?;
     // KleidiAI is left enabled: it is worth ~4x on this tower and no longer
     // leaks on onnxruntime 1.28. See `crate::DISABLE_KLEIDIAI`.
-    crate::apply_kleidiai_policy(builder)?.commit_from_file(path)
+    crate::mapped_weights::commit(crate::apply_kleidiai_policy(builder)?, path, compute)
 }
 
 #[cfg(test)]

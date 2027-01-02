@@ -18,8 +18,9 @@ use std::path::PathBuf;
 use ort::session::Session;
 use ort::value::Tensor;
 
+use crate::mapped_weights::Compute;
 use crate::naflex_pre::{self, NaflexInput};
-use crate::tower::{build_session, NotLoaded, Tower};
+use crate::tower::{build_session_with, NotLoaded, Tower};
 
 /// Patches per image the model was trained with. Not a tuning knob: the
 /// exported graph has this as its fixed input length.
@@ -156,7 +157,7 @@ impl AestheticModel {
     ) -> Result<f32, AestheticError> {
         self.tower.with(
             "scoring",
-            || build_session(&self.paths.onnx),
+            || build_session_with(&self.paths.onnx, Compute::FP16_PHOTOS),
             |session| {
                 let pre = preprocess(pixels, width, height);
                 let (rows, cols) = pre.position_interpolation();
