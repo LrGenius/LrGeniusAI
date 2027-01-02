@@ -242,7 +242,7 @@ LrTasks.startAsyncTask(function()
 
 				if ok then
 					successCount = successCount + 1
-					log:info("Saved training example for " .. fileName)
+					log:trace("Saved training example for " .. fileName)
 					local exampleWarnings = {}
 					if developSettingsFailed then
 						table.insert(

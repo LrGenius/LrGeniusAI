@@ -702,7 +702,7 @@ impl AnthropicProvider {
             }
             if is_retryable(status) && attempt < retries {
                 attempt += 1;
-                log::info!("Anthropic answered HTTP {status}; retry {attempt} of {retries}");
+                log::warn!("Anthropic answered HTTP {status}; retry {attempt} of {retries}");
                 tokio::time::sleep(retry_wait(attempt, retry_after)).await;
                 continue;
             }

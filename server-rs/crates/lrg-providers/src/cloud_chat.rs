@@ -214,7 +214,7 @@ async fn post_json(
         }
         if matches!(status, 429 | 500 | 502 | 503 | 504 | 529) && attempt < RETRIES {
             attempt += 1;
-            log::info!("Chat: {name} answered HTTP {status}; retry {attempt} of {RETRIES}");
+            log::warn!("Chat: {name} answered HTTP {status}; retry {attempt} of {RETRIES}");
             let wait = retry_after.unwrap_or(2 * u64::from(attempt)).min(30);
             tokio::time::sleep(Duration::from_secs(wait)).await;
             continue;

@@ -499,6 +499,24 @@ async fn unknown_raw_log_type_returns_404() {
 }
 
 #[tokio::test]
+async fn the_log_level_follows_the_plugins_switch() {
+    let put = |body: &'static str| {
+        Request::put("/v1/server/log-level")
+            .header("content-type", "application/json")
+            .body(Body::from(body))
+            .unwrap()
+    };
+    let (app, _) = fresh_app();
+    for (body, debug) in [(r#"{"debug": true}"#, true), (r#"{"debug": false}"#, false)] {
+        let response = app.clone().oneshot(put(body)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body_json(response).await["debug"], debug);
+    }
+    let response = app.oneshot(put("{}")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
 async fn check_unprocessed_reports_only_missing_work() {
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("lrgenius.db");

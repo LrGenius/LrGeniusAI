@@ -159,10 +159,8 @@ impl Default for ModelDownloadStatus {
 }
 
 async fn download_start(State(state): State<Arc<AppState>>) -> Json<Value> {
-    log::info!("Download CLIP model request received");
-
     if !claim_download(&state, DOWNLOAD_KEY) {
-        log::warn!("Download thread is already running.");
+        log::debug!("Download thread is already running.");
         return Json(json!({"download": "started"}));
     }
 

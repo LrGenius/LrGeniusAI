@@ -117,7 +117,6 @@ function KeywordConfigProvider.showKeywordCategoryDialog()
 
 		if result == "ok" then
 			prefs.keywordCategories = textToKeywords(props.categoriesText)
-			log:trace("Saved keyword categories: " .. Util.dumpTable(prefs.keywordCategories))
 		end
 	end)
 end

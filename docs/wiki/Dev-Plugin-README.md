@@ -445,7 +445,9 @@ keys for that version, which reads them from the prefs only — enter them again
 - Verify backend connectivity in plugin settings (`backendServerUrl`). A backend on another
   computer receives your cloud API keys over plain HTTP — keep it on a trusted network, never
   reachable from the internet (see the FAQ).
-- Check log files from Plugin Manager (`Show logfile` / copy logs to desktop).
+- Check log files from Plugin Manager (`Show logfile` / Copy logfiles to Desktop). *Detailed log*
+  there adds every step, in the plugin's log and the backend's (`prefs.detailedLog`, `Log.lua`,
+  `SearchIndexAPI.setBackendDetailedLog`).
 - If search returns no results, confirm photos were indexed with embeddings.
 - If faces are missing, ensure face processing was enabled during indexing.
 

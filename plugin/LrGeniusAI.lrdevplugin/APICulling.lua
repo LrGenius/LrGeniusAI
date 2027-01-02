@@ -17,7 +17,6 @@ function SearchIndexAPI.groupSimilarPhotos(photoIds, options)
 
 	local result, err = SearchIndexAPI._request("POST", SearchIndexAPI.url("GROUP_SIMILAR"), body, 300)
 	if err then
-		log:error("groupSimilarPhotos failed: " .. tostring(err))
 		return nil, err
 	end
 	return result
@@ -115,7 +114,6 @@ function SearchIndexAPI.cullPhotos(photoIds, options)
 
 	local result, err = SearchIndexAPI._request("POST", SearchIndexAPI.url("CULL"), body, 300)
 	if err then
-		log:error("cullPhotos failed: " .. tostring(err))
 		return nil, err
 	end
 	return result
@@ -135,7 +133,6 @@ function SearchIndexAPI.learnCullingStyle(labels, preset)
 		1800
 	)
 	if err then
-		log:error("learnCullingStyle failed: " .. tostring(err))
 		return nil, err
 	end
 	return result and result.model or nil, nil

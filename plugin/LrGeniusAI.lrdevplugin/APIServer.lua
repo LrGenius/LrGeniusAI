@@ -82,19 +82,12 @@ end
 
 function SearchIndexAPI.downloadDatabaseBackup()
 	local url = SearchIndexAPI.url("DB_BACKUP")
-	log:info("downloadDatabaseBackup: start, url=" .. tostring(url))
 	local outputPath = LrDialogs.runSavePanel({
 		title = "Save database backup",
 		prompt = "Save Backup",
 		canCreateDirectories = true,
 		requiredFileType = "zip",
 	})
-	log:info(
-		"downloadDatabaseBackup: save panel returned type="
-			.. tostring(type(outputPath))
-			.. " value="
-			.. tostring(outputPath)
-	)
 
 	if not outputPath or outputPath == "" then
 		log:info("Database backup download canceled by user")
@@ -120,32 +113,15 @@ function SearchIndexAPI.downloadDatabaseBackup()
 	local responseBody, hdrs = SearchIndexAPI._request("POST", url, {}, nil, { raw = true })
 	if responseBody == nil then
 		local err = hdrs or "Backup download failed"
-		log:error("downloadDatabaseBackup: " .. tostring(err))
 		return false, err
 	end
 	local status = (type(hdrs) == "number") and hdrs or (type(hdrs) == "table" and hdrs.status) or nil
-	log:info(
-		"downloadDatabaseBackup: HTTP finished, status="
-			.. tostring(status)
-			.. ", hdrsType="
-			.. tostring(type(hdrs))
-			.. ", bodyType="
-			.. tostring(type(responseBody))
-			.. ", bodyLen="
-			.. tostring(type(responseBody) == "string" and #responseBody or "n/a")
-	)
 	if status == nil or status < 200 or status >= 300 then
 		local err = "Backup download failed. HTTP status: " .. tostring(status or "unknown")
 		if type(responseBody) == "string" and #responseBody > 0 then
 			local ok, decoded = LrTasks.pcall(function()
 				return JSON:decode(responseBody)
 			end)
-			log:info(
-				"downloadDatabaseBackup: error response JSON decode ok="
-					.. tostring(ok)
-					.. ", decodedType="
-					.. tostring(type(decoded))
-			)
 			if ok and type(decoded) == "table" and decoded.error then
 				err = err .. " - " .. tostring(decoded.error)
 			end
@@ -329,7 +305,7 @@ function SearchIndexAPI.shutdownServer(opts)
 	end
 
 	local url = SearchIndexAPI.url("SHUTDOWN")
-	log:trace("Requesting graceful backend shutdown")
+	log:info("Requesting graceful backend shutdown")
 
 	-- /shutdown returns JSON, so we can go through _request() decoding.
 	LrTasks.pcall(function()
@@ -345,18 +321,17 @@ function SearchIndexAPI.shutdownServer(opts)
 		LrTasks.sleep(pollIntervalSeconds)
 	end
 
-	log:trace("Graceful shutdown timed out; escalating to kill")
+	log:warn("Graceful shutdown timed out; escalating to kill")
 	return SearchIndexAPI.killServer({ killMode = "force", forceWaitSeconds = opts.forceWaitSeconds or 10 })
 end
 
 function SearchIndexAPI.unloadResources()
 	local url = SearchIndexAPI.url("UNLOAD")
-	log:trace("Requesting backend model unload")
 	local status, response = LrTasks.pcall(function()
 		return SearchIndexAPI._request("POST", url, {}, 10) -- 10s timeout
 	end)
 	if status and response then
-		log:trace("Backend models unloaded successfully")
+		log:info("Backend models unloaded successfully")
 		return true
 	else
 		log:warn("Failed to unload backend models: " .. tostring(response))
@@ -369,7 +344,6 @@ function SearchIndexAPI.restartBackend()
 	log:info("Requesting backend restart via API")
 	local _, err = SearchIndexAPI._request("POST", url, {}, 5)
 	if err then
-		log:error("Failed to request backend restart: " .. tostring(err))
 		return false, err
 	end
 
@@ -391,9 +365,31 @@ function SearchIndexAPI.restartBackend()
 	return false, "Restart timeout"
 end
 
+---
+-- Turns the backend's detailed (debug) log on or off.
+-- @return boolean ok, string|nil error
+function SearchIndexAPI.setBackendDetailedLog(on)
+	local result, err = SearchIndexAPI._request("PUT", SearchIndexAPI.url("LOG_LEVEL"), { debug = on == true }, 5)
+	if not result then
+		return false, err
+	end
+	return true, nil
+end
+
+-- The backend forgets the switch when it restarts, so it is told again at each
+-- connect. Only ever switched on here: another computer may be using the same
+-- backend with it on. A failure stays in the log (`_request` writes it): the
+-- detailed log is a help for tracking down a problem, not a result anyone
+-- waits for, and ticking the box does report one.
+local function resendDetailedLog()
+	if log:isDetailed() then
+		SearchIndexAPI.setBackendDetailedLog(true)
+	end
+end
+
 function SearchIndexAPI.initializeCatalog(dbPath)
 	if not SearchIndexAPI.isLocalBackend() then
-		log:info("Skipping catalog initialization for remote backend.")
+		resendDetailedLog()
 		return true
 	end
 
@@ -402,13 +398,13 @@ function SearchIndexAPI.initializeCatalog(dbPath)
 	end
 
 	local url = SearchIndexAPI.url("INITIALIZE")
-	log:info("Initializing catalog database at backend: " .. tostring(dbPath))
 	-- Long, because the first start after an update may convert the database,
 	-- which takes minutes on a large catalog.
 	local response, err = SearchIndexAPI._request("POST", url, { db_path = dbPath }, 600)
 
 	if response and (response.status == "success" or response.status == "already_initialized") then
-		log:info("Backend initialized successfully for database: " .. tostring(dbPath))
+		log:info("Backend is ready with the database " .. tostring(dbPath))
+		resendDetailedLog()
 		return true
 	else
 		log:error(
@@ -455,7 +451,7 @@ function SearchIndexAPI.killServer(opts)
 		return false
 	end
 
-	log:trace("Forcing backend process kill: " .. tostring(killCmd))
+	log:warn("Forcing backend process kill: " .. tostring(killCmd))
 	local rc = LrTasks.execute(killCmd)
 	if rc ~= 0 then
 		log:error("killServer: kill command exit code: " .. tostring(rc))
@@ -537,16 +533,20 @@ function SearchIndexAPI.startServer(opts)
 			startServerCmd = envPrefix .. 'bash "' .. tostring(serverBinary) .. '" --db-path "' .. dbPath .. '"'
 		end
 
-		log:trace("Trying to start search index server with command: " .. tostring(startServerCmd))
+		log:info("Trying to start search index server with command: " .. tostring(startServerCmd))
 		LrTasks.startAsyncTask(function()
 			local result = LrTasks.execute(startServerCmd)
-			log:trace("Search index server start command exit code: " .. tostring(result))
+			if result == 0 then
+				log:trace("The command that starts the backend finished")
+			else
+				log:warn("The command that starts the backend ended with exit code " .. tostring(result))
+			end
 		end)
 
 		local deadline = LrDate.currentTime() + readyTimeoutSeconds
 		while LrDate.currentTime() < deadline do
 			if SearchIndexAPI.pingServer() then
-				log:trace("Search index server is running")
+				log:info("Search index server is running")
 				-- Initialize with current catalog
 				local initialized, initErr = SearchIndexAPI.initializeCatalog(dbPath)
 				if initialized then
@@ -557,8 +557,6 @@ function SearchIndexAPI.startServer(opts)
 			end
 			LrTasks.sleep(0.5)
 		end
-
-		log:trace("Search index server did not become ready or initialize within timeout")
 
 		-- Diagnose failure
 		startError = startError or "The backend did not answer within " .. tostring(readyTimeoutSeconds) .. " seconds."
@@ -571,8 +569,8 @@ function SearchIndexAPI.startServer(opts)
 			)
 		elseif diag.portBusy then
 			startError = "Port 19819 is already in use by another application."
-			log:error(startError)
 		end
+		log:error("The backend did not start: " .. tostring(startError))
 		if diag.logSnippet then
 			log:error(LOC("$$$/LrGeniusAI/Diagnostics/LogSnippet=Recent server errors:") .. "\n" .. diag.logSnippet)
 		end
@@ -816,7 +814,6 @@ function SearchIndexAPI.downloadRawLog(logType, targetPath)
 	end
 
 	local url = SearchIndexAPI.url("LOGS_RAW", logType, "raw")
-	log:trace("Downloading raw " .. logType .. " log from: " .. url)
 
 	local ok, res, hdrs = LrTasks.pcall(function()
 		return LrHttp.get(url, SearchIndexAPI._withAuthHeader(), 60)
@@ -836,14 +833,22 @@ function SearchIndexAPI.downloadRawLog(logType, targetPath)
 			log:error("Failed to open target path for writing: " .. tostring(err))
 		end
 	else
-		log:error(
-			"Failed to download raw log: status="
-				.. tostring(status)
-				.. " ok="
-				.. tostring(ok)
-				.. " hdrsType="
-				.. type(hdrs)
-		)
+		local reason = "HTTP status " .. tostring(status) .. (ok and "" or (", " .. tostring(res)))
+		if logType ~= "backend" and status == 404 then
+			-- Ollama or LM Studio is not on the backend's computer.
+			log:trace("There is no " .. logType .. " log to fetch")
+		else
+			log:error("The " .. logType .. " log could not be fetched: " .. reason)
+			-- A backend that is gone is a likely reason to collect logs. Its own
+			-- then still lies next to its database, on this computer.
+			if logType == "backend" and SearchIndexAPI.isLocalBackend() then
+				local onDisk = LrPathUtils.child(LrPathUtils.parent(SearchIndexAPI._getDbPath()), "lrgenius-server.log")
+				if LrFileUtils.exists(onDisk) then
+					LrFileUtils.copy(onDisk, targetPath)
+					return not not LrFileUtils.exists(targetPath)
+				end
+			end
+		end
 	end
 	return false
 end
@@ -861,11 +866,8 @@ end
 ---
 function SearchIndexAPI.getRemoteLogs()
 	local url = SearchIndexAPI.url("LOGS")
-	log:trace("Fetching remote logs from: " .. url)
 	local response, err = SearchIndexAPI._request("GET", url, nil, 10)
-	log:trace("getRemoteLogs: _request returned type=" .. type(response))
 	if not response then
-		log:error("Failed to fetch remote logs: " .. tostring(err))
 		return nil, err
 	end
 	return response

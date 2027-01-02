@@ -1,5 +1,5 @@
 //! File + stdout logger matching the Python backend's behavior:
-//! `%Y-%m-%d %H:%M:%S,%3f LEVEL message` format, startup rotation
+//! `%Y-%m-%d %H:%M:%S,%3f LEVEL [module] message` format, startup rotation
 //! (`.log` -> `.log.1` -> ... -> `.log.N`), and a swappable log file so the
 //! target can move next to the catalog when a `db_path` binds mid-run
 //! (port of `config.update_log_path`).
@@ -11,6 +11,13 @@
 //! (#469). Holding nothing covers every way Lightroom can go away, a crash
 //! included, which a release sent from the plug-in's shutdown function would
 //! not. A line costs about 20 µs instead of 2 on macOS.
+//!
+//! What goes where: `error`/`warn` for what went wrong, `info` for what the
+//! backend did (one line per job, not per step or photo), `debug` for the
+//! steps and timings in between. Debug lines are written when the backend was
+//! started with `--debug`, or while the plug-in's "Detailed log" is on
+//! ([`set_debug`]). Requests, failed ones above all, are logged in one place:
+//! `lrg_api::request_log`.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -31,6 +38,9 @@ struct SwapLogger {
 }
 
 static LOGGER: OnceLock<SwapLogger> = OnceLock::new();
+
+/// Started with `--debug`: [`set_debug`] cannot turn that off.
+static STARTED_WITH_DEBUG: AtomicBool = AtomicBool::new(false);
 
 impl SwapLogger {
     /// Append mode keeps lines from different threads whole, so no lock is
@@ -83,7 +93,7 @@ impl Log for SwapLogger {
             Level::Debug => "DEBUG",
             Level::Trace => "TRACE",
         };
-        let line = format!("{ts} {level} {}\n", record.args());
+        let line = format!("{ts} {level} [{target}] {}\n", record.args());
         self.append_line(&line);
         if self.stdout {
             print!("{line}");
@@ -150,11 +160,9 @@ pub fn init_with_options(log_path: &Path, debug: bool, stdout_echo: bool) {
         // OnceLock guarantees a stable address for the lifetime of the process.
         let r: &'static SwapLogger = LOGGER.get().unwrap();
         let _ = log::set_logger(r);
-        log::set_max_level(if debug {
-            LevelFilter::Debug
-        } else {
-            LevelFilter::Info
-        });
+        STARTED_WITH_DEBUG.store(debug, Ordering::Relaxed);
+        set_debug(debug);
+        log_panics();
         // Losing the file is the one failure this module cannot report through
         // itself, so say it on the channel that is still working. Whoever reads
         // the log later would otherwise just find nothing and have no idea why.
@@ -166,6 +174,45 @@ pub fn init_with_options(log_path: &Path, debug: bool, stdout_echo: bool) {
             );
         }
     }
+}
+
+/// Turns debug lines on or off while the backend runs, and says whether they
+/// are on now: a backend started with `--debug` keeps them.
+pub fn set_debug(on: bool) -> bool {
+    let on = on || STARTED_WITH_DEBUG.load(Ordering::Relaxed);
+    log::set_max_level(if on {
+        LevelFilter::Debug
+    } else {
+        LevelFilter::Info
+    });
+    on
+}
+
+/// A panic otherwise only reaches stderr, which nobody sees: the installed
+/// backend runs without a window.
+fn log_panics() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        log::error!("{}", panic_line(info));
+        default_hook(info);
+    }));
+}
+
+fn panic_line(info: &std::panic::PanicHookInfo<'_>) -> String {
+    let payload = info.payload();
+    let message = payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("no message");
+    let place = info
+        .location()
+        .map_or_else(|| "an unknown place".to_string(), ToString::to_string);
+    let thread = std::thread::current();
+    format!(
+        "Internal error (panic) at {place} in thread {}: {message}",
+        thread.name().unwrap_or("unnamed")
+    )
 }
 
 /// Swap the active log file (no rotation), used when a db_path binds and the
@@ -217,6 +264,26 @@ mod tests {
             stdout: false,
             file_unreachable: AtomicBool::new(false),
         }
+    }
+
+    #[test]
+    fn a_line_names_its_level_and_module() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("lrgenius-server.log");
+        // Without a logger the level is `Off`.
+        log::set_max_level(LevelFilter::Info);
+        logger_at(&log).log(
+            &Record::builder()
+                .level(Level::Error)
+                .target("lrg_api::routes::faces")
+                .args(format_args!("it broke"))
+                .build(),
+        );
+        let content = fs::read_to_string(&log).unwrap();
+        assert!(
+            content.ends_with(" ERROR [lrg_api::routes::faces] it broke\n"),
+            "{content}"
+        );
     }
 
     #[test]

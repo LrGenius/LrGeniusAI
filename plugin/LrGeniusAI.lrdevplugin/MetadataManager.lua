@@ -159,10 +159,13 @@ function MetadataManager.applyMetadata(photo, response, validatedData, options)
 		altText = MetadataManager.appendText(photo:getFormattedMetadata("altTextAccessibility"), altText)
 	end
 
-	log:trace("Response: " .. Util.dumpTable(response))
-	log:trace("validatedData: " .. Util.dumpTable(validatedData))
+	log:trace(function()
+		return "Response: " .. tostring(Util.dumpTable(response))
+	end)
+	log:trace(function()
+		return "Reviewed data: " .. tostring(Util.dumpTable(validatedData))
+	end)
 
-	log:trace("Saving title, caption, altText, keywords to catalog")
 	local writesCaption = saveCaption and caption and caption ~= ""
 	local writesTitle = saveTitle and title and title ~= ""
 	local writesAltText = saveAltText and altText and altText ~= ""
@@ -188,7 +191,6 @@ function MetadataManager.applyMetadata(photo, response, validatedData, options)
 	end
 
 	-- Save keywords (sessionCache avoids LrKeyword:getChildren() when the SDK errors there)
-	log:trace("Saving keywords to catalog")
 	-- Gated on `options.applyKeywords` (folded into `saveKeywords` above), not
 	-- on `prefs.generateKeywords`. That preference is written by the Analyze &
 	-- Index dialog alone, so unchecking keywords there used to silently
@@ -395,7 +397,7 @@ findKeywordByNameInParent = function(photo, catalog, sessionCache, parent, keywo
 			keywordCachePut(sessionCache, parent, target, fallbackResult)
 			return fallbackResult
 		elseif not okFallback then
-			log:trace("findKeywordByNameInParent: createKeyword fallback also failed: " .. tostring(fallbackResult))
+			log:warn("findKeywordByNameInParent: createKeyword fallback also failed: " .. tostring(fallbackResult))
 		end
 		return nil
 	end

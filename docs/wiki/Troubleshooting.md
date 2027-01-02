@@ -4,7 +4,7 @@
 
 ## GUI Error Reporting
 
-LrGeniusAI surfaces errors directly in Lightroom rather than hiding them in log files. If something fails during a batch task, a **Task Completion Dialog** shows which photos succeeded, which failed, and why. For more persistent errors, check the log file via *Plug-in Manager → Show logfile* or *Copy logs to desktop*.
+LrGeniusAI surfaces errors directly in Lightroom rather than hiding them in log files. If something fails during a batch task, a **Task Completion Dialog** shows which photos succeeded, which failed, and why. For more persistent errors, check the log file via *Plug-in Manager → Show logfile* or *Copy logfiles to Desktop*.
 
 ---
 
@@ -270,9 +270,15 @@ failures are about the style profile, not about models or prompts.
 
 If you need to report a bug on GitHub, include the following:
 
-1. **Plugin log:** *Plug-in Manager → Copy logs to desktop* (or *Show logfile*)
-2. **Backend log:** The terminal output of `geniusai-server`, or the log files in the backend's working directory
-3. **Environment:** OS version, Lightroom Classic version, LrGeniusAI version (plugin + backend)
-4. **Steps to reproduce:** What you did before the error occurred
+1. **Logs:** *Plug-in Manager → Updates and support → Copy logfiles to Desktop*. The folder it creates holds the plugin's log, the backend's log, and `report.txt` with the versions of LrGeniusAI, Lightroom and your system. If the backend's log could not be fetched, a message says so.
+2. **Steps to reproduce:** What you did before the error occurred
+
+If you can make the problem happen again, turn on the detailed log first:
+
+1. Tick *Plug-in Manager → Updates and support → Detailed log, for tracking down a problem* and close the Plug-in Manager with *Done*. It applies to the plugin and the backend at once; no restart is needed.
+2. Repeat what went wrong.
+3. Copy the logs to the desktop, then untick *Detailed log* again: it makes the log files grow faster.
+
+Lines marked `ERROR` or `WARNING` say what went wrong, which request it was and why. The logs can contain file names and folder paths of your photos, and a detailed log also the texts generated for them, so look through them before you attach them to a public issue.
 
 Submit bugs at: [https://github.com/LrGenius/LrGeniusAI/issues](https://github.com/LrGenius/LrGeniusAI/issues)

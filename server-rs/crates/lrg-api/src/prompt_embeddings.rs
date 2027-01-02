@@ -256,7 +256,7 @@ pub(crate) async fn prepare(state: &AppState, wanted: &[&'static str]) -> Arc<Pr
     if !missing.is_empty() {
         match embed_with_text_tower(state, &missing).await {
             Ok(vectors) => {
-                log::info!(
+                log::debug!(
                     "Embedded {} fixed prompt(s) with the SigLIP2 text tower",
                     missing.len()
                 );
@@ -288,7 +288,7 @@ pub(crate) async fn prepare(state: &AppState, wanted: &[&'static str]) -> Arc<Pr
         match store.put_text_embeddings(&rows).await {
             Ok(()) => {
                 if !rows.is_empty() {
-                    log::info!("Stored {} prompt embedding(s) for {MODEL_ID}", rows.len());
+                    log::debug!("Stored {} prompt embedding(s) for {MODEL_ID}", rows.len());
                 }
                 stored.texts.extend(to_store.iter().map(|(text, _)| *text));
             }

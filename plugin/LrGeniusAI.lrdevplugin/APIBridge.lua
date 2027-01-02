@@ -47,9 +47,6 @@ end
 -- @return table|nil `{ revision }`, or nil, err
 function SearchIndexAPI.setSearchUiContext(context)
 	local result, err = SearchIndexAPI._request("POST", SearchIndexAPI.url("UI_SEARCH_CONTEXT"), context, 60)
-	if err then
-		log:error("setSearchUiContext failed: " .. tostring(err))
-	end
 	return result, err
 end
 
@@ -67,7 +64,6 @@ function SearchIndexAPI.takeUiActions(page)
 	end
 	local result, err = SearchIndexAPI._request("GET", url, nil, 10)
 	if err then
-		log:error("takeUiActions failed: " .. err)
 		return nil, err
 	end
 	return result
@@ -89,9 +85,6 @@ function SearchIndexAPI.openChatSession(agentToken, body)
 		30,
 		{ headers = { { field = "Authorization", value = "Bearer " .. (agentToken or "") } } }
 	)
-	if err then
-		log:error("openChatSession failed: " .. tostring(err))
-	end
 	return result, err
 end
 

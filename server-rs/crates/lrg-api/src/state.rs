@@ -222,7 +222,7 @@ impl AppState {
                     // a steady cache size mean compaction is doing bounded
                     // work, while numbers that scale with catalog size mean
                     // it has gone back to rewriting everything.
-                    Ok(summary) => log::info!(
+                    Ok(summary) => log::debug!(
                         "LanceDB maintenance: compacted {} fragment(s) into {}, \
                          pruned {} old version(s), caches at {} MiB",
                         summary.fragments_removed,

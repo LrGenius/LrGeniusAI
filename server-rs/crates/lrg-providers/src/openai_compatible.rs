@@ -592,7 +592,7 @@ impl OpenAiCompatibleProvider {
                 break response;
             }
             attempt += 1;
-            log::info!(
+            log::warn!(
                 "{} answered HTTP {status}; retry {attempt} of {MAX_RETRIES}",
                 self.display_name()
             );

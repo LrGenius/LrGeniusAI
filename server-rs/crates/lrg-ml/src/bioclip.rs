@@ -255,7 +255,7 @@ impl TaxaHead {
 
         let (node_of, node_repr) = build_prefix_nodes(&labels.rows);
 
-        log::info!(
+        log::debug!(
             "Loaded BioCLIP taxonomy head '{}': {n_rows} taxa, {} genera, {:.1} MB resident",
             labels.taxa_version,
             node_repr[GENUS].len(),
@@ -468,7 +468,7 @@ impl BioclipModel {
     /// that costs an hour the next time someone reads it.
     fn unload_with_reason(&self, reason: &str) {
         if crate::tower::take(&mut self.loaded.lock().unwrap()) {
-            log::info!("Unloading BioCLIP 2 model ({reason})");
+            log::debug!("Unloading BioCLIP 2 model ({reason})");
         }
     }
 
@@ -479,7 +479,7 @@ impl BioclipModel {
     /// Call periodically (e.g. every 60s) from a background task.
     pub fn unload_if_idle(&self) {
         if crate::tower::take_if_idle(&self.loaded, &self.last_used_unix) {
-            log::info!("Unloading BioCLIP 2 model (idle)");
+            log::debug!("Unloading BioCLIP 2 model (idle)");
         }
     }
 

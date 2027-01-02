@@ -620,7 +620,7 @@ pub(crate) async fn generate_edit_recipe_for_photo(
                 });
             }
             if !response.guardrail_reasons.is_empty() {
-                log::info!(
+                log::debug!(
                     "Photo {photo_id}: edit constrained by the frame ({}).",
                     response.guardrail_reasons.join(", ")
                 );
@@ -868,8 +868,6 @@ pub(crate) fn guardrail_explanations(codes: &[String]) -> Vec<String> {
 }
 
 async fn edit_multipart(State(state): State<Arc<AppState>>, mut multipart: Multipart) -> Response {
-    log::info!("Edit recipe request received");
-
     let form = match parse_multipart(&mut multipart).await {
         Ok(form) => form,
         Err(e) => {
@@ -920,7 +918,6 @@ async fn edit_multipart(State(state): State<Arc<AppState>>, mut multipart: Multi
 }
 
 async fn edit_base64(State(state): State<Arc<AppState>>, body: Option<Json<Value>>) -> Response {
-    log::info!("Edit recipe base64 request received");
     let data = body.map(|Json(v)| v).unwrap_or(Value::Null);
 
     let image_b64 = data.get("image").and_then(Value::as_str);

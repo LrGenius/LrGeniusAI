@@ -341,7 +341,10 @@ impl GeminiProvider {
                 Ok(response) => response,
                 Err(e) if e.is_connect() && attempt < MAX_RETRIES => {
                     attempt += 1;
-                    log::info!("Could not reach Gemini; retry {attempt} of {MAX_RETRIES}");
+                    log::warn!(
+                        "Could not reach Gemini ({}); retry {attempt} of {MAX_RETRIES}",
+                        e.without_url()
+                    );
                     tokio::time::sleep(retry_wait(attempt, None)).await;
                     continue;
                 }
@@ -364,7 +367,7 @@ impl GeminiProvider {
                 && !error.is_some_and(daily_quota_is_used_up)
             {
                 attempt += 1;
-                log::info!("Gemini answered HTTP {status}; retry {attempt} of {MAX_RETRIES}");
+                log::warn!("Gemini answered HTTP {status}; retry {attempt} of {MAX_RETRIES}");
                 let wait = header_wait.or_else(|| error.and_then(retry_delay));
                 tokio::time::sleep(retry_wait(attempt, wait)).await;
                 continue;

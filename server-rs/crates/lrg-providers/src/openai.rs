@@ -227,7 +227,10 @@ impl OpenAiProvider {
                 Ok(response) => response,
                 Err(e) if e.is_connect() && attempt < MAX_RETRIES => {
                     attempt += 1;
-                    log::info!("Could not reach OpenAI; retry {attempt} of {MAX_RETRIES}");
+                    log::warn!(
+                        "Could not reach OpenAI ({}); retry {attempt} of {MAX_RETRIES}",
+                        e.without_url()
+                    );
                     tokio::time::sleep(retry_wait(attempt, None)).await;
                     continue;
                 }
@@ -253,7 +256,7 @@ impl OpenAiProvider {
                 && !error.is_some_and(credit_is_used_up)
             {
                 attempt += 1;
-                log::info!("OpenAI answered HTTP {status}; retry {attempt} of {MAX_RETRIES}");
+                log::warn!("OpenAI answered HTTP {status}; retry {attempt} of {MAX_RETRIES}");
                 tokio::time::sleep(retry_wait(attempt, wait)).await;
                 continue;
             }

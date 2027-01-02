@@ -64,8 +64,6 @@ struct NormalizedPhoto {
 }
 
 async fn index_batch(State(state): State<Arc<AppState>>, mut multipart: Multipart) -> Response {
-    log::info!("Index request received");
-
     let form = match parse_multipart(&mut multipart).await {
         Ok(form) => form,
         Err(e) => {
@@ -131,6 +129,7 @@ pub(crate) async fn process_batch(
     // Held to the end of the batch; the computer stays awake for a while
     // after that too, so the gap to the next photo's request is covered.
     let _awake = state.keep_awake.hold();
+    let t_batch = Instant::now();
     let options = parse_options(&fields);
     let original_filename = original_filename_field(&fields, photo_ids.len());
     let checked = reasoning_effort_field(fields.get("reasoning_effort").map(String::as_str))
@@ -425,6 +424,7 @@ pub(crate) async fn process_batch(
             Ok(c) => c,
             Err(e) => {
                 failure_count += 1;
+                log::warn!("Measuring {filename} for culling failed: {e}");
                 results.push(json!({
                     "photo_id": photo_id, "success": false, "error": e,
                 }));
@@ -451,6 +451,7 @@ pub(crate) async fn process_batch(
             }
             Err(e) => {
                 failure_count += 1;
+                log::warn!("Preparing {filename} failed: {e}");
                 results.push(json!({
                     "photo_id": photo_id, "success": false, "error": e,
                 }));
@@ -473,10 +474,12 @@ pub(crate) async fn process_batch(
         .map(|(i, _)| i)
         .collect();
 
+    // What the model did, for the batch's line in the log.
+    let mut llm_summary = String::new();
     if !llm_indices.is_empty() {
         // Token accounting for the run. The per-photo lines are `debug` — a
-        // few thousand photos would drown the log — but the aggregate below
-        // is `info`, because it is the number to compare across changes to
+        // few thousand photos would drown the log — but the aggregate goes
+        // into the batch's `info` line, because it is the number to compare across changes to
         // the prompt or the response schema. Output tokens are the expensive
         // ones: each costs a full pass over the model weights, so the
         // out-tokens-per-second figure is what says whether decode dominates.
@@ -487,9 +490,11 @@ pub(crate) async fn process_batch(
         let mut total_in: u64 = 0;
         let mut total_out: u64 = 0;
         let mut total_llm_secs: f64 = 0.0;
+        let mut llm_provider = String::new();
 
         match provider_for_batch(&state, &options).await {
             Ok(provider) => {
+                llm_provider = provider.name().to_string();
                 let batch_size = options
                     .llm_batch_size
                     .unwrap_or_else(|| provider.preferred_batch_size())
@@ -542,14 +547,10 @@ pub(crate) async fn process_batch(
         }
 
         if llm_photos > 0 {
-            let photos = llm_photos as f64;
-            log::info!(
-                "LLM tokens over {llm_photos} photo(s), {llm_failed} failed: in={total_in} \
-                 out={total_out} (mean per photo: in={:.0} out={:.0}); {:.1}s total, {:.1} output \
-                 tok/s",
-                total_in as f64 / photos,
-                total_out as f64 / photos,
-                total_llm_secs,
+            llm_summary = format!(
+                "; text by {llm_provider}: {llm_photos} photo(s), {llm_failed} failed, \
+                 {total_llm_secs:.1} s, tokens in={total_in} out={total_out} \
+                 ({:.1} output tok/s)",
                 if total_llm_secs > 0.0 {
                     total_out as f64 / total_llm_secs
                 } else {
@@ -596,7 +597,11 @@ pub(crate) async fn process_batch(
         }
     }
 
-    log::info!("Batch processing complete. Success: {success_count}, Failures: {failure_count}.");
+    log::info!(
+        "Indexed {success_count} photo(s) in {:.1} s, {failure_count} failed, {} warning(s){llm_summary}",
+        t_batch.elapsed().as_secs_f64(),
+        warnings.len()
+    );
 
     // A batch in which no photo succeeded is still a processed batch, not a
     // server error: every failure here belongs to a photo (a model's unusable
@@ -1722,7 +1727,7 @@ async fn finish_one(
                     // used to disappear on a plain re-index.
                     match replaced {
                         Ok(()) => {
-                            log::info!("Photo {photo_id}: indexed {} face(s).", faces.len());
+                            log::debug!("Photo {photo_id}: indexed {} face(s).", faces.len());
                             main_metadata.insert("faces_checked".into(), json!(true));
                             main_metadata.insert("face_model".into(), json!(face_model));
                             main_metadata.remove(FACE_ROWS_BEHIND_KEY);

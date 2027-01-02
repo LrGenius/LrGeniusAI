@@ -207,7 +207,7 @@ Cargo workspace, one binary (`geniusai-server`) across these crates:
 - Use `LrTasks.pcall` — never native `pcall`.
 - GUI strings are plain English. Translations were dropped, so new code writes the finished user-facing string directly. (`LOC(...)` survives in older files, where it just renders its inline default — leave it alone, but don't add more.)
 - Surface all errors to the user via `ErrorHandler.handleError`; no silent failures.
-- Logging: `log:error`, `log:warn`, `log:info`, `log:trace`.
+- Logging: `log:error`, `log:warn`, `log:info`, `log:trace`. `error`/`warn` for what went wrong, `info` for one line per job, `trace` for everything in between — it is written only while the user has *Detailed log* on, and takes a function when building its text costs something (`Log.lua`). `APISearchIndex.lua` logs every failed request with route and reason, so a wrapper does not log it again.
 - New top-level actions must follow the `Task*.lua` naming convention.
 - `ENDPOINTS` in `APISearchIndex.lua` and the wrappers in the `API*.lua` files must be kept in sync with any backend API changes.
 - A new wrapper goes into the `API*.lua` file of its area, not into `APISearchIndex.lua`. Helpers several of these files share are members of `SearchIndexAPI` with a leading underscore; nothing else calls those.
@@ -219,7 +219,7 @@ Cargo workspace, one binary (`geniusai-server`) across these crates:
 ### Rust / Backend (`server-rs/`)
 
 - Routes in `lrg-api::routes` (one axum `Router` per domain, merged in `lrg_api::build_router`); business logic in `lrg-analysis`/`lrg-imaging`/`lrg-ml`; LLM/cloud clients in `lrg-providers`; the native Lightroom develop model (key registry, typed model, readers and writers of the Lua and XMP forms) in `lrg-develop`, while the LLM edit-recipe schema stays in `lrg-providers` — a new develop key is a registry row in `lrg-develop`, not a field or a string literal elsewhere.
-- Always use the `log` facade (`log::info!`/`warn!`/`error!`).
+- Always use the `log` facade (`log::info!`/`warn!`/`error!`). `info` is one line per job; steps, timings and per-photo lines are `debug`. `lrg_api::request_log` logs every failed request with the reason it was answered with, so a route logs only what its answer leaves out.
 - Manage dependencies via `cargo add`/`cargo remove` (updates `Cargo.toml` + `Cargo.lock`); commit both.
 - Code must pass `cargo fmt` and `cargo clippy --workspace --all-targets` with zero warnings before considering a change done.
 - After changing an endpoint, prefer live-testing against the actual running binary (`cargo run -p lrg-server -- --db-path ... --debug` + `curl`) in addition to unit tests — this has repeatedly caught real bugs unit tests alone missed. Every route but a few needs the access token: `curl -H "Authorization: Bearer $(cargo run -q -p lrg-server -- token 2>/dev/null)" …` (see *Access* in `docs/wiki/Dev-Backend-API.md`).

@@ -105,7 +105,6 @@ function SearchIndexAPI.clusterKeywords(keywordNames, threshold, options, cancel
 
 		local poll, pollErr = SearchIndexAPI._request("GET", statusUrl, nil, 15)
 		if pollErr or not poll then
-			log:error("clusterKeywords: status poll failed: " .. tostring(pollErr))
 			return nil, pollErr or "status poll failed"
 		end
 		if poll.status == "done" then
@@ -161,7 +160,6 @@ function SearchIndexAPI.applyKeywordMerges(pairs)
 	local url = SearchIndexAPI.url("KEYWORDS_APPLY_MERGES")
 	local result, err = SearchIndexAPI._request("POST", url, { merges = merges }, 60)
 	if err then
-		log:error("applyKeywordMerges failed: " .. tostring(err))
 		return nil, err
 	end
 	return result

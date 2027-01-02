@@ -67,7 +67,7 @@ function PluginInfoDialogSections.startDialog(propertyTable)
 			refreshAssetStatus()
 		end
 	end)
-	propertyTable.logging = prefs.logging
+	propertyTable.detailedLog = prefs.detailedLog == true
 	-- All four keys, the Other AI server's included. Kept for endDialog, which
 	-- saves only the ones the user changed.
 	propertyTable.loadedApiKeys = Secrets.loadInto(propertyTable)
@@ -564,6 +564,15 @@ function PluginInfoDialogSections.sectionsForBottomOfDialog(f, propertyTable)
 						title = LOC(
 							"$$$/lrc-ai-assistant/PluginInfoDialogSections/periodUpdateCheck=Periodically check for Updates"
 						),
+					}),
+				}),
+				f:row({
+					f:checkbox({
+						value = bind("detailedLog"),
+						title = "Detailed log, for tracking down a problem",
+						tooltip = "Writes every step, request and timing to the log files of the plug-in and the service.\n"
+							.. "The logs grow quickly and then also hold the texts generated for your photos.\n"
+							.. "Turn it on, repeat what went wrong, copy the log files, and turn it off again.",
 					}),
 				}),
 				f:row({
@@ -2016,13 +2025,6 @@ function PluginInfoDialogSections.endDialog(propertyTable)
 	prefs.prompts = propertyTable.prompts
 	prefs.prompt = Util.resolvePromptName(propertyTable.prompts, propertyTable.prompt, Defaults.defaultPromptName)
 
-	prefs.logging = propertyTable.logging
-	if propertyTable.logging then
-		log:enable("logfile")
-	else
-		log:disable()
-	end
-
 	prefs.periodicalUpdateCheck = propertyTable.periodicalUpdateCheck
 	prefs.dbStoragePath = (propertyTable.dbStoragePath and propertyTable.dbStoragePath:gsub("^%s*(.-)%s*$", "%1")) or ""
 
@@ -2052,6 +2054,25 @@ function PluginInfoDialogSections.endDialog(propertyTable)
 		prefs.backendServerUrl = propertyTable.backendServerUrl:gsub("^%s*(.-)%s*$", "%1")
 	else
 		prefs.backendServerUrl = Defaults.defaultBackendServerUrl
+	end
+
+	local detailedLog = propertyTable.detailedLog == true
+	if detailedLog ~= (prefs.detailedLog == true) then
+		prefs.detailedLog = detailedLog
+		log:info("Detailed log turned " .. (detailedLog and "on" or "off"))
+		LrTasks.startAsyncTask(function()
+			local ok, err = SearchIndexAPI.setBackendDetailedLog(detailedLog)
+			if not ok then
+				LrDialogs.message(
+					"The detailed log was only changed for the plug-in",
+					"The LrGeniusAI service could not be told to "
+						.. (detailedLog and "write" or "stop writing")
+						.. " its detailed log. Restart the service, then change the setting again.\n\n"
+						.. tostring(err),
+					"warning"
+				)
+			end
+		end)
 	end
 
 	-- Local-model tuning. Clamped here rather than trusted: a context of zero

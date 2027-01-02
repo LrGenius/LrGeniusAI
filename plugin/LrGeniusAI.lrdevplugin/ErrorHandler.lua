@@ -9,9 +9,7 @@ function ErrorHandler.handleError(errorMessage, detailedInfo)
 	detailedInfo =
 		Util.errorText(detailedInfo, LOC("$$$/LrGeniusAI/ErrorHandler/noDetails=No additional details provided."))
 
-	-- Log the error message
-	log:error(LOC("$$$/LrGeniusAI/ErrorHandler/logError=Error: ^1", errorMessage))
-	log:error(LOC("$$$/LrGeniusAI/ErrorHandler/logDetails=Details: ^1", detailedInfo))
+	log:error("Shown to the user: " .. errorMessage .. " | Details: " .. detailedInfo)
 
 	-- Show a dialog to the user with the error message
 	-- LrDialogs.message(errorMessage, detailedInfo, "critical")

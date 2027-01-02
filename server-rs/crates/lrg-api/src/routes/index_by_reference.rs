@@ -92,8 +92,6 @@ async fn index_by_reference(
     State(state): State<Arc<AppState>>,
     body: Option<Json<Value>>,
 ) -> Response {
-    log::info!("Index by reference request received");
-
     let Some(Json(data)) = body else {
         return (
             axum::http::StatusCode::BAD_REQUEST,

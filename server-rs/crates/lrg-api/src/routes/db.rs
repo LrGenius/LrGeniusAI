@@ -169,10 +169,7 @@ async fn database_stats(
 
     match result {
         Ok(v) => Json(v).into_response(),
-        Err(e) => {
-            log::error!("Error computing database stats: {e}");
-            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e}))).into_response()
-        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e}))).into_response(),
     }
 }
 
@@ -226,7 +223,6 @@ async fn backup_database(State(state): State<Arc<AppState>>) -> Response {
     let bytes = match task_result {
         Ok(Ok(bytes)) => bytes,
         Ok(Err(e)) => {
-            log::error!("Database backup failed: {e}");
             return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e}))).into_response();
         }
         Err(e) => {

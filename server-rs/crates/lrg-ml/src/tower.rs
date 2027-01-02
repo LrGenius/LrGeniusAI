@@ -73,8 +73,14 @@ impl<T> Tower<T> {
     ) -> Result<R, E> {
         let mut guard = self.loaded.lock().unwrap();
         if guard.is_none() {
+            let started = std::time::Instant::now();
             match build() {
                 Ok(value) => {
+                    log::debug!(
+                        "Loaded the {} {name} tower in {:?}",
+                        self.family,
+                        started.elapsed()
+                    );
                     *guard = Some(value);
                     *self.load_error.lock().unwrap() = None;
                 }
@@ -103,13 +109,13 @@ impl<T> Tower<T> {
     /// that costs an hour the next time someone reads it.
     pub(crate) fn unload_with_reason(&self, name: &str, reason: &str) {
         if take(&mut self.loaded.lock().unwrap()) {
-            log::info!("Unloading {} {name} tower ({reason})", self.family);
+            log::debug!("Unloading {} {name} tower ({reason})", self.family);
         }
     }
 
     pub(crate) fn unload_if_idle(&self, name: &str) {
         if take_if_idle(&self.loaded, &self.last_used_unix) {
-            log::info!("Unloading {} {name} tower (idle)", self.family);
+            log::debug!("Unloading {} {name} tower (idle)", self.family);
         }
     }
 

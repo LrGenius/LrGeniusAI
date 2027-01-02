@@ -20,7 +20,7 @@ The backend server is responsible for:
 The API is structured to return robust Error responses. In the event of batch processing failures, endpoints will format exact stack traces and JSON objects detailing which images failed and why (e.g. timeout, invalid model reference, API quota limits). This structured data is intercepted by the plugin to generate user-friendly GUI error reports. 
 
 If you are experiencing unexpected backend behavior:
-1. Try parsing the terminal output or log files written to the server's working directory. 
+1. Read the backend log, `lrgenius-server.log` next to the catalog's database (*Plug-in Manager → Copy logfiles to Desktop* collects it). Each failed request is one `ERROR` or `WARNING` line with its route and the reason; *Detailed log* in the Plug-in Manager, or starting the backend with `--debug`, adds the steps in between.
 2. Refer to the [Troubleshooting](Troubleshooting) wiki page to debug the server connection.
 
 ## Database Backup Workflow

@@ -369,18 +369,15 @@ function Util.getStringsFromRelativePath(absolutePath)
 
 	for _, folder in ipairs(rootFolders) do
 		local rootFolder = folder:getPath()
-		log:trace("Root folder: " .. rootFolder)
 		local relativePath = LrPathUtils.parent(LrPathUtils.makeRelative(absolutePath, rootFolder))
 		if
 			relativePath ~= nil
 			and string.len(relativePath) > 0
 			and string.len(relativePath) < string.len(absolutePath)
 		then
-			log:trace("Relative path: " .. relativePath)
 			relativePath = string.gsub(relativePath, "[/\\\\]", " ")
 			relativePath = string.gsub(relativePath, "[^%a%säöüÄÖÜ]", "")
 			relativePath = string.gsub(relativePath, "[^%w%s]", "")
-			log:trace("Processed relative path: " .. relativePath)
 			return relativePath
 		end
 	end
@@ -446,6 +443,29 @@ function Util.formatElapsedTime(seconds)
 	return string.format("%d:%02d", minutes, secs)
 end
 
+---
+-- What every question about a problem starts with: versions, system, which
+-- backend, whether the log is detailed. Opens the log of each Lightroom start
+-- and goes into the report folder.
+-- @param separator string
+-- @return string
+--
+function Util.environmentLines(separator)
+	local url = tostring(prefs.backendServerUrl or "")
+	return table.concat({
+		"Plug-in: "
+			.. string.format("%s.%s.%s", tostring(Info.MAJOR), tostring(Info.MINOR), tostring(Info.REVISION))
+			.. " (build "
+			.. tostring(Info.BUILD)
+			.. ")",
+		"Lightroom: " .. tostring(LrApplication.versionString()),
+		"System: " .. (MAC_ENV and "macOS " or "Windows ") .. tostring(LrSystemInfo.osVersion()),
+		-- Without a user name and password someone put into the address.
+		"Service: " .. (url:gsub("//[^/@]*@", "//")),
+		"Detailed log: " .. (log:isDetailed() and "on" or "off"),
+	}, separator)
+end
+
 function Util.copyLogfilesToDesktop(extraInfo)
 	local progressScope = LrProgressScope({
 		title = LOC("$$$/LrGeniusAI/PluginInfo/CopyingLogs=Copying log files to Desktop..."),
@@ -455,7 +475,6 @@ function Util.copyLogfilesToDesktop(extraInfo)
 	local folderName = "LrGenius_" .. Util.formatTimestampSafe(LrDate.currentTime())
 	local folder = LrPathUtils.child(LrPathUtils.getStandardFilePath("desktop"), folderName)
 	if LrFileUtils.exists(folder) then
-		log:trace("Removing pre-existing report folder: " .. folder)
 		LrFileUtils.moveToTrash(folder)
 	end
 
@@ -465,27 +484,23 @@ function Util.copyLogfilesToDesktop(extraInfo)
 	end
 	progressScope:setPortionComplete(0.1, 1)
 
-	log:trace("Creating report folder: " .. folder)
 	LrFileUtils.createDirectory(folder)
 
-	if extraInfo then
-		local reportPath = LrPathUtils.child(folder, "report.txt")
-		local f = io.open(reportPath, "w")
-		if f then
-			f:write("LrGeniusAI Error Report\n")
-			f:write("======================\n\n")
-			f:write("Date: " .. Util.formatTimestampSafe(LrDate.currentTime()) .. "\n")
-			if extraInfo.error then
-				f:write("Error: " .. tostring(extraInfo.error) .. "\n")
-			end
-			if extraInfo.details then
-				f:write("Details: " .. tostring(extraInfo.details) .. "\n")
-			end
-			f:write("\nSystem Info:\n")
-			f:write("Lightroom Version: " .. tostring(LrApplication.versionString()) .. "\n")
-			f:write("OS: " .. (MAC_ENV and "macOS" or "Windows") .. "\n")
-			f:close()
+	extraInfo = extraInfo or {}
+	local reportPath = LrPathUtils.child(folder, "report.txt")
+	local report = io.open(reportPath, "w")
+	if report then
+		report:write("LrGeniusAI Error Report\n")
+		report:write("======================\n\n")
+		report:write("Date: " .. Util.formatTimestampSafe(LrDate.currentTime()) .. "\n")
+		if extraInfo.error then
+			report:write("Error: " .. tostring(extraInfo.error) .. "\n")
 		end
+		if extraInfo.details then
+			report:write("Details: " .. tostring(extraInfo.details) .. "\n")
+		end
+		report:write("\n" .. Util.environmentLines("\n") .. "\n")
+		report:close()
 	end
 
 	if progressScope:isCanceled() then
@@ -497,7 +512,6 @@ function Util.copyLogfilesToDesktop(extraInfo)
 	local filePath = LrPathUtils.child(folder, "LrGeniusAI.log")
 	local logFilePath = Util.getLogfilePath()
 	if LrFileUtils.exists(logFilePath) then
-		log:trace("Copying local logfile: " .. logFilePath)
 		-- On Windows, LrFileUtils.copy can fail if the file is locked by the logger.
 		-- Reading the file content via LrFileUtils.readFile is more robust.
 		local content = LrFileUtils.readFile(logFilePath)
@@ -540,7 +554,7 @@ function Util.copyLogfilesToDesktop(extraInfo)
 		{ type = "lmstudio", filename = "lmstudio.log" },
 	}
 
-	log:trace("Fetching server-side logs via streaming API...")
+	local missingBackendLog = false
 	for i, logInfo in ipairs(logFiles) do
 		if progressScope:isCanceled() then
 			break
@@ -552,10 +566,8 @@ function Util.copyLogfilesToDesktop(extraInfo)
 		progressScope:setCaption(LOC("$$$/LrGeniusAI/Util/FetchingLog=Fetching ^1...", logInfo.filename))
 		local success = SearchIndexAPI.downloadRawLog(logInfo.type, targetPath)
 
-		if success then
-			log:trace("Successfully streamed log: " .. logInfo.filename)
-		else
-			log:trace("Log not available or fetch failed: " .. logInfo.filename)
+		if not success and logInfo.type == "backend" then
+			missingBackendLog = true
 		end
 
 		progressScope:setPortionComplete(0.5 + (i / #logFiles) * 0.4, 1)
@@ -567,6 +579,14 @@ function Util.copyLogfilesToDesktop(extraInfo)
 
 	if LrFileUtils.exists(folder) then
 		LrShell.revealInShell(folder)
+		if missingBackendLog then
+			LrDialogs.message(
+				"The log of the LrGeniusAI service is missing",
+				"The service could not be reached and its log file was not found, so the folder holds only the "
+					.. "plug-in's own log.",
+				"warning"
+			)
+		end
 	else
 		ErrorHandler.handleError(LOC("$$$/LrGeniusAI/Util/LogfileCopyFailed=Logfile copy failed"), folder)
 	end

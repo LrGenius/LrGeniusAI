@@ -18,6 +18,7 @@ pub mod middleware;
 pub mod mlx_engine;
 pub mod mlx_models;
 pub mod prompt_embeddings;
+pub mod request_log;
 pub mod routes;
 pub mod species_links;
 pub mod state;
@@ -74,7 +75,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .merge(routes::ui::router())
         .merge(routes::agent::router());
 
-    Router::new()
+    let router = Router::new()
         // Never versioned — a new plug-in must be able to reach these on an
         // old binary to pull the install forward.
         .merge(routes::bootstrap::router())
@@ -90,5 +91,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         // which silently failed `Multipart` field reads on the `image`
         // field once exceeded. Disable it to restore parity.
         .layer(DefaultBodyLimit::disable())
-        .with_state(state)
+        .with_state(state);
+    // Here as well as around the whole app, for the calls the MCP tools and
+    // the chat make in-process.
+    request_log::log_requests(router)
 }

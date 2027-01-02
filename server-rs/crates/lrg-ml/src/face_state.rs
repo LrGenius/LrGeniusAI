@@ -773,13 +773,13 @@ impl FaceStateModel {
 
     pub fn unload(&self) {
         if crate::tower::take(&mut self.loaded.lock().unwrap()) {
-            log::info!("Unloading face state models (requested)");
+            log::debug!("Unloading face state models (requested)");
         }
     }
 
     pub fn unload_if_idle(&self) {
         if crate::tower::take_if_idle(&self.loaded, &self.last_used_unix) {
-            log::info!("Unloading face state models (idle)");
+            log::debug!("Unloading face state models (idle)");
         }
     }
 

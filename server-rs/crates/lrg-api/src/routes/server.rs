@@ -9,7 +9,7 @@ use axum::{
     extract::{Path as UrlPath, State},
     http::{header::CONTENT_TYPE, StatusCode},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, post, put},
     Json, Router,
 };
 use serde_json::{json, Value};
@@ -30,6 +30,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/server/restart", post(restart))
         .route("/server/health", get(health))
         .route("/server/logs", get(get_logs))
+        .route("/server/log-level", put(set_log_level))
         .route("/server/logs/{log_type}/raw", get(get_raw_log))
 }
 
@@ -53,7 +54,6 @@ pub(super) async fn list_models(
     State(state): State<Arc<AppState>>,
     body: Option<Json<Value>>,
 ) -> Json<Value> {
-    log::info!("Models request received - checking all providers");
     let data = body.map(|Json(v)| v).unwrap_or_else(|| json!({}));
     Json(available_models(&state, &ProviderConnections::from_json(&data)).await)
 }
@@ -358,7 +358,6 @@ pub(super) async fn initialize(
     let switched = match state.ensure_db_path(db_path).await {
         Ok(switched) => switched,
         Err(e) => {
-            log::error!("Failed to initialize database at {db_path}: {e}");
             return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e}))).into_response();
         }
     };
@@ -366,7 +365,6 @@ pub(super) async fn initialize(
     // have opened it, and that writes no files.
     let path = PathBuf::from(db_path);
     if let Err(e) = lifecycle::write_ok_file(&path).and_then(|_| lifecycle::write_pid_file(&path)) {
-        log::error!("Failed to initialize database at {db_path}: {e}");
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({"error": e.to_string()})),
@@ -514,6 +512,25 @@ async fn get_logs() -> Json<Value> {
     }
 
     Json(Value::Object(logs))
+}
+
+/// The plug-in's "Detailed log" switch. Not kept over a restart; the plug-in
+/// sends it again when it connects.
+async fn set_log_level(body: Option<Json<Value>>) -> Response {
+    let Some(debug) = body
+        .as_ref()
+        .and_then(|Json(v)| v.get("debug"))
+        .and_then(Value::as_bool)
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "debug is required: true or false"})),
+        )
+            .into_response();
+    };
+    let active = logging::set_debug(debug);
+    log::info!("Debug log {}", if active { "on" } else { "off" });
+    Json(json!({"status": "ok", "debug": active})).into_response()
 }
 
 async fn get_raw_log(UrlPath(log_type): UrlPath<String>) -> Response {

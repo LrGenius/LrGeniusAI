@@ -245,8 +245,9 @@ See [Help: Keyword Deduplication and De-Clutter](Help-Keyword-Dedup-and-Declutte
 ### Something failed — where do I see details?
 
 - In Lightroom: after a batch task finishes, a **Task Completion Dialog** shows per-photo errors.
-- In Plugin Manager: click **Show logfile** or **Copy logs to desktop**.
-- On the server: check the terminal window where `geniusai-server` is running, or the log files in the server's working directory.
+- In Plugin Manager: click **Show logfile** or **Copy logfiles to Desktop**.
+- The backend's log is among the files **Copy logfiles to Desktop** collects. Look for lines marked `ERROR` or `WARNING`.
+- Can you make the problem happen again? Tick **Detailed log** first (*Plug-in Manager → Updates and support*); see [Collecting Logs](Troubleshooting#collecting-logs-for-bug-reports).
 
 ### Lightroom shows "Connection Refused" or "Cannot connect to server"
 

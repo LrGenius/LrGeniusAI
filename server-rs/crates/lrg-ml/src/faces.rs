@@ -437,7 +437,7 @@ impl FaceModel {
     /// that costs an hour the next time someone reads it.
     fn unload_with_reason(&self, reason: &str) {
         if crate::tower::take(&mut self.loaded.lock().unwrap()) {
-            log::info!("Unloading face models ({reason})");
+            log::debug!("Unloading face models ({reason})");
         }
     }
 
@@ -447,7 +447,7 @@ impl FaceModel {
 
     pub fn unload_if_idle(&self) {
         if crate::tower::take_if_idle(&self.loaded, &self.last_used_unix) {
-            log::info!("Unloading face models (idle)");
+            log::debug!("Unloading face models (idle)");
         }
     }
 
