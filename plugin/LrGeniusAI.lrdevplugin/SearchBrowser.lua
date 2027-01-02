@@ -135,7 +135,6 @@ function SearchBrowser.context(args)
 			},
 		},
 		defaults = defaults,
-		history = type(p.searchHistory) == "table" and p.searchHistory or {},
 		notices = type(args.notices) == "table" and args.notices or {},
 	}
 end

@@ -1010,7 +1010,7 @@ fn join_as_prose(items: &[&str]) -> String {
 ///
 /// This deliberately inspects the *data*, not the model. It used to test
 /// `siglip.status() != "loaded"`, i.e. whether the model happened to be
-/// resident in RAM — but SigLIP idle-unloads after 30 minutes, so any cull run
+/// resident in RAM — but SigLIP idle-unloads after minutes, so any cull run
 /// on an idle server told the user visual grouping was disabled while it was in
 /// fact working perfectly from embeddings already in the database.
 ///

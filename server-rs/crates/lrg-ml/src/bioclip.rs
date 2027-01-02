@@ -18,7 +18,7 @@
 //! on "Coleoptera" rather than on a confident wrong species.
 //!
 //! Follows the same lifecycle contract as [`crate::siglip`] and
-//! [`crate::faces`]: lazy load, 30-minute idle unload, `/health`-style
+//! [`crate::faces`]: lazy load, idle unload, `/health`-style
 //! status.
 
 use std::collections::HashMap;
@@ -33,7 +33,6 @@ use ort::value::Tensor;
 use crate::bioclip_pre;
 
 pub const EMBED_DIM: usize = 768;
-const IDLE_UNLOAD_SECONDS: i64 = 30 * 60;
 
 /// The seven Linnean ranks, coarsest first. Index into this array is the
 /// `rank` used throughout this module.
@@ -487,8 +486,7 @@ impl BioclipModel {
     /// looked like an idle timeout in the log, which is the kind of small lie
     /// that costs an hour the next time someone reads it.
     fn unload_with_reason(&self, reason: &str) {
-        let mut guard = self.loaded.lock().unwrap();
-        if guard.take().is_some() {
+        if crate::tower::take(&mut self.loaded.lock().unwrap()) {
             log::info!("Unloading BioCLIP 2 model ({reason})");
         }
     }
@@ -499,9 +497,8 @@ impl BioclipModel {
 
     /// Call periodically (e.g. every 60s) from a background task.
     pub fn unload_if_idle(&self) {
-        let last = self.last_used_unix.load(Ordering::Relaxed);
-        if last != 0 && now_unix() - last >= IDLE_UNLOAD_SECONDS {
-            self.unload_with_reason("idle");
+        if crate::tower::take_if_idle(&self.loaded, &self.last_used_unix) {
+            log::info!("Unloading BioCLIP 2 model (idle)");
         }
     }
 

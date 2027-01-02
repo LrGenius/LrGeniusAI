@@ -33,6 +33,7 @@ use lancedb::table::{CompactionOptions, Duration, OptimizeAction, OptimizeOption
 use serde_json::{Map, Value};
 
 pub mod cleanup;
+mod key_filter;
 pub mod meta;
 pub mod migrate;
 pub mod upgrade;
@@ -444,6 +445,38 @@ fn batch_to_records(batch: &RecordBatch) -> Vec<StoreRecord> {
         });
     }
     out
+}
+
+/// One batch of [`Store::for_each_row`]. Vectors are borrowed from the batch.
+fn visit_batch<F>(batch: &RecordBatch, keys: &[&str], visit: &mut F)
+where
+    F: FnMut(&str, Option<&[f32]>, Map<String, Value>),
+{
+    let text = |name: &str| {
+        batch
+            .column_by_name(name)
+            .and_then(|c| c.as_any().downcast_ref::<StringArray>())
+    };
+    let Some(ids) = text("id") else { return };
+    let metadatas = text("metadata");
+    let vectors = batch
+        .column_by_name("vector")
+        .and_then(|c| c.as_any().downcast_ref::<FixedSizeListArray>());
+    let floats = vectors.and_then(|v| v.values().as_any().downcast_ref::<Float32Array>());
+    for row in 0..ids.len() {
+        let vector = vectors
+            .zip(floats)
+            .filter(|(v, _)| !v.is_null(row))
+            .map(|(v, f)| {
+                let start = v.value_offset(row) as usize;
+                &f.values()[start..start + v.value_length() as usize]
+            });
+        let metadata = metadatas
+            .filter(|m| !m.is_null(row))
+            .map(|m| key_filter::parse(m.value(row), keys))
+            .unwrap_or_default();
+        visit(ids.value(row), vector, metadata);
+    }
 }
 
 impl Store {
@@ -962,6 +995,40 @@ impl Store {
         Ok(out)
     }
 
+    /// Calls `visit` with every row's id, vector (when `with_vectors`) and the
+    /// metadata fields named in `keys`, one batch in memory at a time.
+    ///
+    /// For a question asked of the whole table. `scan_all` and `scan_meta`
+    /// build an owned copy of every row first — each vector, each field of
+    /// each metadata object, for faces the base64 thumbnail as well — which
+    /// costs several times the table's size in memory and most of the time.
+    pub async fn for_each_row<F>(
+        &self,
+        table: &str,
+        with_vectors: bool,
+        keys: &[&str],
+        mut visit: F,
+    ) -> Result<()>
+    where
+        F: FnMut(&str, Option<&[f32]>, Map<String, Value>) + Send,
+    {
+        let mut columns = vec!["id".to_string(), "metadata".to_string()];
+        if with_vectors {
+            columns.push("vector".to_string());
+        }
+        let mut batches = self
+            .table(table)
+            .await?
+            .query()
+            .select(lancedb::query::Select::Columns(columns))
+            .execute()
+            .await?;
+        while let Some(batch) = batches.try_next().await? {
+            visit_batch(&batch, keys, &mut visit);
+        }
+        Ok(())
+    }
+
     pub async fn count(&self, table: &str) -> Result<usize> {
         let tbl = self.table(table).await?;
         Ok(tbl.count_rows(None).await?)
@@ -998,6 +1065,19 @@ impl Store {
             }
         }
         Ok(out)
+    }
+
+    /// Deletes the rows of `model_id` whose text is not one of `texts`.
+    pub async fn retain_text_embeddings(&self, model_id: &str, texts: &[String]) -> Result<()> {
+        let mut predicate = format!("model_id = {}", sql_quote(model_id));
+        if !texts.is_empty() {
+            let list: Vec<String> = texts.iter().map(|s| sql_quote(s)).collect();
+            predicate += &format!(" AND text NOT IN ({})", list.join(","));
+        }
+        let _write = self.write_lock.lock().await;
+        let tbl = self.table(TEXT_EMBEDDING_TABLE).await?;
+        tbl.delete(&predicate).await?;
+        Ok(())
     }
 
     /// Insert-or-replace by `(model_id, text)`.
@@ -1665,5 +1745,53 @@ mod tests {
         // `merge_insert` through the capped hash join.
         store.optimize_all().await.unwrap();
         store.upsert(FACE_TABLE, &rows).await.unwrap();
+    }
+
+    /// `for_each_row` sees the same rows, vectors and values as `scan_all`,
+    /// across several fragments, with only the named fields.
+    #[tokio::test]
+    async fn for_each_row_matches_scan_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).await.unwrap();
+        for i in 0..5 {
+            let Value::Object(metadata) =
+                serde_json::json!({"title": format!("t{i}"), "nested": {"title": 1}, "n": i})
+            else {
+                unreachable!()
+            };
+            let vector = (i != 2).then(|| (0..1152).map(|d| (i * 10_000 + d) as f32).collect());
+            store
+                .append(
+                    IMAGE_TABLE,
+                    &[StoreRecord {
+                        id: format!("p{i}"),
+                        vector,
+                        metadata,
+                    }],
+                )
+                .await
+                .unwrap();
+        }
+        let mut expected = store.scan_all(IMAGE_TABLE).await.unwrap();
+        for with_vectors in [true, false] {
+            let mut got = Vec::new();
+            store
+                .for_each_row(IMAGE_TABLE, with_vectors, &["title"], |id, vector, m| {
+                    got.push(StoreRecord {
+                        id: id.to_string(),
+                        vector: vector.map(<[f32]>::to_vec),
+                        metadata: m,
+                    })
+                })
+                .await
+                .unwrap();
+            for row in &mut expected {
+                row.metadata.retain(|key, _| key == "title");
+                row.vector = row.vector.take().filter(|_| with_vectors);
+            }
+            got.sort_by(|a, b| a.id.cmp(&b.id));
+            expected.sort_by(|a, b| a.id.cmp(&b.id));
+            assert_eq!(got, expected);
+        }
     }
 }

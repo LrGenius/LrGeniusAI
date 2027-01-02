@@ -12,8 +12,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use ort::session::Session;
 
-/// How long a tower may sit unused before the idle sweep drops it.
-pub(crate) const IDLE_UNLOAD_SECONDS: i64 = 30 * 60;
+/// How long any ONNX model of this crate may sit unused before the idle sweep
+/// drops it.
+///
+/// Short, because Lightroom needs the memory: the towers hold one to two
+/// gigabytes each, and loading one again takes seconds. It only has to outlast
+/// the gap between two photos of a run, and a user reading search results.
+pub(crate) const IDLE_UNLOAD_SECONDS: i64 = 2 * 60;
 
 /// What [`Tower::with`] reports when, after a successful build, there is still
 /// nothing loaded: a caller maps it onto its own error type.
@@ -79,7 +84,11 @@ impl<T> Tower<T> {
         }
         self.last_used_unix.store(now_unix(), Ordering::Relaxed);
         let loaded = guard.as_mut().ok_or(NotLoaded)?;
-        f(loaded)
+        let result = f(loaded);
+        // Idle counts from the end of the work: a long batch of texts would
+        // otherwise be idle the moment it is done.
+        self.last_used_unix.store(now_unix(), Ordering::Relaxed);
+        result
     }
 
     /// Drops this tower's session(s). Safe to call when nothing is loaded.
@@ -90,22 +99,65 @@ impl<T> Tower<T> {
     /// looked like an idle timeout in the log, which is the kind of small lie
     /// that costs an hour the next time someone reads it.
     pub(crate) fn unload_with_reason(&self, name: &str, reason: &str) {
-        let mut guard = self.loaded.lock().unwrap();
-        if guard.take().is_some() {
+        if take(&mut self.loaded.lock().unwrap()) {
             log::info!("Unloading {} {name} tower ({reason})", self.family);
         }
     }
 
     pub(crate) fn unload_if_idle(&self, name: &str) {
-        let last = self.last_used_unix.load(Ordering::Relaxed);
-        if last != 0 && now_unix() - last >= IDLE_UNLOAD_SECONDS {
-            self.unload_with_reason(name, "idle");
+        if take_if_idle(&self.loaded, &self.last_used_unix) {
+            log::info!("Unloading {} {name} tower (idle)", self.family);
         }
     }
 
     pub(crate) fn status(&self) -> (&'static str, Option<String>) {
         status_of(&self.loaded, &self.load_error)
     }
+}
+
+/// Drops the model in `slot` and gives its memory back to the operating system;
+/// true when there was one.
+///
+/// Dropping alone does not do that. onnxruntime copies a model's weights into
+/// allocations the C library keeps for reuse after they are freed: on Linux
+/// 1.0 of the text tower's 1.7 GB and nearly all of the image tower's 0.9 GB
+/// stayed with the process until this asked for them. Windows needs no such
+/// call, its heap returns large blocks as they are freed.
+pub(crate) fn take<T>(slot: &mut Option<T>) -> bool {
+    let Some(model) = slot.take() else {
+        return false;
+    };
+    drop(model);
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        extern "C" {
+            fn malloc_trim(pad: usize) -> std::ffi::c_int;
+        }
+        // SAFETY: glibc's own function, callable at any time from any thread.
+        unsafe { malloc_trim(0) };
+    }
+    #[cfg(target_os = "macos")]
+    {
+        extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+        }
+        // SAFETY: part of macOS's malloc, thread-safe; a null zone means all
+        // of them and a goal of 0 as much as possible.
+        unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+    }
+    true
+}
+
+/// Drops what `loaded` holds when it has not been used for
+/// [`IDLE_UNLOAD_SECONDS`]; true when something was dropped. Never waits: a
+/// model whose lock is taken is loading or working, so it is not idle.
+pub(crate) fn take_if_idle<T>(loaded: &Mutex<Option<T>>, last_used_unix: &AtomicI64) -> bool {
+    let Ok(mut guard) = loaded.try_lock() else {
+        return false;
+    };
+    // Read under the lock, so a use that just ended counts.
+    let last = last_used_unix.load(Ordering::Relaxed);
+    last != 0 && now_unix() - last >= IDLE_UNLOAD_SECONDS && take(&mut guard)
 }
 
 /// What `/health` says about a model. Never waits: the lock is held for as
@@ -166,4 +218,26 @@ pub(crate) fn build_session(path: &Path) -> ort::Result<Session> {
     // KleidiAI is left enabled: it is worth ~4x on this tower and no longer
     // leaks on onnxruntime 1.28. See `crate::DISABLE_KLEIDIAI`.
     crate::apply_kleidiai_policy(builder)?.commit_from_file(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_unused_model_is_dropped() {
+        let loaded = Mutex::new(Some(()));
+        let long_ago = now_unix() - IDLE_UNLOAD_SECONDS;
+        let last_used = AtomicI64::new(now_unix());
+        assert!(!take_if_idle(&loaded, &last_used), "just used");
+
+        last_used.store(long_ago, Ordering::Relaxed);
+        let working = loaded.lock().unwrap();
+        assert!(!take_if_idle(&loaded, &last_used), "working");
+        drop(working);
+
+        assert!(take_if_idle(&loaded, &last_used));
+        assert!(loaded.lock().unwrap().is_none());
+        assert!(!take_if_idle(&loaded, &last_used), "nothing left to drop");
+    }
 }

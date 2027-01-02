@@ -4733,6 +4733,7 @@ dependencies = [
  "lancedb",
  "log",
  "lrg-chroma-reader",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.24",

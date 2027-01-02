@@ -250,6 +250,8 @@
       // Every backend path this page calls, in one block.
       const API = {
         search: "/v1/search",
+        prepare: "/v1/search/prepare",
+        history: "/v1/search/history",
         genres: "/v1/search/genres",
         thumbnail: (id) => "/v1/photos/thumbnail?photo_id=" + encodeURIComponent(id),
         context: "/v1/ui/search/context",
@@ -259,7 +261,6 @@
 
       const PAGE = "search";
       const HISTORY_KEY = "lrgenius-search-history";
-      const HISTORY_LENGTH = 20;
 
       const el = (id) => document.getElementById(id);
 
@@ -339,39 +340,36 @@
 
       // ---- History ------------------------------------------------------
 
-      function loadHistory() {
-        let list = [];
+      // Kept by the backend, so this page and the Search Photos dialog share
+      // it. A failure only costs the suggestions; the search reports its own.
+      async function loadHistory() {
         try {
-          list = JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]");
+          // What this page kept by itself before the backend did.
+          const old = JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]");
+          if (Array.isArray(old) && old.length > 0) {
+            renderHistory((await api("POST", API.history, { terms: old })).terms);
+            localStorage.removeItem(HISTORY_KEY);
+            return;
+          }
         } catch (e) {
-          list = [];
+          // No storage, or nothing usable in it.
         }
-        // The plugin's own history (the Search Photos dialog's) comes after
-        // the page's, so both dialogs' searches are one keystroke away.
-        const fromPlugin = (context && Array.isArray(context.history) && context.history) || [];
-        const seen = new Set();
-        return list
-          .concat(fromPlugin)
-          .filter((t) => typeof t === "string" && t.trim() && !seen.has(t) && seen.add(t))
-          .slice(0, HISTORY_LENGTH);
+        api("GET", API.history)
+          .then((data) => renderHistory(data.terms))
+          .catch(() => {});
       }
 
       function pushHistory(term) {
         term = (term || "").trim();
         if (!term) return;
-        const list = [term].concat(loadHistory().filter((t) => t !== term)).slice(0, HISTORY_LENGTH);
-        try {
-          localStorage.setItem(HISTORY_KEY, JSON.stringify(list));
-        } catch (e) {
-          // No storage: the history lasts as long as the page.
-        }
-        renderHistory(list);
+        api("POST", API.history, { term })
+          .then((data) => renderHistory(data.terms))
+          .catch(() => {});
       }
 
-      function renderHistory(list) {
-        const host = el("history");
-        host.replaceChildren(
-          ...(list || loadHistory()).map((t) => {
+      function renderHistory(terms) {
+        el("history").replaceChildren(
+          ...(terms || []).map((t) => {
             const option = document.createElement("option");
             option.value = t;
             return option;
@@ -468,7 +466,6 @@
             contextRevision = data.revision;
             renderScopes();
             renderNotices();
-            renderHistory();
             return true;
           }
           if (Date.now() > deadline) return false;
@@ -828,12 +825,20 @@
         el("min-aesthetic-value").textContent = min === null ? "Off" : min.toFixed(1);
       }
 
+      // Has the backend load the search model while the user types. Nothing to
+      // show when it fails: the search itself says what is wrong.
+      function prepareSearch() {
+        api("POST", API.prepare, {}).catch(() => {});
+      }
+
       // ---- Wiring -------------------------------------------------------
 
       el("go").onclick = () => {
         pushHistory(el("term").value);
         scheduleSearch(0);
       };
+      // Again on every focus: the backend drops the model after a short while.
+      el("term").addEventListener("focus", prepareSearch);
       el("term").addEventListener("keydown", (e) => {
         if (e.key === "Enter") {
           pushHistory(el("term").value);
@@ -858,7 +863,8 @@
       (async () => {
         heartbeat();
         setInterval(heartbeat, 5000);
-        renderHistory();
+        prepareSearch();
+        loadHistory();
         await loadGenres();
         if (!(await loadContext(0))) {
           banner(

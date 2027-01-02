@@ -44,9 +44,12 @@ With a term, describe what is in the photo, not how it was shot:
 - `sunset over mountains with orange sky`
 - `two people laughing at a wooden table`
 
-The field is also a drop-down: its menu lists your last 15 searches, most recent
-first, so a search you run again after indexing more photos is one click rather
-than retyped. Pick one and edit it, or type over it as usual.
+The field is also a drop-down: its menu lists your last 50 searches, most recent
+first, including those made on the search page in the browser, so a search you run again after indexing more photos is one click rather
+than retyped. Pick one and edit it, or type over it as usual. The list belongs to
+the catalog: LrGeniusAI keeps it with the catalog's search index, so it is also in
+the database backups. An earlier search is also faster, because the AI model is
+not needed for it again.
 
 ## Search scope
 
@@ -97,6 +100,8 @@ At least one of these has to be on:
 - **Semantic (AI search)** — matches the meaning of the query against
   the image embedding. Requires the photos to have been indexed with
   *Create search embeddings*, and the SigLIP model to be downloaded.
+  The model starts loading when this dialog opens and is released again two
+  minutes after its last use, so it does not take memory away from Lightroom.
 - **Metadata** — plain substring matching against the AI-generated fields.
   Each field can be switched on separately: **Keywords**, **Caption**,
   **Title**, **Alt text**. Photos need AI metadata for this to find anything.

@@ -28,6 +28,7 @@ use crate::state::AppState;
 pub fn router() -> axum::Router<Arc<AppState>> {
     axum::Router::new()
         .route("/search", axum::routing::get(search).post(search))
+        .route("/search/prepare", axum::routing::post(prepare))
         .route("/search/genres", axum::routing::get(search_genres))
 }
 
@@ -42,6 +43,24 @@ async fn search_genres() -> Json<Value> {
     Json(json!({"genres": genres}))
 }
 
+/// Starts loading the text tower, for a search form that has just opened: it
+/// takes seconds, which the user then spends typing instead of waiting.
+/// Answers at once.
+async fn prepare(State(state): State<Arc<AppState>>) -> Json<Value> {
+    if !state.siglip.is_cached() {
+        return Json(json!({"status": "not_downloaded"}));
+    }
+    let siglip = Arc::clone(&state.siglip);
+    tokio::task::spawn_blocking(move || {
+        // Not reported here: nobody has asked for a search yet, and the one
+        // that follows tries again and says in its `warnings` what is wrong.
+        if let Err(e) = siglip.warm_text() {
+            log::warn!("Could not load the search model ahead of a search: {e}");
+        }
+    });
+    Json(json!({"status": "loading"}))
+}
+
 const DEFAULT_METADATA_FIELDS: [&str; 4] = ["flattened_keywords", "alt_text", "caption", "title"];
 
 #[derive(serde::Deserialize, Default)]
@@ -52,22 +71,34 @@ struct SearchQuery {
     max_results: Option<i64>,
 }
 
-fn cosine_distance(a: &[f32], b: &[f32]) -> f64 {
-    let dot: f64 = a.iter().zip(b).map(|(x, y)| *x as f64 * *y as f64).sum();
-    let na: f64 = a
-        .iter()
-        .map(|x| (*x as f64) * (*x as f64))
-        .sum::<f64>()
-        .sqrt();
-    let nb: f64 = b
-        .iter()
-        .map(|x| (*x as f64) * (*x as f64))
-        .sum::<f64>()
-        .sqrt();
+/// `1 - cos(a, b)`, or 1 when either vector is zero.
+///
+/// A search runs this over every photo in the catalog. The sums are kept in
+/// lanes because the compiler may not reorder a plain float sum, and so could
+/// not vectorize it.
+pub(crate) fn cosine_distance(a: &[f32], b: &[f32]) -> f64 {
+    const LANES: usize = 8;
+    let (mut dot, mut na, mut nb) = ([0f64; LANES], [0f64; LANES], [0f64; LANES]);
+    let mut add = |lane: usize, x: f32, y: f32| {
+        let (x, y) = (x as f64, y as f64);
+        dot[lane] += x * y;
+        na[lane] += x * x;
+        nb[lane] += y * y;
+    };
+    let ((xs, x_rest), (ys, y_rest)) = (a.as_chunks::<LANES>(), b.as_chunks::<LANES>());
+    for (x, y) in xs.iter().zip(ys) {
+        for lane in 0..LANES {
+            add(lane, x[lane], y[lane]);
+        }
+    }
+    for (x, y) in x_rest.iter().zip(y_rest) {
+        add(0, *x, *y);
+    }
+    let [dot, na, nb] = [dot, na, nb].map(|lanes| lanes.iter().sum::<f64>());
     if na <= 0.0 || nb <= 0.0 {
         1.0
     } else {
-        1.0 - dot / (na * nb)
+        1.0 - dot / (na.sqrt() * nb.sqrt())
     }
 }
 
@@ -95,6 +126,34 @@ impl SortMode {
             _ => None,
         }
     }
+}
+
+/// The metadata fields a search reads of every photo, besides the texts it
+/// matches: scope, which model embedded it, aesthetic score, genre, and what
+/// [`ExpressionFilter::judge_photo`] looks at.
+const ROW_FIELDS: [&str; 11] = [
+    meta::CATALOG_IDS_FIELD,
+    meta::HAS_EMBEDDING_FIELD,
+    meta::EMBEDDING_MODEL_FIELD,
+    meta::AESTHETIC_SCORE_FIELD,
+    meta::AESTHETIC_MODEL_FIELD,
+    meta::GENRE_FIELD,
+    "cull_face_count",
+    lrg_analysis::grouping::FACE_STATE_VERSION_KEY,
+    "cull_eye_state",
+    "cull_smile",
+    "cull_gaze_off_lens",
+];
+
+/// A photo in scope that may become a result.
+struct Row {
+    photo_id: String,
+    /// To the search term, when both have a comparable embedding.
+    distance: Option<f64>,
+    /// The term is in one of the searched texts.
+    matched: bool,
+    /// [`ROW_FIELDS`] only.
+    metadata: Map<String, Value>,
 }
 
 /// One search hit: a photo and, for a semantic hit, its distance.
@@ -477,131 +536,115 @@ async fn search(
         true
     };
 
-    // The rows every later step reads metadata from. With a term the semantic
-    // pass has already pulled them, vectors included (`scan_all` is around
-    // 230 MB at 50k photos, so it is done once); otherwise a vector-free scan.
-    let mut scanned_rows: Option<Vec<lrg_store::StoreRecord>> = None;
-    let mut meta_rows: Option<Vec<(String, Map<String, Value>)>> = None;
+    // The term's embedding, when there is a term to embed and a model for it.
+    let mut query_vec: Option<Vec<f32>> = None;
+    if let Some(term) = term.as_ref().filter(|_| semantic_siglip) {
+        match super::search_history::query_vector(&state, &store, term).await {
+            Ok(vector) => query_vec = Some(vector),
+            Err(e) => {
+                log::info!("SigLIP model not available: {e}");
+                // Said as what happened to the search and what to do; the
+                // model's own error last, for a bug report.
+                warnings.push(format!(
+                    "The AI search model could not be used, so this search only looked at \
+                     keywords, titles and captions. If it is not downloaded yet, run \
+                     \"Download AI models\" in Plug-in Manager. ({e})"
+                ));
+            }
+        }
+    }
+
+    // One pass over the table for both halves and everything after them,
+    // keeping only the rows that can still become a result.
+    let term_lower = term.as_ref().map(|t| t.to_lowercase());
+    let mut keys = ROW_FIELDS.to_vec();
+    if term.is_some() && metadata_enabled {
+        keys.extend(metadata_fields.iter().map(String::as_str));
+    }
+    let mut outdated = 0usize;
+    let mut rows: Vec<Row> = Vec::new();
+    let scan = store
+        .for_each_row(
+            IMAGE_TABLE,
+            query_vec.is_some(),
+            &keys,
+            |id, vector, mut metadata| {
+                if !in_scope(id, &metadata) {
+                    return;
+                }
+                let mut distance = None;
+                if let Some(query) = query_vec.as_deref() {
+                    if meta::embedding_is_outdated(&metadata, lrg_ml::siglip::MODEL_ID) {
+                        outdated += 1;
+                    } else if meta::has_embedding(&metadata) {
+                        distance = vector.map(|v| round4(cosine_distance(query, v)));
+                    }
+                }
+                let matched = term_lower.as_ref().is_some_and(|term| {
+                    metadata_enabled
+                        && metadata_fields.iter().any(|field| {
+                            metadata
+                                .get(field)
+                                .and_then(Value::as_str)
+                                .is_some_and(|v| v.to_lowercase().contains(term.as_str()))
+                        })
+                });
+                if term_lower.is_some() && distance.is_none() && !matched {
+                    return;
+                }
+                // Read above for the last time; the texts are most of a row.
+                for field in DEFAULT_METADATA_FIELDS {
+                    metadata.remove(field);
+                }
+                rows.push(Row {
+                    photo_id: id.to_string(),
+                    distance,
+                    matched,
+                    metadata,
+                });
+            },
+        )
+        .await;
+    if let Err(e) = scan {
+        return server_error(e);
+    }
+    if outdated > 0 {
+        warnings.push(format!(
+            "{outdated} photo(s) were analyzed with an earlier AI search model \
+             and could only be searched by keywords, titles and captions. Run \
+             'Tag & Describe Photos' on them again to include them."
+        ));
+    }
 
     let mut hits: Vec<Hit> = Vec::new();
     let mut dropped = Dropped::default();
 
-    if let Some(term) = &term {
+    if term.is_some() {
         // 1. Semantic search (SigLIP2).
-        let mut semantic_results: Vec<ScoredResult> = Vec::new();
+        let candidates: Vec<(ScoredResult, Judgement)> = rows
+            .iter()
+            .filter_map(|row| {
+                let scored = ScoredResult {
+                    photo_id: row.photo_id.clone(),
+                    distance: row.distance?,
+                };
+                Some((scored, restrictions.judge(&row.metadata)))
+            })
+            .collect();
+        let (semantic_results, missed) = select_semantic(candidates, n_results, strictness);
         // Photos the semantic half has dealt with, shown or counted as not
         // judgeable, so the metadata half neither repeats nor recounts them.
-        let mut semantic_ids: HashSet<String> = HashSet::new();
-        if semantic_siglip {
-            match crate::cpu::heavy(|| state.siglip.embed_text(std::slice::from_ref(term))) {
-                Ok(mut batch) => {
-                    let mut query_vec = batch.remove(0);
-                    lrg_ml::siglip::l2_normalize(&mut query_vec);
-
-                    let records = match store.scan_all(IMAGE_TABLE).await {
-                        Ok(r) => r,
-                        Err(e) => return server_error(e),
-                    };
-                    let mut outdated = 0usize;
-                    let candidates: Vec<(ScoredResult, Judgement)> = records
-                        .iter()
-                        .filter(|r| meta::has_embedding(&r.metadata))
-                        .filter(|r| in_scope(&r.id, &r.metadata))
-                        .filter(|r| {
-                            let old =
-                                meta::embedding_is_outdated(&r.metadata, lrg_ml::siglip::MODEL_ID);
-                            outdated += usize::from(old);
-                            !old
-                        })
-                        .filter_map(|r| {
-                            let v = r.vector.as_ref()?;
-                            let scored = ScoredResult {
-                                photo_id: r.id.clone(),
-                                distance: round4(cosine_distance(&query_vec, v)),
-                            };
-                            Some((scored, restrictions.judge(&r.metadata)))
-                        })
-                        .collect();
-                    if outdated > 0 {
-                        warnings.push(format!(
-                            "{outdated} photo(s) were analyzed with an earlier AI search model \
-                             and could only be searched by keywords, titles and captions. Run \
-                             'Tag & Describe Photos' on them again to include them."
-                        ));
-                    }
-                    let (kept, missed) = select_semantic(candidates, n_results, strictness);
-                    semantic_results = kept;
-                    semantic_ids = semantic_results
-                        .iter()
-                        .map(|r| r.photo_id.clone())
-                        .collect();
-                    for (photo_id, judgement) in missed {
-                        dropped.count(judgement);
-                        semantic_ids.insert(photo_id);
-                    }
-                    scanned_rows = Some(records);
-                }
-                Err(e) => {
-                    log::info!("SigLIP model not available: {e}");
-                    // Said as what happened to the search and what to do; the
-                    // model's own error last, for a bug report.
-                    warnings.push(format!(
-                        "The AI search model could not be used, so this search only looked at \
-                         keywords, titles and captions. If it is not downloaded yet, run \
-                         \"Download AI models\" in Plug-in Manager. ({e})"
-                    ));
-                }
-            }
+        let mut semantic_ids: HashSet<String> = semantic_results
+            .iter()
+            .map(|r| r.photo_id.clone())
+            .collect();
+        for (photo_id, judgement) in missed {
+            dropped.count(judgement);
+            semantic_ids.insert(photo_id);
         }
-
-        // 2. Metadata substring search (in-memory over metadata only, not vectors).
-        let mut metadata_results: Vec<Hit> = Vec::new();
         // The "Max results" slider used to bind the semantic half only, so a
         // common substring returned the whole catalog however low it was set.
         let metadata_budget = n_results.saturating_sub(semantic_results.len());
-        if metadata_enabled && metadata_budget > 0 {
-            let term_lower = term.to_lowercase();
-            // Only pay for a scan when the semantic pass did not already do one.
-            if scanned_rows.is_none() {
-                meta_rows = match store.scan_meta(IMAGE_TABLE).await {
-                    Ok(r) => Some(r),
-                    Err(e) => return server_error(e),
-                };
-            }
-            let rows: Vec<(&str, &Map<String, Value>)> = match (&scanned_rows, &meta_rows) {
-                (Some(records), _) => records
-                    .iter()
-                    .map(|r| (r.id.as_str(), &r.metadata))
-                    .collect(),
-                (None, Some(rows)) => rows.iter().map(|(id, m)| (id.as_str(), m)).collect(),
-                (None, None) => Vec::new(),
-            };
-            for (photo_id, m) in rows {
-                if metadata_results.len() >= metadata_budget {
-                    break;
-                }
-                if !in_scope(photo_id, m) || semantic_ids.contains(photo_id) {
-                    continue;
-                }
-                let matched = metadata_fields.iter().any(|field| {
-                    m.get(field)
-                        .and_then(Value::as_str)
-                        .is_some_and(|v| v.to_lowercase().contains(&term_lower))
-                });
-                if !matched {
-                    continue;
-                }
-                // Judged here, so that a photo the restrictions leave out does
-                // not use up the budget of one further on that they let in.
-                match restrictions.judge(m) {
-                    Judgement::Keep => metadata_results.push(Hit {
-                        photo_id: photo_id.to_string(),
-                        distance: None,
-                    }),
-                    left_out => dropped.count(left_out),
-                }
-            }
-        }
         hits = semantic_results
             .into_iter()
             .map(|r| Hit {
@@ -609,26 +652,39 @@ async fn search(
                 distance: Some(r.distance),
             })
             .collect();
+
+        // 2. Metadata substring search.
+        let mut metadata_results: Vec<Hit> = Vec::new();
+        for row in rows.iter().filter(|row| row.matched) {
+            if metadata_results.len() >= metadata_budget {
+                break;
+            }
+            if semantic_ids.contains(&row.photo_id) {
+                continue;
+            }
+            // Judged here, so that a photo the restrictions leave out does
+            // not use up the budget of one further on that they let in.
+            match restrictions.judge(&row.metadata) {
+                Judgement::Keep => metadata_results.push(Hit {
+                    photo_id: row.photo_id.clone(),
+                    distance: None,
+                }),
+                left_out => dropped.count(left_out),
+            }
+        }
         hits.extend(metadata_results);
     } else {
         // "The best N": every photo in scope is a candidate, ranked below by
-        // its stored score. Only metadata is read.
-        meta_rows = match store.scan_meta(IMAGE_TABLE).await {
-            Ok(r) => Some(r),
-            Err(e) => return server_error(e),
-        };
+        // its stored score.
         let mut unscored = 0usize;
-        for (photo_id, m) in meta_rows.as_deref().unwrap_or_default() {
-            if !in_scope(photo_id, m) {
-                continue;
-            }
-            if current_aesthetic(m).is_none() {
+        for row in &rows {
+            if current_aesthetic(&row.metadata).is_none() {
                 unscored += 1;
                 continue;
             }
-            match restrictions.judge(m) {
+            match restrictions.judge(&row.metadata) {
                 Judgement::Keep => hits.push(Hit {
-                    photo_id: photo_id.clone(),
+                    photo_id: row.photo_id.clone(),
                     distance: None,
                 }),
                 left_out => dropped.count(left_out),
@@ -644,32 +700,10 @@ async fn search(
     }
 
     // The metadata every later step reads, by photo id.
-    let rows: HashMap<&str, &Map<String, Value>> = match (&scanned_rows, &meta_rows) {
-        (Some(records), _) => records
-            .iter()
-            .map(|r| (r.id.as_str(), &r.metadata))
-            .collect(),
-        (None, Some(rows)) => rows.iter().map(|(id, m)| (id.as_str(), m)).collect(),
-        (None, None) => HashMap::new(),
-    };
-    // A semantic-only search never scanned metadata; ordering by aesthetic score
-    // needs it.
-    let needs_rows = sort != SortMode::Relevance;
-    let fallback_rows: Option<Vec<(String, Map<String, Value>)>> =
-        if rows.is_empty() && needs_rows && !hits.is_empty() {
-            match store.scan_meta(IMAGE_TABLE).await {
-                Ok(r) => Some(r),
-                Err(e) => return server_error(e),
-            }
-        } else {
-            None
-        };
-    let fallback_map: HashMap<&str, &Map<String, Value>> = fallback_rows
+    let rows: HashMap<&str, &Map<String, Value>> = rows
         .iter()
-        .flatten()
-        .map(|(id, m)| (id.as_str(), m))
+        .map(|row| (row.photo_id.as_str(), &row.metadata))
         .collect();
-    let rows = if rows.is_empty() { fallback_map } else { rows };
 
     if dropped.no_score > 0 {
         warnings.push(format!(
@@ -751,6 +785,19 @@ async fn search(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cosine_distance_covers_every_element() {
+        // 19 = two full lanes and a remainder.
+        let a: Vec<f32> = (0..19).map(|i| i as f32 - 7.5).collect();
+        let b: Vec<f32> = (0..19).map(|i| (i * i) as f32 * 0.1).collect();
+        let sum = |x: &[f32], y: &[f32]| -> f64 {
+            x.iter().zip(y).map(|(x, y)| *x as f64 * *y as f64).sum()
+        };
+        let want = 1.0 - sum(&a, &b) / (sum(&a, &a) * sum(&b, &b)).sqrt();
+        assert!((cosine_distance(&a, &b) - want).abs() < 1e-12);
+        assert_eq!(cosine_distance(&a, &[0.0; 19]), 1.0);
+    }
 
     fn row(score: Option<f64>, model: &str, genre: Option<&str>) -> Map<String, Value> {
         let mut m = Map::new();

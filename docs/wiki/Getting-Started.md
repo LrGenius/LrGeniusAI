@@ -116,9 +116,8 @@ The first photo takes a little longer while the model loads.
 
 ## Freeing memory after a big run
 
-Analysing a catalog loads the AI models into memory, and the backend keeps them
-there for 30 minutes after the last request — so on a machine that is already
-busy, Lightroom and everything else can feel the squeeze for a while afterwards.
+Analysing a catalog loads the AI models into memory. The backend releases them by
+itself: 2 minutes after their last use, a local language model after 5.
 
 To hand that memory back straight away, open **File → Plug-in Manager…**,
 select **LrGeniusAI** and click **Unload AI Models** under **System Health**.

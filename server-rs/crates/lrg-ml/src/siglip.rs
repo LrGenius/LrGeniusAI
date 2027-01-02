@@ -3,20 +3,22 @@
 //! so a photo keeps its aspect ratio instead of losing its edges to a square
 //! center crop.
 //! Port of the model-management half of `server_lifecycle.py`: lazy load,
-//! 30-minute idle unload, `/health`-style status.
+//! idle unload, `/health`-style status.
 //!
 //! Device selection mirrors `config.TORCH_DEVICE`: CoreML on macOS,
 //! CPU elsewhere (Windows is deliberately CPU-only in the Python backend
 //! to avoid VRAM contention with local CUDA LLMs; Linux/Docker CUDA is a
 //! later EP addition here).
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 use ort::session::Session;
 use ort::value::Tensor;
 
 use crate::naflex_pre;
-use crate::text_pre::{SiglipTokenizer, TokenizeError, CONTEXT_LENGTH};
+use crate::text_pre::{clean_text, SiglipTokenizer, TokenizeError, CONTEXT_LENGTH};
 use crate::tower::{build_session, NotLoaded, Tower};
 
 pub const EMBED_DIM: usize = 1152;
@@ -47,6 +49,9 @@ pub const MODEL_ID: &str = "siglip2-so400m-naflex-576/fp16";
 /// would label 384 center-crop vectors as NaFlex and they would never be
 /// re-embedded.
 pub const LEGACY_MODEL_ID: &str = "siglip2-so400m-384/fp16";
+
+/// How many search terms' embeddings are kept (4.6 KB each).
+const QUERY_CACHE_LEN: usize = 64;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SiglipError {
@@ -92,6 +97,8 @@ pub struct SiglipModel {
     paths: ModelPaths,
     image: Tower<Session>,
     text: Tower<TextTower>,
+    /// The last search terms with their embeddings, newest last.
+    queries: Mutex<VecDeque<(String, Vec<f32>)>>,
 }
 
 impl SiglipModel {
@@ -100,6 +107,7 @@ impl SiglipModel {
             paths,
             image: Tower::new("SigLIP2"),
             text: Tower::new("SigLIP2"),
+            queries: Mutex::default(),
         }
     }
 
@@ -130,7 +138,7 @@ impl SiglipModel {
     ///
     /// For a caller that loaded the text tower for one batch of fixed prompts
     /// and knows nothing else is about to need it: left to the idle sweep, it
-    /// would stay resident for half an hour of an indexing run that never
+    /// would stay resident for minutes of an indexing run that never
     /// calls it again.
     pub fn unload_text(&self) {
         self.text.unload_with_reason("text", "no longer needed");
@@ -212,18 +220,62 @@ impl SiglipModel {
         )
     }
 
+    /// Loads the text tower ahead of a search, so the user does not wait for it
+    /// after typing one. Returns at once when it is loaded or being loaded.
+    pub fn warm_text(&self) -> Result<(), SiglipError> {
+        if self.text_status().0 == "loaded" {
+            return Ok(());
+        }
+        self.text.with("text", || self.build_text(), |_| Ok(()))
+    }
+
+    /// Embed one search term, L2-normalized, and remember it for
+    /// [`Self::cached_query`].
+    pub fn embed_query(&self, term: &str) -> Result<Vec<f32>, SiglipError> {
+        let mut vector = self.embed_text(&[term.to_string()])?.remove(0);
+        l2_normalize(&mut vector);
+        self.cache_query(term, vector.clone());
+        Ok(vector)
+    }
+
+    /// The embedding of one of the last search terms. Changing the strictness,
+    /// the genre or the order of a search repeats it with the same words, which
+    /// then needs neither the tower's time nor its memory.
+    pub fn cached_query(&self, term: &str) -> Option<Vec<f32>> {
+        let key = query_key(term);
+        let mut queries = self.queries.lock().unwrap();
+        let at = queries.iter().position(|(text, _)| *text == key)?;
+        let entry = queries.remove(at)?;
+        let vector = entry.1.clone();
+        queries.push_back(entry);
+        Some(vector)
+    }
+
+    /// Remembers the (normalized) embedding of a search term.
+    pub fn cache_query(&self, term: &str, vector: Vec<f32>) {
+        let key = query_key(term);
+        let mut queries = self.queries.lock().unwrap();
+        queries.retain(|(text, _)| *text != key);
+        if queries.len() >= QUERY_CACHE_LEN {
+            queries.pop_front();
+        }
+        queries.push_back((key, vector));
+    }
+
+    fn build_text(&self) -> ort::Result<TextTower> {
+        let session = build_session(&self.paths.text_onnx)?;
+        let tokenizer = SiglipTokenizer::from_file(&self.paths.tokenizer_json)
+            .map_err(|e| ort::Error::new(e.to_string()))?;
+        Ok(TextTower { session, tokenizer })
+    }
+
     /// Embed a batch of texts; NOT L2-normalized (see `embed_image`).
     ///
     /// Loads the text tower and nothing else, tokenizer included.
     pub fn embed_text(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, SiglipError> {
         self.text.with(
             "text",
-            || {
-                let session = build_session(&self.paths.text_onnx)?;
-                let tokenizer = SiglipTokenizer::from_file(&self.paths.tokenizer_json)
-                    .map_err(|e| ort::Error::new(e.to_string()))?;
-                Ok(TextTower { session, tokenizer })
-            },
+            || self.build_text(),
             |tower| {
                 let ids = tower.tokenizer.encode_batch(texts)?;
                 let batch = texts.len();
@@ -234,6 +286,12 @@ impl SiglipModel {
             },
         )
     }
+}
+
+/// What identifies a search term's embedding: the text as the tokenizer sees
+/// it, so that "Red Car!" and "red car" are one.
+pub fn query_key(term: &str) -> String {
+    clean_text(term)
 }
 
 /// L2-normalize in place, matching `F.normalize(x, p=2, dim=1)`.

@@ -817,7 +817,10 @@ and its vectors are stored in the `text_embeddings` LanceDB table, keyed by
 `model_id` and `text` (`lrg-api/src/prompt_embeddings.rs`). A request that needs
 a prompt the table lacks runs the text tower for it once, stores the result, and
 unloads the tower again straight after when that request is what loaded it;
-afterwards only a free-text search or keyword clustering loads it.
+afterwards only the search dialog (`POST /v1/search/prepare`, so the tower is
+ready by the time the user has typed), a free-text search for a new term or
+keyword clustering loads it. The vectors of recent search terms are kept in the
+same table under `<model_id>#query`, so repeating one needs no tower.
 
 The other half of memory behaviour during a long indexing run is
 compaction — see `Store::optimize_all` and the constants above it. To

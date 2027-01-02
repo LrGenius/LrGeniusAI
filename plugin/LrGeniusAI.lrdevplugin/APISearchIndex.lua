@@ -259,6 +259,8 @@ local ENDPOINTS = {
 
 	-- Search and culling
 	SEARCH = "/v1/search",
+	SEARCH_HISTORY = "/v1/search/history",
+	SEARCH_PREPARE = "/v1/search/prepare",
 	SEARCH_GENRES = "/v1/search/genres",
 	FIND_SIMILAR = "/v1/search/similar",
 	GROUP_SIMILAR = "/v1/cull/groups",

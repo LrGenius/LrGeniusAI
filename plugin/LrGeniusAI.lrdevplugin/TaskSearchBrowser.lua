@@ -156,11 +156,6 @@ local function showResults(action)
 		return
 	end
 
-	-- Remembered like a search made in the dialog, so its history has it too.
-	if type(action.term) == "string" and Util.trim(action.term) ~= "" then
-		prefs.searchHistory = Util.pushHistory(prefs.searchHistory, action.term, Defaults.inputHistoryLength)
-	end
-
 	local photos = SearchIndexAPI.findPhotosByPhotoIds(ids)
 	-- A search limited to this catalog that names photos it no longer has
 	-- found deleted ones the index cleanup has not caught up with yet.

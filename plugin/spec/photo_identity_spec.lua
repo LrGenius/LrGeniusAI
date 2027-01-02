@@ -527,6 +527,19 @@ describe("photo identity without photo metadata writes", function()
 		assert.same({}, SearchIndexAPI.findPhotosByPhotoIds({ "meta1:existing" }))
 	end)
 
+	it("finds cached photos without touching files or resolving other photos", function()
+		local first = newPhoto("one")
+		newPhoto("two", legacy())
+		local id = assert(Util.getGlobalPhotoIdForPhoto(first))
+		_G.LrFileUtils.exists = function()
+			error("a lookup by ID must not touch the files")
+		end
+		_G.LrFileUtils.fileAttributes = _G.LrFileUtils.exists
+		local writesBefore = catalog.writes
+		assert.same({ first }, SearchIndexAPI.findPhotosByPhotoIds({ id }))
+		assert.are.equal(writesBefore, catalog.writes)
+	end)
+
 	it("keeps the Lightroom UUID mode free of identity cache writes", function()
 		prefs.useGlobalPhotoId = false
 		local photo = newPhoto("one")
