@@ -11,6 +11,7 @@ use serde_json::{json, Map, Value};
 use lrg_store::{meta, IMAGE_TABLE};
 
 use crate::state::AppState;
+use crate::vectors::cosine_distance;
 
 pub fn router() -> axum::Router<Arc<AppState>> {
     axum::Router::new().route("/search/similar", axum::routing::post(find_similar))
@@ -22,25 +23,6 @@ fn phash_to_int(value: Option<&Value>) -> Option<u64> {
         return None;
     }
     u64::from_str_radix(s, 16).ok()
-}
-
-fn cosine_distance(a: &[f32], b: &[f32]) -> f64 {
-    let dot: f64 = a.iter().zip(b).map(|(x, y)| *x as f64 * *y as f64).sum();
-    let na: f64 = a
-        .iter()
-        .map(|x| (*x as f64) * (*x as f64))
-        .sum::<f64>()
-        .sqrt();
-    let nb: f64 = b
-        .iter()
-        .map(|x| (*x as f64) * (*x as f64))
-        .sum::<f64>()
-        .sqrt();
-    if na <= 0.0 || nb <= 0.0 {
-        1.0
-    } else {
-        1.0 - dot / (na * nb)
-    }
 }
 
 async fn find_similar(State(state): State<Arc<AppState>>, body: Option<Json<Value>>) -> Response {

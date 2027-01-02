@@ -21,10 +21,12 @@ use lrg_analysis::face_expression::{ExpressionFilter, Verdict};
 use lrg_analysis::relevance_filter::{
     clamp_max_results, clamp_strictness, smart_filter_by_relevance, ScoredResult,
 };
+use lrg_imaging::metrics::round4;
 use lrg_store::{meta, IMAGE_TABLE};
 
 use crate::prompt_embeddings::text_tower_problem;
 use crate::state::AppState;
+use crate::vectors::cosine_distance;
 
 pub fn router() -> axum::Router<Arc<AppState>> {
     axum::Router::new()
@@ -51,29 +53,6 @@ struct SearchQuery {
     catalog_id: Option<String>,
     relevance_strictness: Option<i64>,
     max_results: Option<i64>,
-}
-
-fn cosine_distance(a: &[f32], b: &[f32]) -> f64 {
-    let dot: f64 = a.iter().zip(b).map(|(x, y)| *x as f64 * *y as f64).sum();
-    let na: f64 = a
-        .iter()
-        .map(|x| (*x as f64) * (*x as f64))
-        .sum::<f64>()
-        .sqrt();
-    let nb: f64 = b
-        .iter()
-        .map(|x| (*x as f64) * (*x as f64))
-        .sum::<f64>()
-        .sqrt();
-    if na <= 0.0 || nb <= 0.0 {
-        1.0
-    } else {
-        1.0 - dot / (na * nb)
-    }
-}
-
-fn round4(v: f64) -> f64 {
-    (v * 10000.0).round_ties_even() / 10000.0
 }
 
 /// How the results are ordered.

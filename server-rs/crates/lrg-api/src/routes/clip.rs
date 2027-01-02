@@ -127,6 +127,23 @@ impl ModelDownloadStatus {
     }
 }
 
+/// Takes the download slot `key`. `false` if that download is running already.
+pub(crate) fn claim_download(state: &AppState, key: &str) -> bool {
+    let mut downloads = state.model_download.lock().unwrap();
+    let status = downloads.entry(key.to_string()).or_default();
+    if status.status == "downloading" {
+        return false;
+    }
+    *status = ModelDownloadStatus::downloading();
+    true
+}
+
+/// How far the download `key` has come, as the status routes answer it.
+pub(crate) fn download_progress(state: &AppState, key: &str) -> Json<Value> {
+    let downloads = state.model_download.lock().unwrap();
+    Json(json!(downloads.get(key).cloned().unwrap_or_default()))
+}
+
 impl Default for ModelDownloadStatus {
     fn default() -> Self {
         Self {
@@ -144,17 +161,7 @@ impl Default for ModelDownloadStatus {
 async fn download_start(State(state): State<Arc<AppState>>) -> Json<Value> {
     log::info!("Download CLIP model request received");
 
-    let already_running = {
-        let mut downloads = state.model_download.lock().unwrap();
-        let status = downloads.entry(DOWNLOAD_KEY.to_string()).or_default();
-        if status.status == "downloading" {
-            true
-        } else {
-            *status = ModelDownloadStatus::downloading();
-            false
-        }
-    };
-    if already_running {
+    if !claim_download(&state, DOWNLOAD_KEY) {
         log::warn!("Download thread is already running.");
         return Json(json!({"download": "started"}));
     }
@@ -166,14 +173,7 @@ async fn download_start(State(state): State<Arc<AppState>>) -> Json<Value> {
 }
 
 async fn download_status(State(state): State<Arc<AppState>>) -> Json<Value> {
-    let status = state
-        .model_download
-        .lock()
-        .unwrap()
-        .get(DOWNLOAD_KEY)
-        .cloned()
-        .unwrap_or_default();
-    Json(json!(status))
+    download_progress(&state, DOWNLOAD_KEY)
 }
 
 fn asset_url(tag: &str, name: &str) -> String {

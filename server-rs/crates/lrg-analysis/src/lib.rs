@@ -19,3 +19,4 @@ pub mod sets;
 pub mod style_engine;
 pub mod taste;
 pub mod training;
+pub mod vectors;

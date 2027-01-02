@@ -29,8 +29,8 @@ use serde_json::{json, Value};
 
 use crate::routes::bioclip::bioclip_assets;
 use crate::routes::clip::{
-    aesthetic_assets, clip_assets, fetch_assets, release_urls, resolve_sizes, with_status,
-    Downloads, ModelDownloadStatus, ReleaseAsset, UrlAsset,
+    aesthetic_assets, claim_download, clip_assets, download_progress, fetch_assets, release_urls,
+    resolve_sizes, with_status, Downloads, ReleaseAsset, UrlAsset,
 };
 use crate::state::AppState;
 
@@ -203,17 +203,7 @@ async fn assets_status(State(state): State<Arc<AppState>>) -> Json<Value> {
 async fn download_start(State(state): State<Arc<AppState>>) -> Json<Value> {
     log::info!("Download all model assets request received");
 
-    let already_running = {
-        let mut downloads = state.model_download.lock().unwrap();
-        let status = downloads.entry(DOWNLOAD_KEY.to_string()).or_default();
-        if status.status == "downloading" {
-            true
-        } else {
-            *status = ModelDownloadStatus::downloading();
-            false
-        }
-    };
-    if already_running {
+    if !claim_download(&state, DOWNLOAD_KEY) {
         log::warn!("Combined model download is already running.");
         return Json(json!({"download": "started"}));
     }
@@ -228,14 +218,7 @@ async fn download_start(State(state): State<Arc<AppState>>) -> Json<Value> {
 }
 
 async fn download_status(State(state): State<Arc<AppState>>) -> Json<Value> {
-    let status = state
-        .model_download
-        .lock()
-        .unwrap()
-        .get(DOWNLOAD_KEY)
-        .cloned()
-        .unwrap_or_default();
-    Json(json!(status))
+    download_progress(&state, DOWNLOAD_KEY)
 }
 
 async fn run_download(state: Arc<Downloads>, missing: Vec<Family>) {
@@ -458,6 +441,7 @@ fn face_assets(paths: &lrg_ml::faces::FaceModelPaths) -> Vec<ReleaseAsset<'_>> {
 mod tests {
     use super::*;
     use crate::fake_release::{asset, content, serve, size_of};
+    use crate::routes::clip::ModelDownloadStatus;
 
     fn status_of(downloads: &Downloads) -> ModelDownloadStatus {
         downloads.lock().unwrap()[DOWNLOAD_KEY].clone()

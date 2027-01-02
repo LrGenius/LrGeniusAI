@@ -2896,7 +2896,7 @@ fn carry_over_person_ids(previous: &[StoreRecord], embeddings: &[&[f32]]) -> Vec
             {
                 continue;
             }
-            let distance = crate::routes::edit::cosine_distance(emb, old_vec);
+            let distance = crate::vectors::cosine_distance(emb, old_vec);
             if distance <= FACE_CARRY_OVER_MAX_DISTANCE {
                 pairs.push((distance, i, j));
             }

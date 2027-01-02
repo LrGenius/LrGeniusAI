@@ -26,14 +26,14 @@ use lrg_develop::{FileKindHint, WarningKind};
 use lrg_store::{StoreRecord, IMAGE_TABLE, TRAINING_TABLE};
 
 use super::edit::{
-    cosine_distance, generate_edit_recipe_for_photo, parse_edit_options_form, persist_edit_recipe,
-    success_payload, training_example_is_current, warning_entries, EDIT_NOT_STORED,
-    OUTDATED_TRAINING_EXAMPLES,
+    generate_edit_recipe_for_photo, parse_edit_options_form, persist_edit_recipe, success_payload,
+    training_example_is_current, warning_entries, EDIT_NOT_STORED, OUTDATED_TRAINING_EXAMPLES,
 };
 use crate::routes::route_util::{
     local_hour, parse_multipart, reasoning_effort_field, SinglePhotoForm,
 };
 use crate::state::AppState;
+use crate::vectors::cosine_distance;
 
 pub fn router() -> axum::Router<Arc<AppState>> {
     axum::Router::new()

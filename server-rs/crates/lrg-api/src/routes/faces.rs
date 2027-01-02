@@ -37,6 +37,7 @@ use lrg_store::{Store, StoreRecord, FACE_TABLE};
 
 use crate::routes::route_util::log_safe;
 use crate::state::AppState;
+use crate::vectors::cosine_distance;
 
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
@@ -246,25 +247,6 @@ fn set_aside_warning(set_aside: usize, total: usize, active: &str) -> Option<Str
              recognizer than {active} and were left out of this search. {reindex}"
         )
     })
-}
-
-fn cosine_distance(a: &[f32], b: &[f32]) -> f64 {
-    let dot: f64 = a.iter().zip(b).map(|(x, y)| *x as f64 * *y as f64).sum();
-    let na: f64 = a
-        .iter()
-        .map(|x| (*x as f64) * (*x as f64))
-        .sum::<f64>()
-        .sqrt();
-    let nb: f64 = b
-        .iter()
-        .map(|x| (*x as f64) * (*x as f64))
-        .sum::<f64>()
-        .sqrt();
-    if na <= 0.0 || nb <= 0.0 {
-        1.0
-    } else {
-        1.0 - dot / (na * nb)
-    }
 }
 
 fn person_names_path(state: &AppState) -> Option<std::path::PathBuf> {
