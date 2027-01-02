@@ -49,6 +49,8 @@ For each selected branch the plugin:
 
 If the LLM call fails, the CLIP-only clusters are used as a fallback.
 
+If a branch could not be checked at all, or the scan stopped early, the next dialog says so — also when nothing similar was found in the rest.
+
 #### Step 4 — Preview and approve
 
 A list of all proposed merge pairs is shown:

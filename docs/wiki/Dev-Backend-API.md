@@ -1843,7 +1843,8 @@ pointing here, so the poll location is never derived from the enqueue path.
 
 ### `GET /v1/jobs/<job_id>`
 Returns `{status, result, error, progress}`, where `status` is `running`,
-`done` or `error`.
+`done` or `error`. `error` means the work broke off without a result; the field
+`error` then holds a message for the user, and the backend log the cause.
 
 A finished job is returned **once** and then dropped from the registry, and
 jobs expire after 600s without activity (polling or reporting progress counts
