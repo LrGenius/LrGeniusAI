@@ -10,8 +10,8 @@ use serde_json::{json, Map, Value};
 
 use lrg_store::{meta, IMAGE_TABLE};
 
-use super::search::cosine_distance;
 use crate::state::AppState;
+use crate::vectors::cosine_distance;
 
 pub fn router() -> axum::Router<Arc<AppState>> {
     axum::Router::new().route("/search/similar", axum::routing::post(find_similar))

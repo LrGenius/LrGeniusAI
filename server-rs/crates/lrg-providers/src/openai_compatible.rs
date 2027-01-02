@@ -45,7 +45,7 @@ use crate::prompts::{
 use crate::retry::{retry_after, retry_wait, MAX_RETRIES};
 use crate::schema::prepare_response_structure;
 use crate::types::{
-    EditGenerationRequest, EditGenerationResponse, MetadataGenerationRequest,
+    fail, fail_edit, EditGenerationRequest, EditGenerationResponse, MetadataGenerationRequest,
     MetadataGenerationResponse,
 };
 
@@ -1029,24 +1029,6 @@ fn usage_tokens(result: &Value) -> (u32, u32) {
         .and_then(Value::as_u64)
         .unwrap_or(0) as u32;
     (input_tokens, output_tokens)
-}
-
-fn fail(uuid: &str, error: String) -> MetadataGenerationResponse {
-    MetadataGenerationResponse {
-        uuid: uuid.to_string(),
-        success: false,
-        error: Some(error),
-        ..Default::default()
-    }
-}
-
-fn fail_edit(uuid: &str, error: String) -> EditGenerationResponse {
-    EditGenerationResponse {
-        uuid: uuid.to_string(),
-        success: false,
-        error: Some(error),
-        ..Default::default()
-    }
 }
 
 #[cfg(test)]

@@ -24,6 +24,7 @@ use lrg_providers::provider::is_known_provider;
 use lrg_providers::text_llm::{validate_clusters_with_llm, TextLlmConfig};
 use lrg_store::IMAGE_TABLE;
 
+use crate::prompt_embeddings::text_tower_problem;
 use crate::state::AppState;
 
 /// Sink for `run_clustering`'s stage updates. Async-job callers point this
@@ -135,7 +136,14 @@ async fn run_clustering(
     let mut embeddings = match crate::cpu::heavy(|| state.siglip.embed_text(&req.unique)) {
         Ok(e) => e,
         Err(e) => {
-            return json!({"results": [], "warning": format!("Embedding failed: {e}")});
+            log::warn!("cluster_keywords: text embedding failed: {e}");
+            return json!({
+                "results": [],
+                "warning": format!(
+                    "The keywords were not compared: {}.",
+                    text_tower_problem(state, &e)
+                ),
+            });
         }
     };
     for emb in &mut embeddings {

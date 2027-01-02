@@ -26,7 +26,7 @@ use axum::extract::State;
 use axum::{routing::get, routing::post, Json, Router};
 use serde_json::{json, Value};
 
-use crate::routes::clip::{download_release_assets, Downloads, ModelDownloadStatus};
+use crate::routes::clip::{claim_download, download_progress, download_release_assets, Downloads};
 use crate::state::AppState;
 
 /// Key for this download group in `AppState::model_download`.
@@ -69,17 +69,7 @@ async fn bioclip_status(State(state): State<Arc<AppState>>) -> Json<Value> {
 async fn download_start(State(state): State<Arc<AppState>>) -> Json<Value> {
     log::info!("Download BioCLIP model request received");
 
-    let already_running = {
-        let mut downloads = state.model_download.lock().unwrap();
-        let status = downloads.entry(DOWNLOAD_KEY.to_string()).or_default();
-        if status.status == "downloading" {
-            true
-        } else {
-            *status = ModelDownloadStatus::downloading();
-            false
-        }
-    };
-    if already_running {
+    if !claim_download(&state, DOWNLOAD_KEY) {
         log::warn!("BioCLIP download thread is already running.");
         return Json(json!({"download": "started"}));
     }
@@ -91,14 +81,7 @@ async fn download_start(State(state): State<Arc<AppState>>) -> Json<Value> {
 }
 
 async fn download_status(State(state): State<Arc<AppState>>) -> Json<Value> {
-    let status = state
-        .model_download
-        .lock()
-        .unwrap()
-        .get(DOWNLOAD_KEY)
-        .cloned()
-        .unwrap_or_default();
-    Json(json!(status))
+    download_progress(&state, DOWNLOAD_KEY)
 }
 
 /// The BioCLIP assets and where they go, for this route and for the combined

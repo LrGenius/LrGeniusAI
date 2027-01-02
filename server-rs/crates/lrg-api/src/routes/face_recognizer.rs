@@ -23,7 +23,7 @@ use serde_json::{json, Value};
 
 use lrg_ml::faces::{FaceModel, Recognizer};
 
-use crate::routes::clip::{download_url_assets, Downloads, ModelDownloadStatus};
+use crate::routes::clip::{claim_download, download_progress, download_url_assets, Downloads};
 use crate::state::AppState;
 
 /// Key for the AuraFace download in `AppState::model_download`.
@@ -203,31 +203,14 @@ async fn select(State(state): State<Arc<AppState>>, body: Option<Json<Value>>) -
 }
 
 async fn download_start(State(state): State<Arc<AppState>>) -> Json<Value> {
-    let already_running = {
-        let mut downloads = state.model_download.lock().unwrap();
-        let status = downloads.entry(DOWNLOAD_KEY.to_string()).or_default();
-        if status.status == "downloading" {
-            true
-        } else {
-            *status = ModelDownloadStatus::downloading();
-            false
-        }
-    };
-    if !already_running {
+    if claim_download(&state, DOWNLOAD_KEY) {
         tokio::spawn(run_download(state.model_download.clone()));
     }
     Json(json!({"download": "started"}))
 }
 
 async fn download_status(State(state): State<Arc<AppState>>) -> Json<Value> {
-    let status = state
-        .model_download
-        .lock()
-        .unwrap()
-        .get(DOWNLOAD_KEY)
-        .cloned()
-        .unwrap_or_default();
-    Json(json!(status))
+    download_progress(&state, DOWNLOAD_KEY)
 }
 
 async fn run_download(downloads: Arc<Downloads>) {

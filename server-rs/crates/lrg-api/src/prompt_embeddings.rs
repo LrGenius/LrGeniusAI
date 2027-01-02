@@ -33,12 +33,12 @@ use std::sync::{Arc, RwLock};
 use lrg_analysis::training::{scene_tags_from_similarities, SCENE_PROBES};
 use lrg_ml::clip_iqa::{IqaPrompts, PromptSet};
 use lrg_ml::genre::{GenreClassifier, GenreResult};
-use lrg_ml::siglip::{l2_normalize, EMBED_DIM, MODEL_ID};
+use lrg_ml::siglip::{l2_normalize, SiglipError, EMBED_DIM, MODEL_ID};
 use lrg_store::TextEmbedding;
 
 use crate::state::AppState;
 
-/// What a missing SigLIP2 model means for these prompts, phrased as the fix.
+/// What a missing SigLIP2 model means for a text, phrased as the fix.
 const MODEL_MISSING: &str = "the AI search model is not downloaded yet — run \
      \"Download AI models\" in Plug-in Manager";
 
@@ -305,6 +305,20 @@ pub(crate) async fn prepare(state: &AppState, wanted: &[&'static str]) -> Arc<Pr
     prepared
 }
 
+/// Why the text tower gave no embedding, phrased as the fix: the model is not
+/// there yet, or it is and would not run.
+///
+/// Starts in lower case, to follow what the failure cost the user.
+pub(crate) fn text_tower_problem(state: &AppState, error: &SiglipError) -> String {
+    if !state.siglip.is_cached() {
+        return MODEL_MISSING.to_string();
+    }
+    format!(
+        "the AI search model's text encoder could not be used ({error}) — running \
+         \"Download AI models\" in Plug-in Manager again replaces damaged files"
+    )
+}
+
 /// Runs the text tower over `texts` and returns the vectors normalized.
 ///
 /// Drops the tower again afterwards unless it was already resident: the run
@@ -329,12 +343,7 @@ async fn embed_with_text_tower(
     })
     .await
     .map_err(|e| format!("the prompt embedding task failed ({e})"))?;
-    let mut vectors = result.map_err(|e| {
-        format!(
-            "the AI search model's text encoder could not be loaded ({e}) — running \
-             \"Download AI models\" in Plug-in Manager again replaces damaged files"
-        )
-    })?;
+    let mut vectors = result.map_err(|e| text_tower_problem(state, &e))?;
     for vector in &mut vectors {
         l2_normalize(vector);
     }

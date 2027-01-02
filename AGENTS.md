@@ -126,7 +126,7 @@ Pure Lua logic (string/table helpers, keyword and photo-id handling) is tested o
 busted                       # runs plugin/spec/*_spec.lua (config in /.busted)
 ```
 
-Add tests when you touch pure helpers in `Util.lua` (or any logic that doesn't require live LR objects). CI runs this via `.github/workflows/lua-tests.yml`.
+Add tests when you touch pure helpers in the `Util*.lua` files (or any logic that doesn't require live LR objects). CI runs this via `.github/workflows/lua-tests.yml`.
 
 ---
 
@@ -147,6 +147,8 @@ Entry point: `Init.lua` — sets up globals, imports all Lightroom SDK modules, 
 - `APIBridge.lua` — the browser pages, the chat and the agent bridge
 
 `Init.lua` loads the core first, then the areas; specs get the whole table from `requireSearchIndexAPI()`. `plugin/spec/search_index_api_files_spec.lua` fails when a file is not loaded, a function is defined twice, or the plugin calls one that does not exist.
+
+**`Util*.lua` files** build `Util`, the shared helpers, the same way. `Util.lua` is the core: strings, tables, error texts, warnings, logs. The areas are `UtilPhotos.lua` (EXIF, location, photo IDs), `UtilPrompts.lua`, `UtilKeywords.lua`, `UtilHealth.lua` (waiting for the backend, health checks, missing models), `UtilIndexing.lua`, `UtilSearch.lua` and `UtilCulling.lua`. A new helper goes into the file of its area; `plugin/spec/util_files_spec.lua` checks them as above.
 
 **`Task*.lua` files** are the top-level actions. `Info.lua` lists the everyday ones under *Library → Plug-in Extras* and the occasional ones under *Help → Plug-in Extras*; developer tools are buttons in the Plug-in Manager. Keep the Library menu short: a new entry there has to be something a photographer uses regularly, and an option of an existing dialog belongs behind its *Advanced options...*:
 - `TaskAnalyzeAndIndex.lua` — AI tagging & description

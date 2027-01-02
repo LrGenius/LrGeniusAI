@@ -166,7 +166,7 @@ fn unit(v: f64) -> f64 {
 }
 
 /// Python 3 round(x, 4): round-half-to-even at 4 decimals.
-fn round4(v: f64) -> f64 {
+pub fn round4(v: f64) -> f64 {
     (v * 10000.0).round_ties_even() / 10000.0
 }
 

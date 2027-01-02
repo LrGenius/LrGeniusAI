@@ -11,7 +11,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use ort::session::Session;
@@ -21,6 +20,9 @@ use lrg_imaging::cull_config::FaceMetricsConfig;
 use lrg_imaging::pil_resample::{resize_plane, Filter};
 
 use crate::{auraface, face_quality, facenet, umeyama, yunet};
+use lrg_imaging::metrics::round4;
+
+use crate::tower::{build_cpu_session, now_unix};
 
 /// Identifies the detector/recognizer pair that produced a stored face row.
 ///
@@ -151,13 +153,6 @@ pub struct FaceModel {
     tile_pass: bool,
 }
 
-fn now_unix() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
-
 /// How much of the face pipeline to run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FacePass {
@@ -264,10 +259,6 @@ pub fn refine_focus(
     true
 }
 
-fn round4(v: f64) -> f64 {
-    (v * 10000.0).round_ties_even() / 10000.0
-}
-
 fn crop_rgb(
     pixels: &[u8],
     width: usize,
@@ -303,26 +294,6 @@ fn thumbnail_112_jpeg(crop: &[u8], cw: usize, ch: usize) -> String {
     let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 85);
     img.write_with_encoder(encoder).expect("jpeg encode");
     base64::engine::general_purpose::STANDARD.encode(buf.into_inner())
-}
-
-/// Disables ONNX Runtime's CPU arena allocator. The arena's default
-/// extend strategy only ever grows (each `Session::run` can mint a new,
-/// larger chunk instead of reusing freed ones) and never returns memory
-/// to the OS — a well-documented onnxruntime behavior, confirmed here by
-/// per-photo RSS logging showing a ~30-40MB step on every single
-/// `detect_faces` call that never comes back down. Falling back to plain
-/// malloc/free per allocation is slower per call but keeps steady-state
-/// memory bounded, which matters far more for a long indexing run.
-///
-/// The detector is convolution-heavy, so it used to be the single largest source
-/// of memory growth during indexing via onnxruntime's leaking KleidiAI
-/// kernels. That leak is gone as of onnxruntime 1.28 and these sessions run
-/// with KleidiAI enabled again — see [`crate::DISABLE_KLEIDIAI`] for the
-/// measurements and the `LRG_DISABLE_KLEIDIAI` escape hatch.
-fn build_session(path: &Path) -> ort::Result<Session> {
-    let builder = crate::session_builder()?
-        .with_execution_providers([ort::ep::CPU::default().with_arena_allocator(false).build()])?;
-    crate::apply_kleidiai_policy(builder)?.commit_from_file(path)
 }
 
 /// One look of the detector at an RGB8 image, its faces in that image's
@@ -429,8 +400,8 @@ impl FaceModel {
         }
         *guard = None;
         match (
-            build_session(&self.paths.det_onnx),
-            build_session(self.paths.recognizer_onnx(recognizer)),
+            build_cpu_session(&self.paths.det_onnx),
+            build_cpu_session(self.paths.recognizer_onnx(recognizer)),
         ) {
             (Ok(det_session), Ok(rec_session)) => {
                 let rec_input = rec_session

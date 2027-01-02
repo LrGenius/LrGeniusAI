@@ -24,6 +24,7 @@ pub mod state;
 mod text_fields;
 pub mod thumbnails;
 pub mod ui_bridge;
+mod vectors;
 
 use std::sync::Arc;
 

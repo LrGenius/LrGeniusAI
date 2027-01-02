@@ -21,9 +21,12 @@ use lrg_analysis::face_expression::{ExpressionFilter, Verdict};
 use lrg_analysis::relevance_filter::{
     clamp_max_results, clamp_strictness, smart_filter_by_relevance, ScoredResult,
 };
+use lrg_imaging::metrics::round4;
 use lrg_store::{meta, IMAGE_TABLE};
 
+use crate::prompt_embeddings::text_tower_problem;
 use crate::state::AppState;
+use crate::vectors::cosine_distance;
 
 pub fn router() -> axum::Router<Arc<AppState>> {
     axum::Router::new()
@@ -69,41 +72,6 @@ struct SearchQuery {
     catalog_id: Option<String>,
     relevance_strictness: Option<i64>,
     max_results: Option<i64>,
-}
-
-/// `1 - cos(a, b)`, or 1 when either vector is zero.
-///
-/// A search runs this over every photo in the catalog. The sums are kept in
-/// lanes because the compiler may not reorder a plain float sum, and so could
-/// not vectorize it.
-pub(crate) fn cosine_distance(a: &[f32], b: &[f32]) -> f64 {
-    const LANES: usize = 8;
-    let (mut dot, mut na, mut nb) = ([0f64; LANES], [0f64; LANES], [0f64; LANES]);
-    let mut add = |lane: usize, x: f32, y: f32| {
-        let (x, y) = (x as f64, y as f64);
-        dot[lane] += x * y;
-        na[lane] += x * x;
-        nb[lane] += y * y;
-    };
-    let ((xs, x_rest), (ys, y_rest)) = (a.as_chunks::<LANES>(), b.as_chunks::<LANES>());
-    for (x, y) in xs.iter().zip(ys) {
-        for lane in 0..LANES {
-            add(lane, x[lane], y[lane]);
-        }
-    }
-    for (x, y) in x_rest.iter().zip(y_rest) {
-        add(0, *x, *y);
-    }
-    let [dot, na, nb] = [dot, na, nb].map(|lanes| lanes.iter().sum::<f64>());
-    if na <= 0.0 || nb <= 0.0 {
-        1.0
-    } else {
-        1.0 - dot / (na.sqrt() * nb.sqrt())
-    }
-}
-
-fn round4(v: f64) -> f64 {
-    (v * 10000.0).round_ties_even() / 10000.0
 }
 
 /// How the results are ordered.
@@ -543,12 +511,9 @@ async fn search(
             Ok(vector) => query_vec = Some(vector),
             Err(e) => {
                 log::info!("SigLIP model not available: {e}");
-                // Said as what happened to the search and what to do; the
-                // model's own error last, for a bug report.
                 warnings.push(format!(
-                    "The AI search model could not be used, so this search only looked at \
-                     keywords, titles and captions. If it is not downloaded yet, run \
-                     \"Download AI models\" in Plug-in Manager. ({e})"
+                    "This search only looked at keywords, titles and captions: {}.",
+                    text_tower_problem(&state, &e)
                 ));
             }
         }
@@ -785,19 +750,6 @@ async fn search(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn cosine_distance_covers_every_element() {
-        // 19 = two full lanes and a remainder.
-        let a: Vec<f32> = (0..19).map(|i| i as f32 - 7.5).collect();
-        let b: Vec<f32> = (0..19).map(|i| (i * i) as f32 * 0.1).collect();
-        let sum = |x: &[f32], y: &[f32]| -> f64 {
-            x.iter().zip(y).map(|(x, y)| *x as f64 * *y as f64).sum()
-        };
-        let want = 1.0 - sum(&a, &b) / (sum(&a, &a) * sum(&b, &b)).sqrt();
-        assert!((cosine_distance(&a, &b) - want).abs() < 1e-12);
-        assert_eq!(cosine_distance(&a, &[0.0; 19]), 1.0);
-    }
 
     fn row(score: Option<f64>, model: &str, genre: Option<&str>) -> Map<String, Value> {
         let mut m = Map::new();

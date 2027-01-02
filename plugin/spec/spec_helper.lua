@@ -91,8 +91,17 @@ end
 -- Init.lua requires Util before ErrorHandler and APISearchIndex, so at runtime
 -- the `Util` global those modules call into is always in place. Specs require
 -- modules one at a time, in whatever order busted loads the files, so establish
--- it here instead of making each spec remember to.
-require("Util")
+-- it here instead of making each spec remember to. The whole table, as the
+-- plugin has it: the core and every area file, in the order of Init.lua.
+local function requireAll(pattern)
+	for line in io.lines("plugin/LrGeniusAI.lrdevplugin/Init.lua") do
+		local module = line:match(pattern)
+		if module then
+			require(module)
+		end
+	end
+end
+requireAll('^require%("(Util%w*)"%)')
 
 -- Same for Secrets: APISearchIndex asks it for the backend's access token on
 -- every request. Its password storage is the import stub, which holds nothing,
@@ -103,11 +112,6 @@ require("Secrets")
 --- order Init.lua loads them. Read from there, so a file missing from Init.lua
 --- is missing in the specs too.
 function _G.requireSearchIndexAPI()
-	for line in io.lines("plugin/LrGeniusAI.lrdevplugin/Init.lua") do
-		local module = line:match('^require%("(API%w+)"%)')
-		if module then
-			require(module)
-		end
-	end
+	requireAll('^require%("(API%w+)"%)')
 	return SearchIndexAPI
 end

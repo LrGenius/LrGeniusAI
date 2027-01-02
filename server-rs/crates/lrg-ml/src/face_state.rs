@@ -42,12 +42,13 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use ort::session::Session;
 use ort::value::Tensor;
 
 use lrg_imaging::cull_config::FaceMetricsConfig;
+
+use crate::tower::{build_cpu_session, now_unix};
 
 /// Stamped on every stored face state (`cull_face_state_model`). Bump when a
 /// change would make new readings incomparable with stored ones.
@@ -726,19 +727,6 @@ pub struct FaceStateModel {
     load_error: Mutex<Option<String>>,
 }
 
-fn now_unix() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
-
-fn build_session(path: &std::path::Path) -> ort::Result<Session> {
-    let builder = crate::session_builder()?
-        .with_execution_providers([ort::ep::CPU::default().with_arena_allocator(false).build()])?;
-    crate::apply_kleidiai_policy(builder)?.commit_from_file(path)
-}
-
 impl FaceStateModel {
     pub fn new(paths: FaceStatePaths) -> Self {
         FaceStateModel {
@@ -767,8 +755,8 @@ impl FaceStateModel {
             return Ok(());
         }
         match (
-            build_session(&self.paths.mesh_onnx),
-            build_session(&self.paths.blendshapes_onnx),
+            build_cpu_session(&self.paths.mesh_onnx),
+            build_cpu_session(&self.paths.blendshapes_onnx),
         ) {
             (Ok(mesh), Ok(blendshapes)) => {
                 *guard = Some(Loaded { mesh, blendshapes });

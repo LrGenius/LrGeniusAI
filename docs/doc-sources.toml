@@ -174,7 +174,7 @@ sources = [
   "plugin/LrGeniusAI.lrdevplugin/TaskCustomFields.lua",
   "server-rs/crates/lrg-providers/src/custom_fields.rs",
   "server-rs/crates/lrg-api/src/ui/custom_fields.html",
-  "server-rs/crates/lrg-api/src/routes/index_upload.rs",
+  "server-rs/crates/lrg-api/src/routes/index_upload/*.rs",
   "server-rs/crates/lrg-ml/src/bioclip.rs",
   "server-rs/scripts/bioclip_taxa_filter.toml",
   # The species half of the page documents the fields written into the

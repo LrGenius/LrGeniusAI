@@ -3786,6 +3786,40 @@ async fn keyword_specific_job_poll_route_is_gone() {
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
 
+/// Comparing keywords needs the search model. Without it the answer has to name
+/// the fix, not the file ONNX Runtime looked for.
+#[tokio::test]
+async fn keyword_clustering_without_the_model_says_how_to_get_it() {
+    let (app, _) = fresh_app();
+    let response = app
+        .clone()
+        .oneshot(
+            Request::post("/v1/keywords/clusters/jobs")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"keywords": ["Car", "Automobile"]}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let job: serde_json::Value = serde_json::from_str(&body_string(response).await).unwrap();
+    let poll_url = job["poll_url"].as_str().unwrap();
+
+    for _ in 0..500 {
+        let json = get_json(&app, poll_url).await;
+        if json["status"] == "running" {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            continue;
+        }
+        assert_eq!(json["status"], "done");
+        let warning = json["result"]["warning"].as_str().unwrap();
+        assert!(warning.contains("Download AI models"), "{warning}");
+        assert!(!warning.contains(".onnx"), "{warning}");
+        return;
+    }
+    panic!("the clustering job never finished");
+}
+
 /// The People page has to be reachable through the *assembled* router, not
 /// just through `routes::ui::router()` in isolation.
 ///

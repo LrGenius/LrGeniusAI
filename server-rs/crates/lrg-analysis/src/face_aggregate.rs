@@ -8,13 +8,10 @@
 //! exactly.
 
 use lrg_imaging::cull_config::FaceMetricsConfig;
+use lrg_imaging::metrics::round4;
 
 fn unit(v: f64) -> f64 {
     v.clamp(0.0, 1.0)
-}
-
-fn round4(v: f64) -> f64 {
-    (v * 10000.0).round_ties_even() / 10000.0
 }
 
 #[derive(Debug, Clone, Copy, Default)]

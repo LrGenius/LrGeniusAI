@@ -21,6 +21,7 @@
 //! corroborating evidence from more than one signal.
 
 use crate::culling_config::{IntentionalSet, SetDetectionConfig};
+use crate::vectors::cosine_distance;
 
 /// One frame's worth of the evidence set detection reads.
 ///
@@ -57,16 +58,6 @@ pub struct SetFrame<'a> {
     /// alone made 31 tripod series of 120 "travel" and turned them into stacks
     /// that were never culled.
     pub peak_sharpness: Option<f64>,
-}
-
-fn cosine_distance(a: &[f32], b: &[f32]) -> Option<f64> {
-    let dot: f64 = a.iter().zip(b).map(|(x, y)| *x as f64 * *y as f64).sum();
-    let na: f64 = a.iter().map(|x| (*x as f64).powi(2)).sum::<f64>().sqrt();
-    let nb: f64 = b.iter().map(|x| (*x as f64).powi(2)).sum::<f64>().sqrt();
-    if na == 0.0 || nb == 0.0 {
-        return None;
-    }
-    Some(1.0 - (dot / (na * nb)).clamp(-1.0, 1.0))
 }
 
 /// True when every pair of frames hashes close enough to be the same framing.

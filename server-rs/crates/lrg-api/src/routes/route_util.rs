@@ -1,4 +1,4 @@
-//! Small helpers shared by `training.rs`, `style_edit.rs`, `index_upload.rs`,
+//! Small helpers shared by `training.rs`, `style_edit.rs`, `index_upload`,
 //! `edit.rs` and `faces.rs`: multipart request parsing, the `reasoning_effort`
 //! request field, local-hour resolution for time-of-day bucketing, and
 //! sanitising request-supplied text for the log.
