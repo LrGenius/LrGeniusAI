@@ -45,9 +45,6 @@ function SearchIndexAPI.getModels(opts)
 		end
 	end
 	local result, err = SearchIndexAPI._request("POST", SearchIndexAPI.url("MODELS"), body, 30)
-	if err then
-		log:error("getModels failed: " .. tostring(err))
-	end
 	return result, err
 end
 
@@ -78,7 +75,6 @@ function SearchIndexAPI.startClipDownload()
 	local _, postErr = SearchIndexAPI._request("POST", url, body)
 
 	if postErr then
-		log:error("startClipDownload failed: " .. postErr)
 		return nil, postErr
 	end
 
@@ -106,7 +102,7 @@ function SearchIndexAPI.startClipDownload()
 				if loopStatus.status == "downloading" then
 					progressScope:setPortionComplete(loopStatus.progress, loopStatus.total)
 				elseif loopStatus.status == "completed" then
-					log:trace("CLIP model download completed")
+					log:info("CLIP model download completed")
 					progressScope:done()
 					LrDialogs.message(
 						LOC("$$$/LrGeniusAI/ClipDownload/SuccessTitle=AI Model Download"),
@@ -152,7 +148,6 @@ end
 function SearchIndexAPI.getAssetStatus()
 	local res, err = SearchIndexAPI._request("GET", SearchIndexAPI.url("ASSETS_STATUS"))
 	if err then
-		log:error("getAssetStatus failed: " .. tostring(err))
 		return nil, err
 	end
 	return res
@@ -257,7 +252,6 @@ function SearchIndexAPI.startAssetDownload()
 
 	local _, postErr = SearchIndexAPI._request("POST", SearchIndexAPI.url("START_ASSETS_DOWNLOAD"), {})
 	if postErr then
-		log:error("startAssetDownload failed: " .. postErr)
 		progressScope:done()
 		-- Every caller ignored the returned error, so the POST failure was
 		-- invisible; report it here where the request was made. The download
@@ -290,7 +284,7 @@ function SearchIndexAPI.startAssetDownload()
 					end
 					progressScope:setPortionComplete(loopStatus.progress, loopStatus.total)
 				elseif loopStatus.status == "completed" then
-					log:trace("Combined model download completed")
+					log:info("Combined model download completed")
 					progressScope:done()
 					LrDialogs.message(
 						LOC("$$$/LrGeniusAI/AssetDownload/SuccessTitle=AI Model Download"),
@@ -420,7 +414,6 @@ function SearchIndexAPI.isBioclipReady()
 	local res, err = SearchIndexAPI._request("GET", url)
 	if err then
 		local errStr = (type(err) == "string") and err or "unknown"
-		log:error("isBioclipReady failed: " .. errStr)
 		return false, errStr
 	end
 	if res ~= nil then
@@ -467,7 +460,6 @@ function SearchIndexAPI.getSpeciesLinks(name, rank, lang)
 	local res, err = SearchIndexAPI._request("GET", url, nil, 20)
 	if err then
 		local errStr = (type(err) == "string") and err or "unknown"
-		log:trace("getSpeciesLinks failed for " .. name .. ": " .. errStr)
 		return nil, errStr
 	end
 	if type(res) == "table" and type(res.links) == "table" then
@@ -503,7 +495,6 @@ function SearchIndexAPI.startBioclipDownload()
 
 	local _, postErr = SearchIndexAPI._request("POST", SearchIndexAPI.url("START_BIOCLIP_DOWNLOAD"), {})
 	if postErr then
-		log:error("startBioclipDownload failed: " .. postErr)
 		progressScope:done()
 		return nil, postErr
 	end
@@ -526,7 +517,7 @@ function SearchIndexAPI.startBioclipDownload()
 				if loopStatus.status == "downloading" then
 					progressScope:setPortionComplete(loopStatus.progress, loopStatus.total)
 				elseif loopStatus.status == "completed" then
-					log:trace("BioCLIP model download completed")
+					log:info("BioCLIP model download completed")
 					progressScope:done()
 					LrDialogs.message(
 						LOC("$$$/LrGeniusAI/BioclipDownload/SuccessTitle=Species Model Download"),
@@ -569,7 +560,6 @@ end
 function SearchIndexAPI.getLlmCatalog()
 	local res, err = SearchIndexAPI._request("GET", SearchIndexAPI.url("LLM_CATALOG"))
 	if err then
-		log:error("getLlmCatalog failed: " .. tostring(err))
 		return nil, err
 	end
 	return res
@@ -585,7 +575,6 @@ end
 function SearchIndexAPI.getLlmStatus()
 	local res, err = SearchIndexAPI._request("GET", SearchIndexAPI.url("LLM_STATUS"))
 	if err then
-		log:error("getLlmStatus failed: " .. tostring(err))
 		return nil, err
 	end
 	return res
@@ -654,7 +643,6 @@ function SearchIndexAPI.startLlmDownload(spec, onDone)
 	-- which takes a few requests; give it the same time as checkLlmRepo.
 	local _, postErr = SearchIndexAPI._request("POST", SearchIndexAPI.url("START_LLM_DOWNLOAD"), body, 60)
 	if postErr then
-		log:error("startLlmDownload failed: " .. tostring(postErr))
 		return false, postErr
 	end
 
@@ -684,7 +672,7 @@ function SearchIndexAPI.startLlmDownload(spec, onDone)
 						progressScope:setPortionComplete(loopStatus.progress, loopStatus.total)
 					end
 				elseif loopStatus.status == "completed" then
-					log:trace("Local model download completed")
+					log:info("Local model download completed")
 					progressScope:done()
 					if onDone then
 						onDone(loopStatus.installed_name)
@@ -728,7 +716,6 @@ function SearchIndexAPI.isClipReady()
 	local res, err = SearchIndexAPI._request("GET", url)
 	if err then
 		local errStr = (type(err) == "string") and err or "unknown"
-		log:error("isClipReady failed: " .. errStr)
 		return false, errStr
 	end
 	if res ~= nil then

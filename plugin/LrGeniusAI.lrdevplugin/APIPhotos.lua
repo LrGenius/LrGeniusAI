@@ -47,20 +47,16 @@ function SearchIndexAPI.getPhotoData(photoId)
 		body.catalog_id = cid
 	end
 
-	log:trace("Retrieving photo data for photo_id: " .. photoId)
-
 	local result, err = SearchIndexAPI._request("POST", url, body)
 	-- The transport failure is returned, not just logged: "the backend is
 	-- unreachable" and "this photo was never indexed" both arrive here as a
 	-- nil record, and a caller that cannot tell them apart reports a dead
 	-- server as several thousand photos quietly having no data.
 	if err then
-		log:error("Failed to retrieve photo data: " .. err)
 		return nil, err
 	end
 
 	if result and result.status == "success" then
-		log:trace("Successfully retrieved photo data for photo_id: " .. photoId)
 		return result
 	else
 		log:warn("Photo data not found for photo_id: " .. photoId)
@@ -90,7 +86,6 @@ function SearchIndexAPI.checkUnprocessedPhotoIds(photoIds, tasks)
 
 	local result, err = SearchIndexAPI._request("POST", SearchIndexAPI.url("CHECK_UNPROCESSED"), body, 120)
 	if err then
-		log:error("checkUnprocessedPhotoIds failed: " .. tostring(err))
 		return nil, err
 	end
 	return (result and result.photo_ids) or {}, nil
@@ -317,7 +312,6 @@ function SearchIndexAPI.removePhotoMetadata(photoId, fields)
 	end
 	local url = SearchIndexAPI.url("REMOVE_METADATA")
 	local body = { photo_id = photoId, fields = fields }
-	log:trace("Removing metadata for photo_id: " .. photoId)
 
 	local _, err = SearchIndexAPI._request("POST", url, body)
 	if not err then

@@ -127,10 +127,28 @@ Body (all optional; POST so that no key ends up in a URL):
 A provider that is only probed and not running (Ollama, LM Studio) is simply empty. The user's own server is different: they entered it, so any failure to list it — unreachable, rejected key, malformed address — is reported in `warnings` in words the user can act on. So is an OpenAI, Gemini or Anthropic key that is set but does not work (rejected, no credit, unreachable API): its listing failure comes back in `warnings` too. OpenAI, Gemini and Anthropic listings time out after 10 s so that a hanging network cannot hold up the whole list. The `anthropic` list is Anthropic's own `/v1/models`, filtered on each model's published capabilities: a model that cannot take images or structured outputs is left out. `servers.openai_compatible.label` (`OpenRouter`, or host and port) is what the plugin shows in front of that server's models. Only models that can take a photo are listed: entries a server marks as text-only (OpenRouter's `architecture.input_modalities`) and embedding models are dropped. An LM Studio entered as the user's server is not also listed under `lmstudio`.
 
 ### `GET /v1/server/logs`
-Returns recent log lines from the server log.
+Returns recent log lines: the backend's own under `backend`, and those of
+Ollama (`ollama`) and LM Studio (`lmstudio`) when they are found on the backend's computer.
 
 ### `GET /v1/server/logs/<log_type>/raw`
-Streams raw log file content. `log_type` can be `server` or `plugin`.
+Returns a log file's content. `log_type` is `backend`, `ollama` or `lmstudio`;
+anything else, and a log that does not exist, is a **404**.
+
+### `PUT /v1/server/log-level`
+Turns the backend's debug log on or off while it runs: `{"debug": true}`. The
+plugin sends it for *Detailed log* in the Plug-in Manager, and again each time
+it connects, since a restarted backend starts without it. Answers
+`{"status": "ok", "debug": <what is now in force>}` — still `true` after
+`{"debug": false}` when the backend was started with `--debug`. **400** without
+`debug`.
+
+**What the log holds.** One line per entry: time, level, `[module]`, message.
+Every request that fails is logged once, in `lrg_api::request_log`, with method,
+route, status, duration and the `error` of the answer — 5xx as `ERROR`, 4xx as
+`WARNING`; the query is never logged. Successful requests are in the debug log
+only, polls not at all. So a route does not log "request received", nor a
+failure its answer already describes; it logs what the answer leaves out.
+`INFO` is one line per job, `DEBUG` the steps and timings in between.
 
 ### `POST /shutdown`
 Gracefully shuts down the backend process.
@@ -316,7 +334,7 @@ helps: *started repeating itself* (stopped early by loop detection — more Max
 Tokens will not help), *cut off after N tokens* (raise Max Tokens or Context
 size), *filled the context window*, or *ended … with text that is not valid
 JSON*. A failed photo still reports the tokens it spent, so the run's
-`LLM tokens over N photo(s), K failed: in=… out=…` log line counts them.
+`Indexed N photo(s) … text by …: … tokens in=… out=…` log line counts them.
 
 `warnings` is where a *degraded success* is reported: the photo was indexed, but
 an optional signal was lost — most often `"<file> faces: face model is not

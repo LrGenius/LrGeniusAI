@@ -63,8 +63,6 @@ async fn add_training_example(
     State(state): State<Arc<AppState>>,
     mut multipart: Multipart,
 ) -> Response {
-    log::info!("Training add request received");
-
     let form = match parse_multipart(&mut multipart).await {
         Ok(form) => form,
         Err(e) => return err(StatusCode::BAD_REQUEST, e),
@@ -146,7 +144,7 @@ async fn add_training_example(
         match &w.kind {
             // The keys are the better source and the stored flag follows them.
             // Nothing for the user to do about it, so the log only.
-            WarningKind::FileKindMismatch { .. } => log::info!(
+            WarningKind::FileKindMismatch { .. } => log::debug!(
                 "Training example {photo_id}: {w}; storing is_raw from the white-balance keys"
             ),
             WarningKind::UnsupportedProcessVersion { found } => warnings.push(format!(

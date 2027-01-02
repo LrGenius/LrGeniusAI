@@ -76,7 +76,7 @@ async fn find_similar(State(state): State<Arc<AppState>>, body: Option<Json<Valu
         .map(str::to_string)
         .filter(|s| !s.is_empty());
 
-    log::info!(
+    log::debug!(
         "find_similar: photo_id={photo_id} similarity_mode={similarity_mode} max_results={max_results} \
          phash_max_hamming={phash_max_hamming} use_clip={use_clip}"
     );
@@ -178,7 +178,7 @@ async fn find_similar(State(state): State<Arc<AppState>>, body: Option<Json<Valu
             .into_iter()
             .map(|(pid, d)| json!({"photo_id": pid, "phash_distance": null, "clip_distance": d}))
             .collect();
-        log::info!("find_similar: returning {} results", results.len());
+        log::debug!("find_similar: returning {} results", results.len());
         let mut answer = json!({"results": results});
         if skipped > 0 {
             answer["warning"] = json!(format!(
@@ -242,6 +242,6 @@ async fn find_similar(State(state): State<Arc<AppState>>, body: Option<Json<Valu
         .into_iter()
         .map(|(pid, phash_dist, clip_dist)| json!({"photo_id": pid, "phash_distance": phash_dist, "clip_distance": clip_dist}))
         .collect();
-    log::info!("find_similar: returning {} results", out.len());
+    log::debug!("find_similar: returning {} results", out.len());
     Json(json!({"results": out})).into_response()
 }

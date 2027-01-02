@@ -201,10 +201,8 @@ async fn assets_status(State(state): State<Arc<AppState>>) -> Json<Value> {
 }
 
 async fn download_start(State(state): State<Arc<AppState>>) -> Json<Value> {
-    log::info!("Download all model assets request received");
-
     if !claim_download(&state, DOWNLOAD_KEY) {
-        log::warn!("Combined model download is already running.");
+        log::debug!("Combined model download is already running.");
         return Json(json!({"download": "started"}));
     }
 
@@ -251,7 +249,7 @@ async fn run_download(state: Arc<Downloads>, missing: Vec<Family>) {
         // Nothing missing. Reporting "completed" rather than "not_started" is
         // what lets the plugin treat pressing the button twice as a no-op
         // instead of a hang waiting for progress that will never arrive.
-        log::info!("All model assets are already on disk; nothing to download.");
+        log::debug!("All model assets are already on disk; nothing to download.");
         state
             .lock()
             .unwrap()

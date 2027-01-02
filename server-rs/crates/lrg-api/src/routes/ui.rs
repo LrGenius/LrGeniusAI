@@ -219,7 +219,7 @@ async fn queue_action(State(state): State<Arc<AppState>>, Json(body): Json<Value
 
     let plugin_connected = state.ui_bridge.plugin_connected(page);
     let queued = state.ui_bridge.enqueue(page, body);
-    log::info!(
+    log::debug!(
         "UI bridge queued \"{action}\" for {page} ({queued} pending, plugin_connected={plugin_connected})"
     );
 

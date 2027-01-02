@@ -41,7 +41,6 @@ async fn import_metadata_batch(
     State(state): State<Arc<AppState>>,
     body: Option<Json<Value>>,
 ) -> Response {
-    log::info!("Import metadata request received");
     let data = body.map(|Json(v)| v).unwrap_or(Value::Null);
 
     let Some(items) = data.get("metadata_items").and_then(Value::as_array) else {
@@ -66,7 +65,6 @@ async fn import_metadata_batch(
 
     let mut success_count = 0usize;
     let mut failure_count = 0usize;
-    log::info!("Starting metadata import task for {} items...", items.len());
 
     for item in items {
         let Some(item) = item.as_object() else {
@@ -149,7 +147,7 @@ async fn import_metadata_batch(
             .await;
         match stored {
             Ok(_) => {
-                log::info!("Successfully imported metadata for photo_id {photo_id}.");
+                log::debug!("Successfully imported metadata for photo_id {photo_id}.");
                 success_count += 1;
             }
             Err(e) => {

@@ -29,7 +29,6 @@ function Util.unloadModelsDialog()
 	end
 
 	if SearchIndexAPI.unloadResources() then
-		log:trace("Backend models unloaded on request")
 		LrDialogs.message(
 			"AI models unloaded",
 			"The models were released and the memory they were holding is free.\n\nThe next analysis, search or cull loads them again, which takes a few seconds.",
@@ -76,7 +75,7 @@ function Util.waitForServerDialog(options)
 		-- If the backend is local and currently running an older process, we can restart it
 		-- once and then re-check compatibility (covers "stale backend still running").
 		if SearchIndexAPI.isBackendOnLocalhost() then
-			log:trace("Backend version mismatch detected; attempting local backend restart once.")
+			log:warn("Backend version mismatch detected; attempting local backend restart once.")
 
 			-- Best-effort: try graceful shutdown first; structured lifecycle will escalate if needed.
 			LrTasks.pcall(function()
@@ -165,7 +164,7 @@ function Util.waitForServerDialog(options)
 				-- If we found a mismatch after the server started (likely a stale backend),
 				-- restart it once and re-check.
 				if SearchIndexAPI.isBackendOnLocalhost() then
-					log:trace("Backend version mismatch detected after ping; restarting local backend once.")
+					log:warn("Backend version mismatch detected after ping; restarting local backend once.")
 
 					LrTasks.pcall(function()
 						SearchIndexAPI.shutdownServer({

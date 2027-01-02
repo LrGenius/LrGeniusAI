@@ -376,7 +376,7 @@ pub fn interpolate_recipes(winners: &[(TrainingCandidate, f64)]) -> Blend {
         let faded = saturation.as_f64().is_none_or(|v| v <= 0.0);
         blend.settings.insert(sat.name.to_string(), saturation);
         if agreement < MIN_HUE_AGREEMENT && linear >= MIN_NOTICEABLE_TONING {
-            log::info!(
+            log::debug!(
                 "Style blend: {} hues disagree (agreement {agreement:.3}); saturation {linear:.1} faded",
                 hue.spec.name,
             );
@@ -612,7 +612,7 @@ fn blend_custom_white_balance(
         // the text stays constant per family: the plugin merges warnings by
         // exact text, and a per-photo number would give every photo its own
         // line and push run-wide causes out of the end-of-run dialog.
-        log::info!(
+        log::debug!(
             "White balance not transferred: custom temperatures spread {spread:.0}{unit} > {limit:.0}{unit}"
         );
         return WbOutcome::NotTransferred(format!(

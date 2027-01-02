@@ -982,7 +982,6 @@ end
 --   warning, since a log line is not a report.
 ---
 function DevelopEditManager.persistEditRecipe(photo, response, warnings, status)
-	log:trace("DevelopEditManager.persistEditRecipe: start status=" .. tostring(status))
 	local okRecipe, recipeOrErr = LrTasks.pcall(function()
 		return getRecipeFromResponse(response)
 	end)
@@ -996,7 +995,6 @@ function DevelopEditManager.persistEditRecipe(photo, response, warnings, status)
 		return false, "no recipe to record"
 	end
 
-	log:trace("DevelopEditManager.persistEditRecipe: recipe resolved, building warnings")
 	local allWarnings = {}
 	if type(recipe.warnings) == "table" then
 		for _, warning in ipairs(recipe.warnings) do
@@ -1009,7 +1007,6 @@ function DevelopEditManager.persistEditRecipe(photo, response, warnings, status)
 		end
 	end
 
-	log:trace("DevelopEditManager.persistEditRecipe: encoding recipe JSON")
 	local okEncode, recipeJsonOrErr = LrTasks.pcall(function()
 		return JSON:encode(recipe)
 	end)
@@ -1024,7 +1021,6 @@ function DevelopEditManager.persistEditRecipe(photo, response, warnings, status)
 		warningText = string.sub(warningText, 1, 500)
 		appendWarning(allWarnings, "Warnings were truncated for Lightroom metadata field size limits.")
 	end
-	log:trace("DevelopEditManager.persistEditRecipe: warningText length=" .. tostring(#warningText))
 	local runDate = (type(response) == "table" and (response.edit_rundate or response.ai_rundate)) or ""
 	if runDate == "" then
 		runDate = LrDate.timeToW3CDate(LrDate.currentTime())
@@ -1034,7 +1030,6 @@ function DevelopEditManager.persistEditRecipe(photo, response, warnings, status)
 		modelName = response.edit_model or response.ai_model or ""
 	end
 
-	log:trace("DevelopEditManager.persistEditRecipe: entering catalog write")
 	local catalog = LrApplication.activeCatalog()
 	local okWrite, writeErr = LrTasks.pcall(function()
 		-- withPrivateWriteAccessDo signature here is (callback [, options]).
@@ -1055,7 +1050,6 @@ function DevelopEditManager.persistEditRecipe(photo, response, warnings, status)
 		log:error("DevelopEditManager.persistEditRecipe: catalog write failed: " .. tostring(writeErr))
 		return false, tostring(writeErr)
 	end
-	log:trace("DevelopEditManager.persistEditRecipe: done warningsCount=" .. tostring(#allWarnings))
 	return true, nil
 end
 
@@ -1148,7 +1142,6 @@ end
 -- `scaling` is `{ strength = 0..1, baseline = <develop settings> }`, or nil for
 -- the whole recipe. See `scaleDevelopSettings` for what a partial strength means.
 local function applyGlobalDevelopSettings(photo, recipe, warnings, scaling)
-	log:trace("DevelopEditManager.applyGlobalDevelopSettings: start")
 	local okCurrent, currentOrErr = LrTasks.pcall(function()
 		return photo:getDevelopSettings()
 	end)
@@ -1188,8 +1181,6 @@ local function applyGlobalDevelopSettings(photo, recipe, warnings, scaling)
 				.. " rotation="
 				.. tostring(cropInRecipe.rotation)
 		)
-	else
-		log:trace("DevelopEditManager.applyGlobalDevelopSettings: no crop in recipe")
 	end
 	if next(developSettings) == nil then
 		log:trace("DevelopEditManager.applyGlobalDevelopSettings: nothing to apply")
@@ -1222,7 +1213,6 @@ local function applyGlobalDevelopSettings(photo, recipe, warnings, scaling)
 	local catalog = LrApplication.activeCatalog()
 
 	if type(cropInRecipe) == "table" or developSettings.HasCrop then
-		log:trace("DevelopEditManager.applyGlobalDevelopSettings: crop detected, ensuring Develop module for refresh")
 		focusPhotoInDevelop(photo, warnings)
 	end
 
@@ -1262,7 +1252,6 @@ local function applyGlobalDevelopSettings(photo, recipe, warnings, scaling)
 	else
 		log:trace("DevelopEditManager.applyGlobalDevelopSettings crop readback unavailable: " .. tostring(afterOrErr))
 	end
-	log:trace("DevelopEditManager.applyGlobalDevelopSettings: success")
 	return true
 end
 
@@ -1271,10 +1260,8 @@ local function supportsMaskAutomation()
 end
 
 local function applyMaskEdits(photo, recipe, warnings)
-	log:trace("DevelopEditManager.applyMaskEdits: start")
 	local masks = recipe.masks or {}
 	if #masks == 0 then
-		log:trace("DevelopEditManager.applyMaskEdits: no masks")
 		return true
 	end
 
@@ -1310,6 +1297,9 @@ local function applyMaskEdits(photo, recipe, warnings)
 	end
 
 	local function logMaskedDevelopSnapshot(stageLabel)
+		if not log:isDetailed() then
+			return
+		end
 		local ok, settingsOrErr = LrTasks.pcall(function()
 			return photo:getDevelopSettings()
 		end)
@@ -1798,12 +1788,10 @@ local function applyMaskEdits(photo, recipe, warnings)
 		end
 	end
 
-	log:trace("DevelopEditManager.applyMaskEdits: done")
 	return true
 end
 
 function DevelopEditManager.showValidationDialog(context, photo, response, options)
-	log:trace("DevelopEditManager.showValidationDialog: start")
 	local recipe = getRecipeFromResponse(response)
 	if not recipe then
 		log:error("DevelopEditManager.showValidationDialog: no recipe in response")
@@ -1958,7 +1946,6 @@ end
 --   strength the whole recipe goes on. Masks are not scaled: a mask is a region
 --   plus its own adjustments, with no baseline to move from.
 function DevelopEditManager.applyRecipe(photo, response, options)
-	log:trace("DevelopEditManager.applyRecipe: start")
 	local recipe = getRecipeFromResponse(response)
 	if not recipe then
 		log:error("DevelopEditManager.applyRecipe: no recipe")

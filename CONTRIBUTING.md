@@ -67,8 +67,9 @@ can be fixed. Changing a rule here means changing it there too, in the same PR.
 ### General Rules
 - **Error Handling**: All user-facing errors must be surfaced in the Lightroom GUI using `ErrorHandler.handleError`. Avoid silent failures.
 - **Logging**:
-    - **Plugin**: Use `log:error`, `log:warn`, `log:info`, and `log:trace`.
+    - **Plugin**: Use `log:error`, `log:warn`, `log:info`, and `log:trace` (written only with *Detailed log* on).
     - **Backend**: Use the `log` facade (`log::info!`/`warn!`/`error!`).
+    - Both: `info` is one line per job, steps go to `trace`/`debug`. Failed requests are logged centrally; don't log them again.
 - **Infrastructure**: Update `server-rs/Dockerfile` and `docker-compose-*.yml` when changing dependencies or environment requirements.
 
 ### Plugin Development (Lua)

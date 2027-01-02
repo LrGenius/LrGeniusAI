@@ -232,6 +232,7 @@ local ENDPOINTS = {
 	UNLOAD = "/v1/server/unload",
 	RESTART = "/v1/server/restart",
 	HEALTH = "/v1/server/health",
+	LOG_LEVEL = "/v1/server/log-level",
 	LOGS = "/v1/server/logs",
 	LOGS_RAW = "/v1/server/logs", -- suffix /<log_type>/raw
 	INITIALIZE = "/v1/db/bind",
@@ -464,6 +465,43 @@ local function sanitizeForLog(s)
 	return (s:gsub("[^\t\n\r\32-\126]", "?"))
 end
 
+-- The route of a request, for the log: no address, and no query, which carries
+-- paths and search terms.
+local function routeForLog(url)
+	return (tostring(url):gsub("%?.*$", ""):gsub("^%a+://[^/]+", ""))
+end
+
+local function msSince(startedAt)
+	local now = LrDate.currentTime()
+	if type(startedAt) ~= "number" or type(now) ~= "number" then
+		return "?"
+	end
+	return string.format("%.0f", (now - startedAt) * 1000)
+end
+
+-- Asked every few seconds while a page or a job is open; a line for each would
+-- bury the rest of a detailed log.
+local function isPoll(method, route)
+	return method == "GET" and (route == ENDPOINTS.UI_ACTIONS or route:find(ENDPOINTS.JOB_STATUS, 1, true) == 1)
+end
+
+-- Every request is logged here, once: a failed one with its route, how long it
+-- took and the reason, so callers need not log what they return. `quiet` is
+-- for callers that expect failures (the agent bridge looking for a backend).
+local function logRequest(method, url, startedAt, failure, quiet)
+	local route = routeForLog(url)
+	if failure then
+		local line = method .. " " .. route .. " failed after " .. msSince(startedAt) .. " ms: " .. tostring(failure)
+		if quiet then
+			log:trace(line)
+		else
+			log:error(line)
+		end
+	elseif not quiet and not isPoll(method, route) then
+		log:trace(method .. " " .. route .. " answered in " .. msSince(startedAt) .. " ms")
+	end
+end
+
 ---
 -- Unified function to analyze and index photos with metadata and embeddings.
 -- Replaces the old separate analyze and index workflows.
@@ -611,45 +649,24 @@ function SearchIndexAPI._requestMultipart(url, mimeChunks, timeout)
 		end
 	end
 
-	log:trace(
-		"_requestMultipart start: url="
-			.. tostring(url)
-			.. " timeout="
-			.. tostring(timeout)
-			.. " chunks="
-			.. tostring(type(mimeChunks) == "table" and #mimeChunks or "n/a")
-	)
+	local startedAt = LrDate.currentTime()
 	local result, hdrs = LrHttp.postMultipart(url, mimeChunks, SearchIndexAPI._withAuthHeader(), timeout)
-	log:trace(
-		"_requestMultipart raw return: resultType="
-			.. tostring(type(result))
-			.. " resultLen="
-			.. tostring(type(result) == "string" and #result or "n/a")
-			.. " hdrsType="
-			.. tostring(type(hdrs))
-	)
 
 	-- hdrs kann Tabelle mit .status oder (in einigen LR-Versionen) direkt die Status-Nummer sein
 	local status = (type(hdrs) == "number") and hdrs or (type(hdrs) == "table" and hdrs.status) or nil
-	log:trace("_requestMultipart interpreted status: " .. tostring(status))
 	if status ~= nil and status >= 200 and status < 300 then
 		if result and #result > 0 then
 			local ok, decodedOrErr = LrTasks.pcall(function()
 				return JSON:decode(result)
 			end)
 			if not ok then
-				log:error("_requestMultipart JSON decode failed: " .. tostring(decodedOrErr))
+				logRequest("POST", url, startedAt, "the answer is not valid JSON: " .. tostring(decodedOrErr))
 				return nil, "Invalid JSON response from server"
 			end
-			log:trace(
-				"_requestMultipart decode success: decodedType="
-					.. tostring(type(decodedOrErr))
-					.. " hasStatus="
-					.. tostring(type(decodedOrErr) == "table" and decodedOrErr.status or "n/a")
-			)
+			logRequest("POST", url, startedAt)
 			return decodedOrErr
 		end
-		log:trace("_requestMultipart success with empty body")
+		logRequest("POST", url, startedAt)
 		return {} -- Return an empty table for successful but empty responses
 	else
 		local err_msg = "API request failed. HTTP status: " .. httpStatusForLog(status, hdrs)
@@ -674,7 +691,7 @@ function SearchIndexAPI._requestMultipart(url, mimeChunks, timeout)
 				err_msg = err_msg .. " - " .. detail
 			end
 		end
-		log:error(err_msg)
+		logRequest("POST", url, startedAt, err_msg)
 		return nil, err_msg
 	end
 end
@@ -721,6 +738,7 @@ local requestOnce = function(method, url, body, timeout, options)
 	-- `options.headers`: extra request headers, { { field = ..., value = ... } }.
 	local extraHeaders = SearchIndexAPI._withAuthHeader(type(options.headers) == "table" and options.headers or {})
 
+	local startedAt = LrDate.currentTime()
 	local ok, err = LrTasks.pcall(function()
 		if method == "GET" then
 			local getHeaders = (#extraHeaders > 0) and extraHeaders or nil
@@ -741,39 +759,38 @@ local requestOnce = function(method, url, body, timeout, options)
 	end)
 
 	if not ok then
-		log:error("_request network error: " .. tostring(err))
+		logRequest(method, url, startedAt, "network error: " .. tostring(err))
 		return nil, tostring(err)
 	end
 
 	local status = (type(hdrs) == "number") and hdrs or (type(hdrs) == "table" and hdrs.status) or nil
 	if status ~= nil and status >= 200 and status < 300 then
 		if options.raw then
+			logRequest(method, url, startedAt, nil, options.quiet)
 			return result, hdrs
 		end
 		if result and #result > 0 then
-			-- log:trace("_request: decoding JSON result of length " .. #result)
 			local ok2, decoded = LrTasks.pcall(JSON.decode, JSON, result)
 			if ok2 and decoded ~= nil then
+				logRequest(method, url, startedAt, nil, options.quiet)
 				return decoded
 			elseif ok2 then
-				log:error("_request: server returned a null JSON body | URL: " .. tostring(url))
+				logRequest(method, url, startedAt, "the answer is an empty JSON body")
 				return nil, "The backend returned an empty JSON body."
 			else
 				local snippet = sanitizeForLog(tostring(result):sub(1, 1000))
-				log:error(
-					"_request: JSON decode failed: "
-						.. tostring(decoded)
-						.. " | URL: "
-						.. tostring(url)
-						.. " | Raw Snippet: "
-						.. snippet
+				logRequest(
+					method,
+					url,
+					startedAt,
+					"the answer is not valid JSON: " .. tostring(decoded) .. " | It starts: " .. snippet
 				)
 				return nil, "JSON decode failed: " .. tostring(decoded)
 			end
 		end
+		logRequest(method, url, startedAt, nil, options.quiet)
 		return {}
 	else
-		log:trace("_request: status=" .. tostring(status) .. " type(hdrs)=" .. type(hdrs))
 		local statusStr = httpStatusForLog(status, hdrs)
 		local errorBody = nil
 		local err_msg
@@ -800,9 +817,7 @@ local requestOnce = function(method, url, body, timeout, options)
 				end
 			end
 		end
-		if not options.quiet then
-			log:error(err_msg)
-		end
+		logRequest(method, url, startedAt, err_msg, options.quiet)
 		-- The status and the decoded error body ride along for callers that
 		-- branch on them (the agent bridge re-registers on a 401); everyone
 		-- else reads two values as before.

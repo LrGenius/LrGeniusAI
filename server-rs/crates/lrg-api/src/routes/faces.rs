@@ -88,7 +88,6 @@ fn decode_image(body: &Value) -> Result<(Vec<u8>, usize, usize), Response> {
 }
 
 async fn detect(State(state): State<Arc<AppState>>, body: Option<Json<Value>>) -> Response {
-    log::info!("Faces detect request received");
     let data = body.map(|Json(v)| v).unwrap_or(Value::Null);
     let (pixels, w, h) = match decode_image(&data) {
         Ok(v) => v,
@@ -109,19 +108,15 @@ async fn detect(State(state): State<Arc<AppState>>, body: Option<Json<Value>>) -
                 .collect();
             Json(json!({"status": "ok", "faces": result})).into_response()
         }
-        Err(e) => {
-            log::error!("Face detection failed: {e}");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": e.to_string()})),
-            )
-                .into_response()
-        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": e.to_string()})),
+        )
+            .into_response(),
     }
 }
 
 async fn query(State(state): State<Arc<AppState>>, body: Option<Json<Value>>) -> Response {
-    log::info!("Faces query request received");
     let data = body.map(|Json(v)| v).unwrap_or(Value::Null);
     let (pixels, w, h) = match decode_image(&data) {
         Ok(v) => v,
@@ -139,7 +134,6 @@ async fn query(State(state): State<Arc<AppState>>, body: Option<Json<Value>>) ->
     ) {
         Ok(f) => f,
         Err(e) => {
-            log::error!("Face detection failed: {e}");
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({"error": e.to_string()})),
@@ -312,7 +306,6 @@ fn update_names_file(
 }
 
 fn names_error(error: String) -> Response {
-    log::error!("{error}");
     (
         StatusCode::INTERNAL_SERVER_ERROR,
         Json(json!({"error": error})),
@@ -467,7 +460,6 @@ struct ClusterRequest {
 }
 
 async fn cluster(State(state): State<Arc<AppState>>, body: Option<Json<Value>>) -> Response {
-    log::info!("Faces cluster request received");
     let raw = body.map(|Json(v)| v).unwrap_or_else(|| json!({}));
     let request: ClusterRequest = match serde_json::from_value(raw) {
         Ok(r) => r,
@@ -797,10 +789,7 @@ async fn cluster(State(state): State<Arc<AppState>>, body: Option<Json<Value>>) 
 
     match result {
         Ok(v) => Json(v).into_response(),
-        Err((status, e)) => {
-            log::error!("Face clustering failed: {e}");
-            (status, Json(json!({"error": e}))).into_response()
-        }
+        Err((status, e)) => (status, Json(json!({"error": e}))).into_response(),
     }
 }
 
@@ -920,7 +909,6 @@ fn dbscan_outcome(inputs: &[FaceInput], params: &ClusterParams) -> face_cluster:
 // ------------------------------------------------------------------ listings
 
 async fn list_persons(State(state): State<Arc<AppState>>) -> Response {
-    log::info!("List persons request received");
     let Some(store) = state.store() else {
         return Json(json!({"status": "ok", "persons": []})).into_response();
     };
@@ -1018,10 +1006,6 @@ async fn person_thumbnail(
     State(state): State<Arc<AppState>>,
     UrlPath(person_id): UrlPath<String>,
 ) -> Response {
-    log::info!(
-        "Get person thumbnail request received for person_id={}",
-        log_safe(&person_id)
-    );
     let Some(store) = state.store() else {
         return Json(json!({"status": "ok", "person_id": person_id, "thumbnail": ""}))
             .into_response();
@@ -1064,10 +1048,6 @@ async fn set_person_name(
     UrlPath(person_id): UrlPath<String>,
     body: Option<Json<Value>>,
 ) -> Response {
-    log::info!(
-        "Set person name request received for person_id={}",
-        log_safe(&person_id)
-    );
     let name = body
         .as_ref()
         .and_then(|Json(v)| v.get("name"))
@@ -1169,10 +1149,6 @@ async fn person_photos(
     UrlPath(person_id): UrlPath<String>,
     Query(params): Query<PersonPhotosQuery>,
 ) -> Response {
-    log::info!(
-        "Get photos for person request received for person_id={}",
-        log_safe(&person_id)
-    );
     let Some(store) = state.store() else {
         return Json(
             json!({"status": "ok", "person_id": person_id, "photo_ids": [], "photo_uuids": []}),
@@ -1274,10 +1250,6 @@ async fn person_faces(
     UrlPath(person_id): UrlPath<String>,
     Query(params): Query<PersonFacesQuery>,
 ) -> Response {
-    log::info!(
-        "Get faces for person request received for person_id={}",
-        log_safe(&person_id)
-    );
     let limit = params
         .limit
         .unwrap_or(PERSON_FACES_MAX_LIMIT)
@@ -1557,7 +1529,6 @@ async fn assign_faces(State(state): State<Arc<AppState>>, body: Option<Json<Valu
     let count = match moved {
         Ok(n) => n,
         Err(e) => {
-            log::error!("Assigning faces failed: {e}");
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({"error": e.to_string()})),
@@ -1730,7 +1701,6 @@ async fn merge_persons(State(state): State<Arc<AppState>>, body: Option<Json<Val
     let touched = match merged {
         Ok(n) => n,
         Err(e) => {
-            log::error!("Merging persons failed: {e}");
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({"error": e.to_string()})),

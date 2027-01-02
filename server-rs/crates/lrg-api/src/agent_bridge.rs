@@ -530,7 +530,7 @@ impl AgentBridge {
             (session.id, session.token.clone())
         } else {
             if let Some(old) = inner.session.take() {
-                log::info!(
+                log::debug!(
                     "Agent bridge: plugin session {} replaced by a new registration",
                     old.id
                 );
@@ -908,7 +908,7 @@ impl AgentBridge {
             .filter(|s| s.id == session_id && s.doorbell_gen == doorbell.generation)
         {
             if session.socket != state {
-                log::info!(
+                log::debug!(
                     "Agent bridge: doorbell socket {state:?} (session {})",
                     session.id
                 );

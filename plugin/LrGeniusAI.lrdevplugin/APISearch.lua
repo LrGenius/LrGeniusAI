@@ -77,18 +77,15 @@ function SearchIndexAPI.searchIndex(searchTerm, photosToSearch, searchOptions)
 			photo_ids = photoIds,
 			catalog_id = SearchIndexAPI.catalogIdForRequests(),
 		})
-		log:trace("Searching index via POST (scoped): " .. url)
 		return SearchIndexAPI._request("POST", url, body)
 	else
 		-- Global search: use POST when search_sources or tuning params are provided so we can send JSON body
 		if search_sources or relevance_strictness ~= nil or max_results ~= nil or ranking or not hasTerm then
 			local body =
 				addTuning({ term = hasTerm and searchTerm or nil, catalog_id = SearchIndexAPI.catalogIdForRequests() })
-			log:trace("Searching index via POST (global with options): " .. url)
 			return SearchIndexAPI._request("POST", url, body)
 		end
 		local getUrl = SearchIndexAPI._buildUrlWithParams(url, params)
-		log:trace("Searching index via GET (global): " .. getUrl)
 		return SearchIndexAPI._request("GET", getUrl)
 	end
 end
@@ -104,7 +101,6 @@ end
 function SearchIndexAPI.getSearchGenres()
 	local result, err = SearchIndexAPI._request("GET", SearchIndexAPI.url("SEARCH_GENRES"))
 	if err then
-		log:warn("Could not read the genre list: " .. tostring(err))
 		return nil, err
 	end
 	if type(result) ~= "table" or type(result.genres) ~= "table" then
@@ -138,19 +134,11 @@ function SearchIndexAPI.findSimilarImages(photoId, options)
 	if cid then
 		body.catalog_id = cid
 	end
-	log:info(
-		"findSimilarImages: photo_id=%s max_results=%s phash_max_hamming=%s scope=%s",
-		photoId,
-		body.max_results,
-		body.phash_max_hamming,
-		body.scope_photo_ids and (#body.scope_photo_ids .. " ids") or "all"
-	)
 	local result, err = SearchIndexAPI._request("POST", SearchIndexAPI.url("FIND_SIMILAR"), body, 120)
 	if err then
-		log:error("findSimilarImages failed: " .. tostring(err))
 		return nil, err
 	end
 	local count = (result and result.results and #result.results) or 0
-	log:info("findSimilarImages: got %s similar photo(s)", count)
+	log:info("Find Similar: " .. tostring(count) .. " photo(s) found (" .. body.similarity_mode .. ")")
 	return result
 end

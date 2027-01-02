@@ -211,7 +211,6 @@ local EDIT_ROUNDS = {
 }
 
 local function showAiEditDialog(ctx, stats, models)
-	log:trace("showAiEditDialog: start")
 	local f = LrView.osFactory()
 	local bind = LrView.bind
 	local share = LrView.share
@@ -433,7 +432,6 @@ local function showAiEditDialog(ctx, stats, models)
 		contents = contents,
 		actionVerb = LOC("$$$/LrGeniusAI/TaskAiEditPhotos/GenerateEdits=Generate edits"),
 	})
-	log:trace("showAiEditDialog: dialog result=" .. tostring(result))
 
 	if result ~= "ok" then
 		return nil
@@ -468,7 +466,6 @@ local function showAiEditDialog(ctx, stats, models)
 end
 
 local function enrichPhotoOptions(photo, baseOptions)
-	log:trace("enrichPhotoOptions: start for " .. tostring(photo and photo:getFormattedMetadata("fileName") or "nil"))
 	local photoOptions = copyOptions(baseOptions)
 
 	local datetime = photo:getRawMetadata("dateTime")
@@ -626,7 +623,6 @@ local function runStyleEdits(ctx, photos, options, progressScope, run)
 			}
 
 			if options.reviewBeforeApply then
-				log:trace("Showing review dialog for " .. fileName)
 				local result, validated = DevelopEditManager.showValidationDialog(ctx, photo, response, options)
 				log:trace("Review dialog result for " .. fileName .. ": " .. tostring(result))
 				if result == "cancel" then
@@ -666,7 +662,6 @@ local function runStyleEdits(ctx, photos, options, progressScope, run)
 			end
 
 			if continueProcessing then
-				log:trace("Persisting generated recipe for " .. fileName)
 				local okPersist, recorded, recordErr = LrTasks.pcall(function()
 					return DevelopEditManager.persistEditRecipe(target, response, nil, "generated")
 				end)
@@ -1217,7 +1212,7 @@ LrTasks.startAsyncTask(function()
 			log:info("AI Edit task canceled by user in options dialog")
 			return
 		end
-		log:trace(
+		log:info(
 			"AI Edit options selected: engine="
 				.. tostring(options.engine)
 				.. " scope="

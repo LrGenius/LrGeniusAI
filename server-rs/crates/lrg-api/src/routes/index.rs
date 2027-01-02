@@ -413,7 +413,7 @@ async fn check_unprocessed(
 
     match result {
         Ok((needing, text_gaps, no_text)) => {
-            log::info!(
+            log::debug!(
                 "check-unprocessed: {} of {} photos need processing, {} lack some text",
                 needing.len(),
                 photo_ids.len(),
@@ -424,14 +424,11 @@ async fn check_unprocessed(
             }))
             .into_response()
         }
-        Err(e) => {
-            log::error!("check-unprocessed failed: {e}");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": e, "results": null, "warning": null})),
-            )
-                .into_response()
-        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": e, "results": null, "warning": null})),
+        )
+            .into_response(),
     }
 }
 
@@ -458,7 +455,7 @@ async fn sync_claim(State(state): State<Arc<AppState>>, body: Option<Json<Value>
         )
             .into_response();
     };
-    log::info!(
+    log::debug!(
         "sync/claim request: catalog_id={catalog_id}, photo_ids count={}",
         photo_ids.len()
     );
@@ -561,7 +558,6 @@ async fn sync_cleanup(State(state): State<Arc<AppState>>, body: Option<Json<Valu
     let rows = match store.scan_meta(IMAGE_TABLE).await {
         Ok(rows) => rows,
         Err(e) => {
-            log::error!("Index cleanup failed: {e}");
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({"error": e.to_string()})),
@@ -653,14 +649,11 @@ async fn sync_cleanup(State(state): State<Arc<AppState>>, body: Option<Json<Valu
             }))
             .into_response()
         }
-        Err(e) => {
-            log::error!("Index cleanup failed: {e}");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": e.to_string()})),
-            )
-                .into_response()
-        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": e.to_string()})),
+        )
+            .into_response(),
     }
 }
 
@@ -758,7 +751,6 @@ async fn missing_thumbnails(
     let rows = match rows {
         Ok(rows) => rows,
         Err(e) => {
-            log::error!("Listing photos without a preview failed: {e}");
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({"error": e.to_string()})),
@@ -779,7 +771,7 @@ async fn missing_thumbnails(
         .filter(|id| !crate::thumbnails::exists(&root, id))
         .cloned()
         .collect();
-    log::info!(
+    log::debug!(
         "Search previews: {} of {} indexed photo(s) have none",
         missing.len(),
         indexed.len()
@@ -894,7 +886,6 @@ fn body_photo_id(body: &Option<Json<Value>>) -> Option<String> {
 }
 
 async fn remove_image(State(state): State<Arc<AppState>>, body: Option<Json<Value>>) -> Response {
-    log::info!("Remove request received");
     let Some(photo_id) = body_photo_id(&body) else {
         return (
             StatusCode::BAD_REQUEST,
@@ -980,7 +971,6 @@ async fn remove_metadata(
     State(state): State<Arc<AppState>>,
     body: Option<Json<Value>>,
 ) -> Response {
-    log::info!("Remove metadata request received");
     let Some(photo_id) = body_photo_id(&body) else {
         return (
             StatusCode::BAD_REQUEST,
@@ -1063,7 +1053,6 @@ async fn remove_metadata(
 }
 
 async fn get_photo_data(State(state): State<Arc<AppState>>, body: Option<Json<Value>>) -> Response {
-    log::info!("Get photo data request received");
     let Some(photo_id) = body_photo_id(&body) else {
         return (
             StatusCode::BAD_REQUEST,
@@ -1103,7 +1092,7 @@ async fn get_photo_data(State(state): State<Arc<AppState>>, body: Option<Json<Va
         }
     };
     let Some(record) = records.into_iter().next() else {
-        log::warn!("Photo with photo_id {photo_id} not found in database");
+        log::debug!("Photo with photo_id {photo_id} not found in database");
         return not_found();
     };
 
@@ -1234,7 +1223,7 @@ async fn get_photo_data(State(state): State<Arc<AppState>>, body: Option<Json<Va
         Value::Null
     };
 
-    log::info!(
+    log::debug!(
         "Retrieved data for photo {photo_id}: {} metadata fields",
         metadata_fields.len()
     );
@@ -1270,7 +1259,6 @@ struct GetIdsQuery {
 }
 
 async fn get_ids(State(state): State<Arc<AppState>>, Query(query): Query<GetIdsQuery>) -> Response {
-    log::info!("Get IDs request received");
     let Some(store) = state.store() else {
         return Json(json!([])).into_response();
     };
@@ -1314,6 +1302,5 @@ async fn get_ids(State(state): State<Arc<AppState>>, Query(query): Query<GetIdsQ
         .map(|(id, _)| id)
         .collect();
 
-    log::info!("Returning {} image IDs", ids.len());
     Json(json!(ids)).into_response()
 }

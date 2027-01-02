@@ -489,15 +489,13 @@ LrTasks.startAsyncTask(function()
 				resCount = #results
 			end
 		end
-		log:trace(
-			"Search completed. term="
-				.. tostring(props.searchTerm)
-				.. " sort="
-				.. tostring(ranking.sort)
-				.. " results="
+		log:info(
+			"Search finished: "
 				.. tostring(resCount)
-				.. " elapsedMs="
+				.. " result(s) in "
 				.. tostring(elapsedMs)
+				.. " ms, sort="
+				.. tostring(ranking.sort)
 		)
 		local genreLabel = nil
 		for _, item in ipairs(props.genreItems or {}) do

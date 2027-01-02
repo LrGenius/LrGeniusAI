@@ -319,7 +319,6 @@ async fn search(
     Query(q): Query<SearchQuery>,
     body: Option<Json<Value>>,
 ) -> Response {
-    log::info!("Search request received");
     let body = body.map(|Json(v)| v).unwrap_or(Value::Null);
 
     // Optional now: without one this is "the best N", ordered by the stored
@@ -522,7 +521,7 @@ async fn search(
                     scanned_rows = Some(records);
                 }
                 Err(e) => {
-                    log::info!("SigLIP model not available: {e}");
+                    log::warn!("SigLIP model not available: {e}");
                     warnings.push(format!(
                         "This search only looked at keywords, titles and captions: {}.",
                         text_tower_problem(&state, &e)

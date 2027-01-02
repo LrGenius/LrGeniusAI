@@ -255,7 +255,7 @@ impl TaxaHead {
 
         let (node_of, node_repr) = build_prefix_nodes(&labels.rows);
 
-        log::info!(
+        log::debug!(
             "Loaded BioCLIP taxonomy head '{}': {n_rows} taxa, {} genera, {:.1} MB resident",
             labels.taxa_version,
             node_repr[GENUS].len(),
@@ -468,7 +468,7 @@ impl BioclipModel {
     fn unload_with_reason(&self, reason: &str) {
         let mut guard = self.loaded.lock().unwrap();
         if guard.take().is_some() {
-            log::info!("Unloading BioCLIP 2 model ({reason})");
+            log::debug!("Unloading BioCLIP 2 model ({reason})");
         }
     }
 

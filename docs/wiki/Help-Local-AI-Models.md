@@ -247,11 +247,10 @@ export size; when it is *the text*, shrink the keyword taxonomy, or — if
 **Catalog vocabulary** is set to *Always* — set it back to *Automatic*.
 
 **Diagnostics**
-When the backend runs with `--debug` (start it by hand; the plug-in uses a
-backend that already answers), its log shows the start and end of an
-answer that could not be used (`local model answer for … is not valid JSON`
-or `… stopped while repeating itself`), and every run logs
-`LLM tokens over N photo(s), K failed: in=… out=…`. The line
+With *Plug-in Manager → Updates and support → Detailed log* ticked, the backend
+log shows the start and end of an answer that could not be used (`local model answer for … is not valid JSON`
+or `… stopped while repeating itself`), and the log always has
+a line `Indexed N photo(s) … text by …: … tokens in=… out=…` for each batch. The line
 `llama engine ready: … n_ctx=… n_ctx_per_photo=…` shows the context the model
 actually runs with; it should match **Context size** ÷ **Photos in parallel**.
 

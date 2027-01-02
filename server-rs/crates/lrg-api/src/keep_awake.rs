@@ -57,7 +57,7 @@ impl KeepAwake {
             match platform::Assertion::new(REASON) {
                 Ok(assertion) => {
                     if assertion.is_some() {
-                        log::info!("Keeping the computer awake while photos are indexed");
+                        log::debug!("Keeping the computer awake while photos are indexed");
                     }
                     inner.assertion = assertion;
                 }
@@ -90,7 +90,7 @@ impl KeepAwake {
         if inner.awake && inner.in_flight == 0 && idle_long_enough {
             inner.awake = false;
             if inner.assertion.take().is_some() {
-                log::info!("Indexing has stopped; the computer may sleep again");
+                log::debug!("Indexing has stopped; the computer may sleep again");
             }
         }
     }

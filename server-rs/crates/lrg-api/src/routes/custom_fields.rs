@@ -122,10 +122,7 @@ async fn get_sets(State(state): State<Arc<AppState>>) -> Response {
     };
     match load(&path) {
         Ok(document) => Json(json!(document)).into_response(),
-        Err(e) => {
-            log::error!("Custom fields: {e}");
-            error(StatusCode::INTERNAL_SERVER_ERROR, e)
-        }
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
 }
 
@@ -161,7 +158,6 @@ async fn put_sets(State(state): State<Arc<AppState>>, body: Option<Json<Value>>)
     }
     document.revision += 1;
     if let Err(e) = save(&path, &document) {
-        log::error!("{e}");
         return error(StatusCode::INTERNAL_SERVER_ERROR, e);
     }
     log::info!("Saved {} custom field set(s)", document.sets.len());

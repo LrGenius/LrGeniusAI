@@ -12,7 +12,6 @@ function SearchIndexAPI.clusterFaces(distanceThreshold)
 	end
 	local result, err = SearchIndexAPI._request("POST", url, body)
 	if err then
-		log:error("clusterFaces failed: " .. err)
 		return nil, err
 	end
 	return result
@@ -25,7 +24,6 @@ function SearchIndexAPI.getPersons()
 	local url = SearchIndexAPI.url("FACES_PERSONS")
 	local result, err = SearchIndexAPI._request("GET", url)
 	if err then
-		log:error("getPersons failed: " .. err)
 		return nil, err
 	end
 	return result
@@ -41,7 +39,6 @@ function SearchIndexAPI.getPersonThumbnail(personId)
 	local url = SearchIndexAPI.url("FACES_PERSON_PHOTOS", personId, "thumbnail")
 	local result, err = SearchIndexAPI._request("GET", url)
 	if err then
-		log:error("getPersonThumbnail failed: " .. err)
 		return nil, err
 	end
 	return result
@@ -66,7 +63,6 @@ function SearchIndexAPI.setPersonName(personId, name)
 	local url = SearchIndexAPI.url("FACES_PERSON_PHOTOS", personId)
 	local result, err = SearchIndexAPI._request("PUT", url, { name = name or "" })
 	if err then
-		log:error("setPersonName failed: " .. err)
 		return false, err
 	end
 	return true, result or {}
@@ -111,7 +107,6 @@ function SearchIndexAPI.getPhotosForPerson(personId, options)
 		.. SearchIndexAPI.personPhotosQuery(options)
 	local result, err = SearchIndexAPI._request("GET", url, {})
 	if err then
-		log:error("getPhotosForPerson failed: " .. err)
 		return nil, err
 	end
 	return result
@@ -128,7 +123,6 @@ function SearchIndexAPI.detectFacesInImage(imageBase64)
 	local url = SearchIndexAPI.url("FACES_DETECT")
 	local result, err = SearchIndexAPI._request("POST", url, { image = imageBase64 })
 	if err then
-		log:error("detectFacesInImage failed: " .. err)
 		return nil, err
 	end
 	return result
@@ -154,7 +148,6 @@ function SearchIndexAPI.queryFacesByImage(imageBase64, faceIndex, nResults)
 	end
 	local result, err = SearchIndexAPI._request("POST", url, body)
 	if err then
-		log:error("queryFacesByImage failed: " .. err)
 		return nil, err
 	end
 	return result

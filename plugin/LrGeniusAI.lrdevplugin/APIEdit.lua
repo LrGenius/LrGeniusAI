@@ -16,7 +16,6 @@
 -- @return table|string responseOrError
 function SearchIndexAPI.interpretEditResponse(response, err)
 	if not response then
-		log:error("Failed to generate AI edit recipe: " .. tostring(err))
 		return false, err or "Unknown error"
 	end
 	if type(response) ~= "table" then
@@ -252,10 +251,8 @@ function SearchIndexAPI.styleEdit(photoId, filepath, options)
 		})
 	end
 
-	log:trace("styleEdit: uploading photo_id=" .. tostring(photoId))
 	local response, err = SearchIndexAPI._requestMultipart(url, mimeChunks, 180)
 	if not response then
-		log:error("styleEdit failed: " .. tostring(err))
 		return false, err or "Unknown error"
 	end
 	if response.status == "success" then
@@ -474,10 +471,8 @@ function SearchIndexAPI.addTrainingExample(photoId, filepath, developSettings, o
 		})
 	end
 
-	log:trace("addTrainingExample: uploading photo_id=" .. tostring(photoId))
 	local response, err = SearchIndexAPI._requestMultipart(url, mimeChunks, 120)
 	if not response then
-		log:error("addTrainingExample failed: " .. tostring(err))
 		return false, err or "Unknown error"
 	end
 	if response.status == "ok" then
@@ -495,7 +490,6 @@ function SearchIndexAPI.listTrainingExamples()
 	local url = SearchIndexAPI.url("TRAINING_LIST")
 	local response, err = SearchIndexAPI._request("GET", url)
 	if not response then
-		log:error("listTrainingExamples failed: " .. tostring(err))
 		return false, err or "Unknown error"
 	end
 	return true, response.examples or {}
@@ -509,7 +503,6 @@ function SearchIndexAPI.getTrainingCount()
 	local url = SearchIndexAPI.url("TRAINING_COUNT")
 	local response, err = SearchIndexAPI._request("GET", url)
 	if not response then
-		log:error("getTrainingCount failed: " .. tostring(err))
 		return nil, err or "Unknown error"
 	end
 	return tonumber(response.count) or 0, nil
@@ -527,7 +520,6 @@ function SearchIndexAPI.deleteTrainingExample(photoId)
 	local url = SearchIndexAPI.url("TRAINING_DELETE", photoId)
 	local response, err = SearchIndexAPI._request("DELETE", url)
 	if not response then
-		log:error("deleteTrainingExample failed: " .. tostring(err))
 		return false, err or "Unknown error"
 	end
 	if response.status == "ok" then
@@ -544,7 +536,6 @@ function SearchIndexAPI.clearAllTrainingExamples()
 	local url = SearchIndexAPI.url("TRAINING_CLEAR")
 	local response, err = SearchIndexAPI._request("DELETE", url)
 	if not response then
-		log:error("clearAllTrainingExamples failed: " .. tostring(err))
 		return false, err or "Unknown error"
 	end
 	if response.status == "ok" then
@@ -562,7 +553,6 @@ function SearchIndexAPI.getTrainingStats()
 	local url = SearchIndexAPI.url("TRAINING_STATS")
 	local response, err = SearchIndexAPI._request("GET", url)
 	if not response then
-		log:error("getTrainingStats failed: " .. tostring(err))
 		return nil, err or "Unknown error"
 	end
 	return response, nil

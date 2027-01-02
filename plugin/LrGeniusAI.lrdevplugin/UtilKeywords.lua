@@ -233,8 +233,6 @@ function Util.extractAllKeywords(hierarchicalTable)
 
 	recurse(hierarchicalTable, "")
 
-	log:trace("Extracted keywords: " .. Util.dumpTable(result))
-
 	return result, meta, orderedIds
 end
 

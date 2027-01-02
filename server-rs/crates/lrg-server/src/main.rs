@@ -18,6 +18,7 @@ use std::sync::Arc;
 use clap::{Parser, Subcommand};
 
 use lrg_api::api_auth::{self, ApiAuth};
+use lrg_api::request_log;
 use lrg_api::state::AppState;
 use lrg_common::{api_token, config, lifecycle, logging, version};
 
@@ -155,21 +156,19 @@ fn main() {
     logging::init(&log_path, cli.debug);
 
     let info = version::get_backend_version_info();
-    log::info!("{}", "=".repeat(60));
     log::info!(
-        "LrGenius Server version {} (build {})",
+        "==== LrGenius Server {} (build {}) starting on {} {}, process {}, database: {}{} ====",
         info.backend_version,
-        info.backend_build
+        info.backend_build,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        std::process::id(),
+        cli.db_path.as_ref().map_or_else(
+            || "none yet, the plug-in names it".to_string(),
+            |p| p.display().to_string()
+        ),
+        if cli.debug { ", debug log" } else { "" }
     );
-    log::info!("LrGenius Server starting...");
-    log::info!(
-        "Database Path: {}",
-        cli.db_path
-            .as_ref()
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|| "Idle (waiting for plugin initialize)".to_string())
-    );
-    log::info!("{}", "=".repeat(60));
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -177,8 +176,6 @@ fn main() {
         .expect("failed to build tokio runtime");
 
     let result = runtime.block_on(run(cli));
-
-    log::info!("Shutting down server...");
 
     match &result {
         // The listener is fully dropped by now (axum::serve has returned),
@@ -193,7 +190,7 @@ fn main() {
         Ok(None) => {}
         Err(e) => log::error!("Server exited with error: {e}"),
     }
-    log::info!("Bye.");
+    log::info!("Server stopped.");
 
     if result.is_err() {
         std::process::exit(1);
@@ -332,9 +329,9 @@ async fn run(cli: Cli) -> Result<Option<PathBuf>, Box<dyn std::error::Error>> {
     let port = config::port();
     // Around everything, outside the router the MCP tools and the chat call
     // in-process (see `lrg_api::api_auth`).
-    let app = api_auth::protect(app, ApiAuth::new(token.token, &host));
+    let app = request_log::log_requests(api_auth::protect(app, ApiAuth::new(token.token, &host)));
     let listener = tokio::net::TcpListener::bind((host.as_str(), port)).await?;
-    log::info!("Starting production server on http://{host}:{port}");
+    log::info!("Listening on http://{host}:{port}");
 
     // Mark the server as ready for startup scripts — only now that the port is
     // ours: a second backend that finds it taken must not pass for the first.

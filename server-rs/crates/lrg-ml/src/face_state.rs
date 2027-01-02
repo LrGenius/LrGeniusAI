@@ -775,7 +775,7 @@ impl FaceStateModel {
 
     pub fn unload(&self) {
         if self.loaded.lock().unwrap().take().is_some() {
-            log::info!("Unloading face state models (requested)");
+            log::debug!("Unloading face state models (requested)");
         }
     }
 
@@ -784,7 +784,7 @@ impl FaceStateModel {
         if last != 0 && now_unix() - last >= IDLE_UNLOAD_SECONDS {
             let mut guard = self.loaded.lock().unwrap();
             if guard.take().is_some() {
-                log::info!("Unloading face state models (idle)");
+                log::debug!("Unloading face state models (idle)");
             }
         }
     }

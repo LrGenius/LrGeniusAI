@@ -258,10 +258,11 @@ LrTasks.startAsyncTask(function()
 			local photoId, photoIdErr = SearchIndexAPI.getPhotoIdForPhoto(photo)
 			if photoId then
 				-- Retrieve data from backend
-				log:trace("Retrieving data for photo_id: " .. photoId)
 				local retrievedData, err = SearchIndexAPI.getPhotoData(photoId)
 
-				log:trace("Retrieved data: " .. Util.dumpTable(retrievedData))
+				log:trace(function()
+					return "Retrieved data: " .. tostring(Util.dumpTable(retrievedData))
+				end)
 
 				-- Only ping once the real request has already failed at the
 				-- transport level. This used to run before every photo, which

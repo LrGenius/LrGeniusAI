@@ -1257,14 +1257,11 @@ async fn group_similar(State(state): State<Arc<AppState>>, body: Option<Json<Val
             }
             Json(response).into_response()
         }
-        Err(e) => {
-            log::error!("Error during similarity grouping: {e}");
-            (
-                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": e})),
-            )
-                .into_response()
-        }
+        Err(e) => (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": e})),
+        )
+            .into_response(),
     }
 }
 
@@ -1362,14 +1359,11 @@ async fn cull(State(state): State<Arc<AppState>>, body: Option<Json<Value>>) -> 
             }))
             .into_response()
         }
-        Err(e) => {
-            log::error!("Error during culling: {e}");
-            (
-                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": e})),
-            )
-                .into_response()
-        }
+        Err(e) => (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": e})),
+        )
+            .into_response(),
     }
 }
 

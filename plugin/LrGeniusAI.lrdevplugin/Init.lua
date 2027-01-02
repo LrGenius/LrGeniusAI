@@ -26,9 +26,13 @@ _G.LrDevelopController = import("LrDevelopController")
 
 -- Global initializations (move early)
 _G.prefs = _G.LrPrefs.prefsForPlugin()
-_G.log = import("LrLogger")("LrGeniusAI")
-_G.prefs.logging = true
-_G.log:enable("logfile")
+do
+	local logger = import("LrLogger")("LrGeniusAI")
+	logger:enable("logfile")
+	_G.log = require("Log").new(logger, function()
+		return _G.prefs.detailedLog == true
+	end)
+end
 
 -- Load modules early
 _G.JSON = require("JSON")
@@ -335,6 +339,7 @@ end
 IndexCleanup.start()
 
 LrTasks.startAsyncTask(function()
+	log:info("==== LrGeniusAI started: " .. Util.environmentLines(", ") .. " ====")
 	local started, startErr = SearchIndexAPI.startServer()
 	if not started and startErr then
 		-- Only a reason is worth a dialog here: without one the backend is just

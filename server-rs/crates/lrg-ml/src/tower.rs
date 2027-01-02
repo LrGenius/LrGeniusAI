@@ -65,8 +65,14 @@ impl<T> Tower<T> {
     ) -> Result<R, E> {
         let mut guard = self.loaded.lock().unwrap();
         if guard.is_none() {
+            let started = std::time::Instant::now();
             match build() {
                 Ok(value) => {
+                    log::debug!(
+                        "Loaded the {} {name} tower in {:?}",
+                        self.family,
+                        started.elapsed()
+                    );
                     *guard = Some(value);
                     *self.load_error.lock().unwrap() = None;
                 }
@@ -92,7 +98,7 @@ impl<T> Tower<T> {
     pub(crate) fn unload_with_reason(&self, name: &str, reason: &str) {
         let mut guard = self.loaded.lock().unwrap();
         if guard.take().is_some() {
-            log::info!("Unloading {} {name} tower ({reason})", self.family);
+            log::debug!("Unloading {} {name} tower ({reason})", self.family);
         }
     }
 

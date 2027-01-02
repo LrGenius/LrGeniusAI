@@ -95,7 +95,6 @@ async fn learn_taste(State(state): State<Arc<AppState>>, body: Option<Json<Value
     let outcome = match compute_groups(&state, &params).await {
         Ok(o) => o,
         Err(e) => {
-            log::error!("Learning a culling style failed: {e}");
             return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e}))).into_response();
         }
     };
@@ -117,7 +116,6 @@ async fn learn_taste(State(state): State<Arc<AppState>>, body: Option<Json<Value
             if let Some(path) = model_path(&state) {
                 if let Err(e) = std::fs::write(&path, serde_json::to_string_pretty(&model).unwrap())
                 {
-                    log::error!("Saving the culling style failed: {e}");
                     return (
                         StatusCode::INTERNAL_SERVER_ERROR,
                         Json(

@@ -1302,7 +1302,7 @@ LrTasks.startAsyncTask(function()
 					"info"
 				)
 			else
-				log:trace(
+				log:info(
 					"No photos found to process in scope: " .. props.scope .. " errorStatus: " .. (errorStatus or "nil")
 				)
 				LrDialogs.message(
@@ -1381,7 +1381,20 @@ LrTasks.startAsyncTask(function()
 			end
 		end
 
-		log:trace("Starting AnalyzeAndIndexTask with " .. #photosToProcess .. " photos")
+		local runStartedAt = LrDate.currentTime()
+		log:info(
+			"Tag & Describe started: "
+				.. tostring(#photosToProcess)
+				.. " photo(s), scope="
+				.. tostring(props.scope)
+				.. ", tasks="
+				.. table.concat(options.tasks or {}, "+")
+				.. (props.enableMetadata and (", model=" .. tostring(options.provider) .. "/" .. tostring(options.model)) or "")
+				.. ", originals="
+				.. tostring(prefs.indexSubmitOriginals == true)
+				.. ", regenerate="
+				.. tostring(props.regenerateMetadata == true)
+		)
 
 		-- Shared across every applyMetadata call of this run: the keyword lookup cache and
 		-- the alias-dedup index are both O(catalog keywords) to build, so they must not be
@@ -1478,7 +1491,6 @@ LrTasks.startAsyncTask(function()
 			options.onPhotoAnalyzed = function(photo, photoId, scope)
 				local response, photoDataErr = SearchIndexAPI.getPhotoData(photoId)
 				if photoDataErr then
-					log:error("getPhotoData failed during inline apply: " .. photoDataErr)
 					photoDataErrCount = photoDataErrCount + 1
 				elseif not response then
 					photoDataMissingCount = photoDataMissingCount + 1
@@ -1527,7 +1539,6 @@ LrTasks.startAsyncTask(function()
 				if photoId then
 					local response, photoDataErr = SearchIndexAPI.getPhotoData(photoId)
 					if photoDataErr then
-						log:error("getPhotoData failed while saving species: " .. photoDataErr)
 						photoDataErrCount = photoDataErrCount + 1
 					elseif not response then
 						photoDataMissingCount = photoDataMissingCount + 1
@@ -1554,7 +1565,6 @@ LrTasks.startAsyncTask(function()
 				if photoId then
 					local response, photoDataErr = SearchIndexAPI.getPhotoData(photoId)
 					if photoDataErr then
-						log:error("getPhotoData failed while saving aesthetic scores: " .. photoDataErr)
 						photoDataErrCount = photoDataErrCount + 1
 					elseif not response then
 						photoDataMissingCount = photoDataMissingCount + 1
@@ -1598,7 +1608,6 @@ LrTasks.startAsyncTask(function()
 				if photoId then
 					local response, photoDataErr = SearchIndexAPI.getPhotoData(photoId)
 					if photoDataErr then
-						log:error("getPhotoData failed while saving metadata: " .. photoDataErr)
 						photoDataErrCount = photoDataErrCount + 1
 					elseif not response then
 						photoDataMissingCount = photoDataMissingCount + 1
@@ -1615,7 +1624,6 @@ LrTasks.startAsyncTask(function()
 					local writeSpecies = true
 
 					log:trace("Got generated data for photo: " .. (photo:getFormattedMetadata("fileName") or "unknown"))
-					log:trace("Response: " .. (Util.dumpTable(response) or "nil"))
 
 					local hasMetadata = props.enableMetadata and response and response.metadata
 					local nothingToReview = false
@@ -1940,8 +1948,17 @@ LrTasks.startAsyncTask(function()
 			end
 		end
 
-		log:trace(
-			"AnalyzeAndIndexTask completed: Status=" .. status .. ", Processed=" .. processed .. ", Failed=" .. failed
+		log:info(
+			"Tag & Describe finished: status="
+				.. tostring(status)
+				.. ", processed="
+				.. tostring(processed)
+				.. ", failed="
+				.. tostring(failed)
+				.. ", written="
+				.. (metadataSavePassRan and tostring(savedCount) or "n/a")
+				.. ", "
+				.. Util.formatElapsedTime(LrDate.currentTime() - runStartedAt)
 		)
 	end)
 end)

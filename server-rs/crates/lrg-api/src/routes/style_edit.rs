@@ -101,14 +101,11 @@ async fn score_edit(State(state): State<Arc<AppState>>, mut multipart: Multipart
             "model": lrg_ml::aesthetic::MODEL_ID,
         }))
         .into_response(),
-        Err(e) => {
-            log::warn!("Edit score request failed: {e}");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"status": "error", "error": e})),
-            )
-                .into_response()
-        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"status": "error", "error": e})),
+        )
+            .into_response(),
     }
 }
 
@@ -275,8 +272,6 @@ async fn fetch_style_candidates(
 const UNLEARNED_EXAMPLES_WARNING: &str = "Some of your matching training examples use a Lightroom process version older than PV2012, or their develop settings could not be read, so they were not used. Update them to the current process version in the Develop module and save them as training examples again.";
 
 async fn style_edit(State(state): State<Arc<AppState>>, mut multipart: Multipart) -> Response {
-    log::info!("Style edit request received");
-
     let form = match parse_multipart(&mut multipart).await {
         Ok(form) => form,
         Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
@@ -353,7 +348,7 @@ async fn style_edit(State(state): State<Arc<AppState>>, mut multipart: Multipart
     };
     let query_tod = time_of_day_bucket_for_hour(local_hour(capture_time_unix)).to_string();
     let focal_bucket = lrg_analysis::training::focal_length_bucket(focal_length);
-    log::info!(
+    log::debug!(
         "Style engine query: photo_id={photo_id} lum={:.3} contrast={:.3} tags={:?} tod={query_tod} focal={focal_bucket}",
         query_exposure.exp_luminance_mean,
         query_exposure.exp_contrast,
@@ -505,7 +500,7 @@ async fn style_edit(State(state): State<Arc<AppState>>, mut multipart: Multipart
     );
     let guardrail_reasons = applied.reasons;
     if !guardrail_reasons.is_empty() {
-        log::info!(
+        log::debug!(
             "Photo {photo_id}: style-engine edit constrained by the frame ({}).",
             guardrail_reasons.join(", ")
         );

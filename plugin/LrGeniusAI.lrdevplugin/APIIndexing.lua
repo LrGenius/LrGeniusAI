@@ -261,20 +261,17 @@ function SearchIndexAPI.analyzeAndIndexPhotoByReference(photoId, filePath, optio
 	local response, err = SearchIndexAPI._request("POST", url, body, 720)
 
 	if not response then
-		log:error("Failed to analyze/index photo (by reference): " .. tostring(err))
 		return false, Util.errorText(err, "The backend did not respond, and gave no reason.")
 	end
 	if response.status == "processed" then
 		local success_count = response.success_count or 0
 		if success_count > 0 then
-			log:trace("Successfully processed photo (by reference): " .. tostring(filePath))
 			return true, response
 		end
 		local errMsg = response.error
 		if not errMsg and response.error_messages and #response.error_messages > 0 then
 			errMsg = table.concat(response.error_messages, " | ")
 		end
-		log:error("Photo processing failed (by reference): " .. tostring(filePath))
 		return false, Util.errorText(errMsg, "Processing failed, and the backend reported no reason.")
 	end
 	if not Util.nilOrEmpty(response.error) then
@@ -399,8 +396,6 @@ function SearchIndexAPI.analyzeAndIndexPhotosByReference(entries, options)
 		llm_gpu_layers = engine.llm_gpu_layers,
 	}
 
-	log:trace("Analyzing and indexing " .. tostring(#images) .. " photos (grouped by reference)")
-
 	-- Scale the timeout with the group: a group of N is roughly N photos' work
 	-- in one request. The per-photo budget is the 720s the single-photo call
 	-- allows when a model has to generate text, and a far smaller one when the
@@ -412,7 +407,6 @@ function SearchIndexAPI.analyzeAndIndexPhotosByReference(entries, options)
 	local response, err = SearchIndexAPI._request("POST", SearchIndexAPI.url("INDEX_BY_REFERENCE"), body, timeout)
 
 	if not response then
-		log:error("Failed to analyze/index photo group (by reference): " .. tostring(err))
 		return false, err or "Unknown error"
 	end
 	if response.status == "processed" then
@@ -445,7 +439,6 @@ end
 -- @return table|string responseOrError
 function SearchIndexAPI.interpretIndexResponse(response, err, filename)
 	if not response then
-		log:error("Failed to analyze/index photo: " .. tostring(err))
 		return false, Util.errorText(err, "The backend did not respond, and gave no reason.")
 	end
 	if type(response) ~= "table" then
@@ -460,7 +453,6 @@ function SearchIndexAPI.interpretIndexResponse(response, err, filename)
 			log:trace("Successfully processed photo: " .. tostring(filename))
 			return true, response
 		else
-			log:error("Photo processing failed: " .. tostring(filename))
 			return false, Util.errorText(response.error, "Processing failed, and the backend reported no reason.")
 		end
 	else
@@ -1218,7 +1210,6 @@ function SearchIndexAPI.analyzeAndIndexSelectedPhotos(selectedPhotos, progressSc
 										end
 										indexResponse = memo.error
 									else
-										log:trace("Submitting original by reference for " .. filename)
 										success, indexResponse = SearchIndexAPI.analyzeAndIndexPhotoByReference(
 											photoId,
 											originalPath,
@@ -1226,7 +1217,6 @@ function SearchIndexAPI.analyzeAndIndexSelectedPhotos(selectedPhotos, progressSc
 										)
 									end
 								else
-									log:trace("Uploading original file for " .. filename)
 									success, indexResponse =
 										SearchIndexAPI.analyzeAndIndexPhoto(photoId, originalPath, photoOptions)
 								end
@@ -1258,7 +1248,6 @@ function SearchIndexAPI.analyzeAndIndexSelectedPhotos(selectedPhotos, progressSc
 								exportedPhotoPath, exportErr = SearchIndexAPI.exportPhotoForIndexing(photo)
 							end
 							if exportedPhotoPath then
-								log:trace("Using exported JPEG for " .. filename)
 								success, indexResponse =
 									SearchIndexAPI.analyzeAndIndexPhoto(photoId, exportedPhotoPath, photoOptions)
 								LrFileUtils.delete(exportedPhotoPath)

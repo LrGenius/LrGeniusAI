@@ -440,7 +440,7 @@ impl FaceModel {
     fn unload_with_reason(&self, reason: &str) {
         let mut guard = self.loaded.lock().unwrap();
         if guard.take().is_some() {
-            log::info!("Unloading face models ({reason})");
+            log::debug!("Unloading face models ({reason})");
         }
     }
 
