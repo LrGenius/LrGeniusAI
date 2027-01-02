@@ -58,8 +58,6 @@ pub const MESH_INPUT_SIZE: usize = 256;
 pub const LANDMARK_COUNT: usize = 478;
 pub const BLENDSHAPE_COUNT: usize = 52;
 
-const IDLE_UNLOAD_SECONDS: i64 = 30 * 60;
-
 /// The landmarks the blendshape model reads, in its order. From
 /// `face_blendshapes_graph.cc` (`kLandmarksSubsetIdxs`); the golden test checks
 /// it against the copy `export_face_state.py` records.
@@ -774,18 +772,14 @@ impl FaceStateModel {
     }
 
     pub fn unload(&self) {
-        if self.loaded.lock().unwrap().take().is_some() {
+        if crate::tower::take(&mut self.loaded.lock().unwrap()) {
             log::info!("Unloading face state models (requested)");
         }
     }
 
     pub fn unload_if_idle(&self) {
-        let last = self.last_used_unix.load(Ordering::Relaxed);
-        if last != 0 && now_unix() - last >= IDLE_UNLOAD_SECONDS {
-            let mut guard = self.loaded.lock().unwrap();
-            if guard.take().is_some() {
-                log::info!("Unloading face state models (idle)");
-            }
+        if crate::tower::take_if_idle(&self.loaded, &self.last_used_unix) {
+            log::info!("Unloading face state models (idle)");
         }
     }
 

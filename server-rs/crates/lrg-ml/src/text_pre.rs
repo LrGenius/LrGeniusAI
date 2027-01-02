@@ -11,9 +11,12 @@
 //! Revisit if golden text-embedding tests ever show drift traceable to
 //! malformed input.
 
-use tokenizers::Tokenizer;
+use crate::gemma_bpe::GemmaBpe;
 
 pub const CONTEXT_LENGTH: usize = 64;
+
+const PAD: i64 = 0;
+const EOS: i64 = 1;
 
 const PUNCTUATION: &str = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
 
@@ -50,50 +53,34 @@ pub fn clean_text(text: &str) -> String {
 pub enum TokenizeError {
     #[error("failed to load tokenizer: {0}")]
     Load(String),
-    #[error("tokenization failed: {0}")]
-    Encode(String),
 }
 
 pub struct SiglipTokenizer {
-    inner: Tokenizer,
+    bpe: GemmaBpe,
 }
 
 impl SiglipTokenizer {
     pub fn from_file(path: &std::path::Path) -> Result<Self, TokenizeError> {
-        let mut inner =
-            Tokenizer::from_file(path).map_err(|e| TokenizeError::Load(e.to_string()))?;
-        // Truncate to leave room for the post-processor's <eos> token,
-        // matching HF's `truncation=True, max_length=64` behavior; the
-        // tokenizer.json post-processor already appends <eos> (id 1) with
-        // no <bos> (add_bos_token=False, add_eos_token=True upstream).
-        inner
-            .with_truncation(Some(tokenizers::TruncationParams {
-                max_length: CONTEXT_LENGTH,
-                ..Default::default()
-            }))
-            .map_err(|e| TokenizeError::Load(e.to_string()))?;
-        inner.with_padding(Some(tokenizers::PaddingParams {
-            strategy: tokenizers::PaddingStrategy::Fixed(CONTEXT_LENGTH),
-            pad_id: 0,
-            pad_token: "<pad>".to_string(),
-            ..Default::default()
-        }));
-        Ok(SiglipTokenizer { inner })
+        let json = std::fs::read(path).map_err(|e| TokenizeError::Load(e.to_string()))?;
+        let bpe = GemmaBpe::from_json(&json).map_err(TokenizeError::Load)?;
+        Ok(SiglipTokenizer { bpe })
     }
 
     /// Tokenize a batch of texts into `[batch, CONTEXT_LENGTH]` i64 ids
     /// (row-major), ready for the ONNX text tower's `input_ids` input.
-    pub fn encode_batch(&self, texts: &[String]) -> Result<Vec<i64>, TokenizeError> {
-        let cleaned: Vec<String> = texts.iter().map(|t| clean_text(t)).collect();
-        let encodings = self
-            .inner
-            .encode_batch(cleaned, true)
-            .map_err(|e| TokenizeError::Encode(e.to_string()))?;
+    ///
+    /// Each row is the text, cut so that `<eos>` still fits, then `<eos>` and
+    /// padding; no `<bos>` (HF's `truncation=True, max_length=64` with
+    /// `add_bos_token=False, add_eos_token=True`).
+    pub fn encode_batch(&self, texts: &[String]) -> Vec<i64> {
         let mut out = Vec::with_capacity(texts.len() * CONTEXT_LENGTH);
-        for enc in &encodings {
-            out.extend(enc.get_ids().iter().map(|&id| id as i64));
+        for (row, text) in (1..).zip(texts) {
+            let ids = self.bpe.encode(&clean_text(text));
+            out.extend(ids.into_iter().take(CONTEXT_LENGTH - 1).map(i64::from));
+            out.push(EOS);
+            out.resize(row * CONTEXT_LENGTH, PAD);
         }
-        Ok(out)
+        out
     }
 }
 

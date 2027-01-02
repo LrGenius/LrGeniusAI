@@ -40,13 +40,10 @@ fn cosine_distance(a: Option<&[f32]>, b: Option<&[f32]>) -> Option<f64> {
 }
 
 /// [`cosine_distance`] with the L2 norms supplied by the caller instead of
-/// recomputed per pair. Arithmetic is otherwise identical, so results match
-/// bit-for-bit; the point is to pay O(n) norms instead of O(n^2).
+/// recomputed per pair. The results match bit-for-bit; the point is to pay O(n) norms instead of O(n^2).
 fn cosine_distance_pre(a: Option<(&[f32], f64)>, b: Option<(&[f32], f64)>) -> Option<f64> {
     let ((va, norm_a), (vb, norm_b)) = (a?, b?);
-    let dot: f64 = va.iter().zip(vb).map(|(x, y)| *x as f64 * *y as f64).sum();
-    let similarity = (dot / (norm_a * norm_b)).clamp(-1.0, 1.0);
-    Some(1.0 - similarity)
+    crate::vectors::cosine_distance_with_norms(va, norm_a, vb, norm_b)
 }
 
 fn phash_hamming(a: Option<u64>, b: Option<u64>) -> Option<u32> {
@@ -2227,7 +2224,7 @@ pub fn partition_records(
         .iter()
         .map(|r| {
             let v = effective_embedding(&r.embedding)?;
-            let norm: f64 = v.iter().map(|x| (*x as f64).powi(2)).sum::<f64>().sqrt();
+            let norm = crate::vectors::norm(v);
             if norm == 0.0 {
                 None
             } else {
@@ -4165,7 +4162,7 @@ mod tests {
     fn pre_normed_cosine_matches_the_original() {
         let a: Vec<f32> = (0..64).map(|i| (i as f32 * 0.37).sin()).collect();
         let b: Vec<f32> = (0..64).map(|i| (i as f32 * 0.11).cos()).collect();
-        let norm = |v: &[f32]| -> f64 { v.iter().map(|x| (*x as f64).powi(2)).sum::<f64>().sqrt() };
+        let norm = crate::vectors::norm;
         let want = cosine_distance(Some(&a), Some(&b)).unwrap();
         let got = cosine_distance_pre(Some((&a, norm(&a))), Some((&b, norm(&b)))).unwrap();
         assert_eq!(want.to_bits(), got.to_bits(), "must be bit-identical");

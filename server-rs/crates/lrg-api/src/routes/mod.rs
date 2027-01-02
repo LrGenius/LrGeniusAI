@@ -21,6 +21,7 @@ pub mod keywords;
 pub mod llm;
 pub(crate) mod route_util;
 pub mod search;
+pub mod search_history;
 pub mod server;
 pub mod species;
 pub mod style_edit;

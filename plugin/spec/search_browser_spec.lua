@@ -44,19 +44,17 @@ describe("SearchBrowser.defaultsFromPrefs", function()
 end)
 
 describe("SearchBrowser.context", function()
-	it("carries the catalog, both scopes with what could not be resolved, and the history", function()
+	it("carries the catalog, both scopes with what could not be resolved", function()
 		local context = SearchBrowser.context({
 			catalogId = "cat-1",
 			viewIds = { "a", "b" },
 			viewLabel = "Bavaria 2026",
 			viewUnresolved = 1,
 			selectionIds = { "a" },
-			prefs = { searchHistory = { "heron", "sunset" } },
 		})
 		assert.are.equal("cat-1", context.catalog_id)
 		assert.are.same({ label = "Bavaria 2026", photo_ids = { "a", "b" }, unresolved = 1 }, context.scopes.view)
 		assert.are.same({ photo_ids = { "a" }, unresolved = 0 }, context.scopes.selection)
-		assert.are.same({ "heron", "sunset" }, context.history)
 		assert.are.equal("all", context.defaults.scope)
 	end)
 
@@ -64,7 +62,6 @@ describe("SearchBrowser.context", function()
 		local context = SearchBrowser.context({})
 		assert.are.same({}, context.scopes.view.photo_ids)
 		assert.are.same({}, context.scopes.selection.photo_ids)
-		assert.are.same({}, context.history)
 		assert.are.same({}, context.notices)
 		assert.is_nil(context.scopes.view.whole_catalog)
 	end)

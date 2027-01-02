@@ -1073,6 +1073,134 @@ async fn search_genres_lists_what_the_classifier_can_name() {
     assert_eq!(genres.last().unwrap()["id"], lrg_ml::genre::OTHER_ID);
 }
 
+/// A search form asks for the model ahead of time; without one on disk that is
+/// an answer, not an error.
+#[tokio::test]
+async fn search_prepare_says_when_there_is_no_model() {
+    let (app, _state) = fresh_app();
+    let (status, json) = post_json(&app, "/v1/search/prepare", serde_json::json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["status"], "not_downloaded");
+}
+
+/// The search history: newest first, one spelling each, an older list goes
+/// behind it, and a term's embedding is stored with it and dropped with it.
+#[tokio::test]
+async fn search_history_keeps_terms_and_their_embeddings() {
+    let (app, state) = fresh_app();
+    let (status, _) = post_json(&app, "/v1/search/history", serde_json::json!({"term": "x"})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "no database yet");
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("lrgenius.db").to_str().unwrap().to_string();
+    state.ensure_db_path(&db).await.unwrap();
+    let post = |body: serde_json::Value| {
+        let app = &app;
+        async move { post_json(app, "/v1/search/history", body).await.1["terms"].clone() }
+    };
+    post(serde_json::json!({"term": "owl"})).await;
+    let mut vector = vec![0.0f32; lrg_ml::siglip::EMBED_DIM];
+    vector[0] = 1.0;
+    state.siglip.cache_query("Red Fox!", vector.clone());
+    post(serde_json::json!({"term": "red fox"})).await;
+    let terms = post(serde_json::json!({"terms": ["heron", "OWL"]})).await;
+    assert_eq!(terms, serde_json::json!(["red fox", "owl", "heron"]));
+    assert_eq!(get_json(&app, "/v1/search/history").await["terms"], terms);
+
+    let model = format!("{}#query", lrg_ml::siglip::MODEL_ID);
+    let stored = || async {
+        let store = state.store().unwrap();
+        store
+            .get_text_embeddings(&model, &["red fox".into(), "owl".into()])
+            .await
+            .unwrap()
+    };
+    let rows = stored().await;
+    assert_eq!(rows.len(), 1, "only the term a search has embedded");
+    assert_eq!(rows[0].vector, vector);
+
+    // A backend started later finds the photo by it without any model on disk.
+    let (app, later) = fresh_app();
+    later.ensure_db_path(&db).await.unwrap();
+    let record = lrg_store::StoreRecord {
+        id: "fox".into(),
+        vector: Some(vector),
+        metadata: serde_json::Map::new(),
+    };
+    let store = later.store().unwrap();
+    store
+        .upsert(lrg_store::IMAGE_TABLE, &[record])
+        .await
+        .unwrap();
+    let search = serde_json::json!({"term": "Red fox", "db_path": db});
+    let (_, json) = post_json(&app, "/v1/search", search).await;
+    assert_eq!(result_ids(&json), ["fox"], "{json}");
+    assert!(json.get("warnings").is_none(), "{json}");
+
+    for i in 0..60 {
+        let body = serde_json::json!({"term": format!("term {i}")});
+        post_json(&app, "/v1/search/history", body).await;
+    }
+    assert!(stored().await.is_empty(), "gone with its term");
+}
+
+/// Both modes of Find Similar: scope, the other model's photos, and the order.
+#[tokio::test]
+async fn find_similar_ranks_by_hash_and_by_embedding() {
+    let (app, state) = fresh_app();
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("lrgenius.db").to_str().unwrap().to_string();
+    state.ensure_db_path(&db).await.unwrap();
+    let current = lrg_ml::siglip::MODEL_ID;
+    let rows = [
+        // (id, catalog, hash, model, second component of the embedding)
+        ("target", "a", "00ff", current, 0.0),
+        ("far", "a", "00ff", current, 2.0),
+        ("near", "a", "00ff", current, 0.5),
+        ("other-hash", "a", "ff00", current, 0.1),
+        ("other-model", "a", "00fe", "another-model", 0.0),
+        ("other-catalog", "b", "00ff", current, 0.0),
+    ];
+    let records: Vec<lrg_store::StoreRecord> = rows
+        .iter()
+        .map(|(id, catalog, hash, model, y)| {
+            let mut vector = vec![0.0f32; lrg_ml::siglip::EMBED_DIM];
+            (vector[0], vector[1]) = (1.0, *y);
+            let serde_json::Value::Object(metadata) = serde_json::json!({
+                "catalog_ids": format!("[\"{catalog}\"]"),
+                "phash": hash,
+                "embedding_model": model,
+            }) else {
+                unreachable!()
+            };
+            lrg_store::StoreRecord {
+                id: (*id).into(),
+                vector: Some(vector),
+                metadata,
+            }
+        })
+        .collect();
+    state
+        .store()
+        .unwrap()
+        .upsert(lrg_store::IMAGE_TABLE, &records)
+        .await
+        .unwrap();
+
+    let request = |mode: &str| serde_json::json!({"photo_id": "target", "similarity_mode": mode, "catalog_id": "a", "db_path": db});
+    let (status, json) = post_json(&app, "/v1/search/similar", request("phash")).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(result_ids(&json), ["near", "far", "other-model"]);
+    assert!(json["results"][2]["clip_distance"].is_null(), "{json}");
+
+    let (_, json) = post_json(&app, "/v1/search/similar", request("clip")).await;
+    assert_eq!(result_ids(&json), ["other-hash", "near", "far"]);
+    assert!(json["warning"]
+        .as_str()
+        .unwrap()
+        .starts_with("1 photo(s) were left out"));
+}
+
 /// A genre made under another version of the genre list, or never made, is
 /// re-queued from the stored embedding — but only when the search model that makes
 /// it is on disk.

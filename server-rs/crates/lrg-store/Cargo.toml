@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 lancedb = "0.42"
 futures = "0.3"
+serde.workspace = true
 serde_json.workspace = true
 lrg-chroma-reader.workspace = true
 log.workspace = true

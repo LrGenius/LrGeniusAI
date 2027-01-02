@@ -17,11 +17,11 @@ use std::time::Duration;
 
 use serde::Serialize;
 
-/// How long the model may sit unused before it is dropped. Matches the ONNX
-/// models' policy — a multi-GB GGUF resident forever is the single biggest
-/// memory regression this feature could introduce.
+/// How long the model may sit unused before it is dropped. It is the largest
+/// thing this process ever holds, but also the slowest to load, so it stays
+/// longer than the ONNX models: long enough to read a chat answer and reply.
 #[cfg(feature = "llamacpp")]
-const IDLE_UNLOAD_AFTER: Duration = Duration::from_secs(30 * 60);
+const IDLE_UNLOAD_AFTER: Duration = Duration::from_secs(5 * 60);
 
 /// Everything that, when changed, requires a reload.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -112,7 +112,7 @@ pub struct LlmEngineStatus {
 
 #[cfg(feature = "llamacpp")]
 mod imp {
-    use super::{LlmEngineSettings, LlmEngineStatus, IDLE_UNLOAD_AFTER};
+    use super::{Duration, LlmEngineSettings, LlmEngineStatus, IDLE_UNLOAD_AFTER};
 
     use std::sync::{Arc, Mutex as StdMutex};
     use std::time::Instant;
@@ -403,16 +403,27 @@ mod imp {
             }
         }
 
+        /// Drops the model when nobody has used it for a while.
         pub fn unload_if_idle(&self) {
-            let idle = {
-                let guard = self.loaded.lock().unwrap();
-                guard
-                    .as_ref()
-                    .is_some_and(|l| l.last_used.elapsed() >= IDLE_UNLOAD_AFTER)
-            };
-            if idle {
-                log::info!("Unloading idle local LLM");
-                self.loaded.lock().unwrap().take();
+            self.unload_unused_for(IDLE_UNLOAD_AFTER);
+        }
+
+        /// Drops the model unless a request is working with it right now.
+        pub fn unload_if_unused(&self) {
+            self.unload_unused_for(Duration::ZERO);
+        }
+
+        fn unload_unused_for(&self, limit: Duration) {
+            let mut guard = self.loaded.lock().unwrap();
+            let Some(loaded) = guard.as_mut() else { return };
+            // A request or an edit session holds the engine as long as it works with
+            // it. Letting go of it here would free nothing, and the next request would
+            // load a second copy beside it, which llama.cpp refuses.
+            if Arc::strong_count(&loaded.engine) > 1 {
+                loaded.last_used = Instant::now();
+            } else if loaded.last_used.elapsed() >= limit {
+                log::info!("Unloading unused local LLM");
+                *guard = None;
             }
         }
 
@@ -473,6 +484,7 @@ mod imp {
         }
         pub fn unload(&self) {}
         pub fn unload_if_idle(&self) {}
+        pub fn unload_if_unused(&self) {}
         #[must_use]
         pub fn status(&self) -> LlmEngineStatus {
             LlmEngineStatus {

@@ -7,13 +7,13 @@ license.workspace = true
 [dependencies]
 lrg-imaging.workspace = true
 ort = "2.0.0-rc.13"
-tokenizers = { version = "0.23", default-features = false, features = ["onig"] }
 thiserror = "2"
 log.workspace = true
 base64 = "0.23"
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
 serde_json.workspace = true
 serde = { workspace = true, features = ["derive"] }
+half = "2.7.1"
 
 # CoreML is macOS-only, and ort ships no prebuilt binary satisfying the
 # `coreml` feature for any other target — requesting it unconditionally
@@ -30,3 +30,4 @@ name = "face_state_probe"
 
 [dev-dependencies]
 tempfile.workspace = true
+tokenizers = { version = "0.23", default-features = false, features = ["onig"] }
