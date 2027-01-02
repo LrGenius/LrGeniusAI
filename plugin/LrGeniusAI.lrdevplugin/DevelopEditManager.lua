@@ -700,8 +700,7 @@ end
 --
 -- Never writes `Temp`: it is not a key `getDevelopSettings` reports, and its
 -- scale changes with the file, which is how a Kelvin value used to land on a
--- JPEG. (TaskDevelopExperiments writes it on purpose, to find out what
--- Lightroom makes of it.)
+-- JPEG. Lightroom ignores it.
 local function buildWhiteBalanceSettings(recipe, targetFamily, warnings)
 	local wb = type(recipe) == "table" and recipe.white_balance or nil
 	if type(wb) == "table" then

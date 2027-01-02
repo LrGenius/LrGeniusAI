@@ -5,7 +5,7 @@
 > registry, the typed model, the policy filter, the readers for the Lua table
 > form and for XMP (sidecars, develop presets, profiles), the develop-preset
 > writer, the mask builders and the Lua writer. The Lua writer's forms are
-> **provisional** until experiments E1/E2/E4/E11 are run (see [Writing the
+> **provisional** until the open forms of experiments E1/E2/E4/E11 are settled (see [Writing the
 > Lua form](#writing-the-lua-form-provisional)). Background and the research behind it:
 > [AI Edit via XMP — Findings and Experiments](Dev-AI-Edit-XMP-Findings).
 
@@ -115,8 +115,7 @@ table used to read and write it by mistake (see *Bugs found in the current
 code* in [Dev-AI-Edit-XMP-Findings](Dev-AI-Edit-XMP-Findings)); it resolves to
 unknown, and a test pins that. `tests/no_temp_key.rs` keeps it from coming back
 as a key literal in `server-rs/crates/*/src` and the plugin's
-`DevelopEditManager.lua` (comments excluded; the develop experiments, which
-write `Temp` on purpose, are allowlisted, and so is the one constant the Lua
+`DevelopEditManager.lua` (comments excluded; allowlisted is only the one constant the Lua
 writer refuses it with, `RETIRED_TEMP_KEY` in `src/lua/write.rs`, via
 `ALLOWED_LINES`, matched on `/`-joined paths so the Windows release job
 agrees). Because it guards a plugin file, CI
@@ -713,7 +712,7 @@ decimals.
 
 > **Provisional while fields are open.** Experiments E1, E2, E4 and E11 show
 > which forms `applyDevelopSettings` and plugin presets accept on the write
-> side ([Findings: Running the experiments](Dev-AI-Edit-XMP-Findings#running-the-experiments)).
+> side ([Findings: The experiments](Dev-AI-Edit-XMP-Findings#the-experiments)).
 > The writer decides none of them: every alternative an experiment measures
 > that shapes the table, or the call that applies it, is one `LuaOptions`
 > field, the defaults sit in one place, `LuaOptions::PROVISIONAL`, and how
@@ -798,8 +797,7 @@ Two modes, as for XMP:
    `What`, `CorrectionAmount` 1 and `CorrectionActive` when the model has
    none, and (`local_form = AdaptivePreset`) the 23 `Local*` keys of
    Adobe's adaptive presets at 0 where the model has no value
-   (`ADAPTIVE_PRESET_LOCALS`, the list `DevelopExperiments.lua` applies,
-   pinned against it by a test; its legacy PV2010 keys are written only as
+   (`ADAPTIVE_PRESET_LOCALS`, the list E2 and E4 applied; its legacy PV2010 keys are written only as
    this 0). Every component gets `MaskActive`; `mask_form` decides the
    rest.
 7. Never an empty container: JSON.lua encodes `{}` as `[]`, and an empty
@@ -908,7 +906,9 @@ What the experiments measure that is **not** a writer switch, and why:
   the builders (derived per role, see [Building corrections](#building-corrections));
   the writer keeps them.
 
-When an experiment has answered, in one change:
+The plugin task that ran the experiments has been removed
+([Findings: The experiments](Dev-AI-Edit-XMP-Findings#the-experiments) says where
+to find it). When a question is answered after all, in one change:
 
 1. change the field in `LuaOptions::PROVISIONAL`, its row in
    `LuaOptions::EVIDENCE` and the pinning tests
@@ -998,8 +998,8 @@ The same test file also
   `integer`, `flag`, `maskenum`, `compound`, ...) or `never`, which the
   plugin spec checks every value against, so the spec's key lists cannot
   drift from the registry or from `NEVER_WRITE`;
-- pins `ADAPTIVE_PRESET_LOCALS` against `LOCAL_KEYS` in
-  `DevelopExperiments.lua`.
+- checks that every `ADAPTIVE_PRESET_LOCALS` key is a correction key of the
+  registry.
 
 **Not frozen.** The first run settled the AI-mask forms for subject, sky
 and background on one non-raw photo, and the default table is now the form

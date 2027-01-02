@@ -243,7 +243,6 @@ local ENDPOINTS = {
 	-- Stored photo records
 	GET_PHOTO_DATA = "/v1/photos/lookup",
 	GET_IDS = "/v1/photos/ids",
-	REMOVE = "/v1/photos/remove",
 	REMOVE_METADATA = "/v1/photos/metadata/remove",
 	IMPORT_METADATA = "/v1/photos/metadata/import",
 	SYNC_CLAIM = "/v1/photos/catalogs/claim",
@@ -291,7 +290,6 @@ local ENDPOINTS = {
 	TRAINING_COUNT = "/v1/edit/training/count",
 
 	-- Keyword clustering
-	KEYWORDS_CLUSTER = "/v1/keywords/clusters",
 	KEYWORDS_CLUSTER_START = "/v1/keywords/clusters/jobs",
 	KEYWORDS_APPLY_MERGES = "/v1/keywords/merges",
 

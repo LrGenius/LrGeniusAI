@@ -22,10 +22,6 @@ function SearchIndexAPI.getAllIndexedPhotoIds(requireEmbeddings)
 	return SearchIndexAPI._request("GET", url)
 end
 
-function SearchIndexAPI.getAllIndexedPhotoUUIDs(requireEmbeddings)
-	return SearchIndexAPI.getAllIndexedPhotoIds(requireEmbeddings)
-end
-
 ---
 -- Retrieves stored metadata for a photo by ID.
 -- @param photoId The photo ID to retrieve.
@@ -305,24 +301,6 @@ function SearchIndexAPI.getMissingPhotosFromIndex(taskOptions, lookupProgressSco
 		end
 	end
 	return true, photosToProcess
-end
-
-function SearchIndexAPI.removePhotoId(photoId)
-	local url = SearchIndexAPI.url("REMOVE")
-	local body = { photo_id = photoId }
-	log:trace("Removing photo_id: " .. photoId)
-
-	local _, err = SearchIndexAPI._request("POST", url, body)
-	if not err then
-		return true
-	else
-		ErrorHandler.handleError("Remove UUID failed", err)
-		return false
-	end
-end
-
-function SearchIndexAPI.removeUUID(uuid)
-	return SearchIndexAPI.removePhotoId(uuid)
 end
 
 --- Remove only AI-generated metadata for a photo (keeps embeddings so the photo stays in the index).

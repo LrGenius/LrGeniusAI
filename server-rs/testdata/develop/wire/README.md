@@ -1,8 +1,8 @@
 # testdata/develop/wire — the Lua writer's wire goldens
 
-> **Not frozen.** These files change when experiments E1, E2, E4 and E11
-> (`plugin/LrGeniusAI.lrdevplugin/TaskDevelopExperiments.lua`) settle the
-> write-side forms `photo:applyDevelopSettings()` accepts. They show the
+> **Not frozen.** These files change when one of the write-side forms
+> `photo:applyDevelopSettings()` accepts is settled that experiments E1, E2, E4
+> and E11 left open (wiki page Dev-AI-Edit-XMP-Findings). They show the
 > defaults of `LuaOptions::PROVISIONAL`
 > (`server-rs/crates/lrg-develop/src/lua/write.rs`); each default's status
 > and evidence is `LuaOptions::EVIDENCE` and one table on the wiki page

@@ -14,9 +14,7 @@
 use lrg_imaging::location::{format_location_for_prompt, LocationTags};
 
 use crate::keyword_taxonomy::{CategoryLabels, KeywordLeafEncoding};
-use crate::types::{
-    DetectedSpecies, EditGenerationRequest, KeywordCategories, MetadataGenerationRequest,
-};
+use crate::types::{DetectedSpecies, EditGenerationRequest, MetadataGenerationRequest};
 
 pub const DEFAULT_SYSTEM_PROMPT: &str = "You are a professional photography analyst with expertise in object recognition and computer-generated image description. \nYou also try to identify famous buildings and landmarks as well as the location where the photo was taken. \nFurthermore, you aim to specify animal and plant species as accurately as possible. \nYou also describe objects—such as vehicle types and manufacturers—as specifically as you can.";
 
@@ -250,27 +248,6 @@ fn species_line(species: &DetectedSpecies) -> Option<String> {
              a different group. Only ignore this if the photo plainly contains no {noun} at \
              all."
         ))
-    }
-}
-
-/// Flatten nested keyword categories to a simple list (pre-order:
-/// category, then its children), matching `_flatten_keyword_categories`.
-pub fn flatten_keyword_categories(categories: &KeywordCategories) -> Vec<String> {
-    match categories {
-        KeywordCategories::Flat(list) => list.clone(),
-        KeywordCategories::Nested(tree) => {
-            let mut out = Vec::new();
-            fn walk(tree: &crate::types::KeywordTree, out: &mut Vec<String>) {
-                for (key, children) in tree.iter() {
-                    out.push(key.clone());
-                    if !children.is_empty() {
-                        walk(children, out);
-                    }
-                }
-            }
-            walk(tree, &mut out);
-            out
-        }
     }
 }
 
@@ -780,6 +757,7 @@ Study the slider values and replicate this editing style for the current photo.\
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::KeywordCategories;
     use serde_json::json;
 
     fn base_request() -> MetadataGenerationRequest {
@@ -1258,23 +1236,6 @@ mod tests {
             "the prompt must tell the model that omission is expected"
         );
         assert!(prompt.contains("put it under \"Unsorted\""));
-    }
-
-    #[test]
-    fn nested_keyword_categories_flatten_in_preorder() {
-        use crate::types::KeywordTree;
-        let tree: KeywordTree = KeywordTree(vec![
-            (
-                "People".to_string(),
-                KeywordTree(vec![
-                    ("Family".to_string(), KeywordTree(vec![])),
-                    ("Friends".to_string(), KeywordTree(vec![])),
-                ]),
-            ),
-            ("Places".to_string(), KeywordTree(vec![])),
-        ]);
-        let flat = flatten_keyword_categories(&KeywordCategories::Nested(tree));
-        assert_eq!(flat, vec!["People", "Family", "Friends", "Places"]);
     }
 
     fn base_edit_request() -> EditGenerationRequest {

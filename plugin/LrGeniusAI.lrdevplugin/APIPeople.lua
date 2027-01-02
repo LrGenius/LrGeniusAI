@@ -159,16 +159,3 @@ function SearchIndexAPI.queryFacesByImage(imageBase64, faceIndex, nResults)
 	end
 	return result
 end
-
-function SearchIndexAPI.saveThumbnail(uuid, faceIndex, base64Data)
-	local tempDir = LrPathUtils.getStandardFilePath("temp")
-	local tempFile = LrPathUtils.child(tempDir, uuid .. "_" .. faceIndex .. ".jpg")
-	local f = io.open(tempFile, "wb")
-	if f then
-		f:write(LrStringUtils.decodeBase64(base64Data))
-		f:close()
-		log:trace("Saved face thumbnail to: " .. tempFile)
-		return tempFile
-	end
-	return nil
-end

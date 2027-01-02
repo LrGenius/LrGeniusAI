@@ -365,12 +365,9 @@ sources = [
   "plugin/LrGeniusAI.lrdevplugin/PluginInfoDialogSections.lua",
 ]
 
-# The findings are point-in-time, but the page also documents how to run the
-# experiment task, which does move.
+# The findings are point-in-time; the writer's open fields they bear on move.
 [page."Dev-AI-Edit-XMP-Findings.md"]
 sources = [
-  "plugin/LrGeniusAI.lrdevplugin/TaskDevelopExperiments.lua",
-  "plugin/LrGeniusAI.lrdevplugin/DevelopExperiments.lua",
   # "What the answers change" and "Still open" name the LuaOptions fields
   # each experiment bears on (LuaOptions::PROVISIONAL).
   "server-rs/crates/lrg-develop/src/lua/write.rs",

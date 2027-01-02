@@ -513,8 +513,8 @@ describe("photo identity without photo metadata writes", function()
 			{ second, first, second },
 			SearchIndexAPI.findPhotosByPhotoIds({ "meta1:existing", id, "meta1:existing" })
 		)
-		assert.are.equal(first, SearchIndexAPI.findPhotoByPhotoId(id))
-		assert.is_nil(SearchIndexAPI.findPhotoByPhotoId("missing"))
+		assert.are.equal(first, SearchIndexAPI.findPhotosByPhotoIds({ id })[1])
+		assert.is_nil(SearchIndexAPI.findPhotosByPhotoIds({ "missing" })[1])
 	end)
 
 	it("matches results after a restart using catalog IDs even when old photo IDs differ", function()
@@ -523,7 +523,7 @@ describe("photo identity without photo metadata writes", function()
 		catalog = newCatalog(catalog.properties)
 		local reopened = newPhoto("one", legacy())
 		photos = { reopened }
-		assert.are.equal(reopened, SearchIndexAPI.findPhotoByPhotoId(id))
+		assert.are.equal(reopened, SearchIndexAPI.findPhotosByPhotoIds({ id })[1])
 		assert.same({}, SearchIndexAPI.findPhotosByPhotoIds({ "meta1:existing" }))
 	end)
 
@@ -531,7 +531,7 @@ describe("photo identity without photo metadata writes", function()
 		prefs.useGlobalPhotoId = false
 		local photo = newPhoto("one")
 		assert.are.equal("one", SearchIndexAPI.getPhotoIdForPhoto(photo))
-		assert.are.equal(photo, SearchIndexAPI.findPhotoByPhotoId("one"))
+		assert.are.equal(photo, SearchIndexAPI.findPhotosByPhotoIds({ "one" })[1])
 		assert.is_true(SearchIndexAPI.claimPhotosForCatalog())
 		assert.same({ "one" }, requests[1].body.photo_ids)
 		assert.are.equal(0, catalog.writes)

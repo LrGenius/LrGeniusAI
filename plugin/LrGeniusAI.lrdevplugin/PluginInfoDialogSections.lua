@@ -746,12 +746,6 @@ function PluginInfoDialogSections.sectionsForBottomOfDialog(f, propertyTable)
 						Util.runTaskFile("TaskAutomatedTests.lua")
 					end,
 				}),
-				f:push_button({
-					title = "Run Develop-Settings Experiments...",
-					action = function()
-						Util.runTaskFile("TaskDevelopExperiments.lua")
-					end,
-				}),
 			}),
 		}
 	end

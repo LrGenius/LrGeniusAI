@@ -5,10 +5,8 @@
 //! it). This test keeps the name from coming back as a key literal.
 //!
 //! Scanned: every `.rs` file under `server-rs/crates/*/src` and the plugin's
-//! `DevelopEditManager.lua`, comments excluded. Allowed: the develop
-//! experiments (`*DevelopExperiments*.lua`), which write `Temp` on purpose to
-//! observe what Lightroom does with it, and the one constant the Lua writer
-//! refuses it with (`ALLOWED_LINES`).
+//! `DevelopEditManager.lua`, comments excluded. Allowed: the one
+//! constant the Lua writer refuses it with (`ALLOWED_LINES`).
 //!
 //! CI runs it twice: with the rest of `cargo test --workspace` in
 //! `server-rs-tests.yml` (only on `server-rs/**` changes), and on its own in
@@ -44,12 +42,6 @@ const ALLOWED_LINES: &[(&str, &str)] = &[(
     "server-rs/crates/lrg-develop/src/lua/write.rs",
     r#"pub const RETIRED_TEMP_KEY: &str = "Temp";"#,
 )];
-
-fn is_allowlisted(path: &Path) -> bool {
-    path.file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|n| n.contains("DevelopExperiments"))
-}
 
 /// The line without its comment. Naive about comment markers inside string
 /// literals, which is the safe direction: at worst it hides the end of a line
@@ -162,7 +154,7 @@ fn no_code_uses_temp_as_a_develop_key() {
 
     let mut report = Vec::new();
     let mut allowed_seen = 0;
-    for file in files.iter().filter(|f| !is_allowlisted(f)) {
+    for file in &files {
         let text = std::fs::read_to_string(file).unwrap();
         let is_lua = file.extension().is_some_and(|e| e == "lua");
         let rel = file.strip_prefix(&root).unwrap_or(file);

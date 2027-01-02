@@ -1,8 +1,9 @@
 //! [`DevelopSettings`] → the Lua table `photo:applyDevelopSettings()` takes,
 //! as the JSON the plugin's `JSON.lua` decodes into that table.
 //!
-//! **Provisional.** Experiments E1, E2, E4 and E11 (the plugin task
-//! `TaskDevelopExperiments.lua`) show which write-side forms Lightroom
+//! **Provisional.** Experiments E1, E2, E4 and E11 (run by a
+//! plugin task since removed; results in the wiki page
+//! Dev-AI-Edit-XMP-Findings) show which write-side forms Lightroom
 //! accepts. Every alternative they measure that shapes the table is a
 //! switch in [`LuaOptions`]; the writer decides none of them. The defaults
 //! sit in one place, [`LuaOptions::PROVISIONAL`], and how far the evidence
@@ -173,7 +174,7 @@ pub enum FlagAs {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MaskForm {
     /// The "compute me" form of Adobe's adaptive presets, the form
-    /// `DevelopExperiments.aiMaskTool` (E2, E4) applies: an AI mask gets
+    /// E2 and E4 applied: an AI mask gets
     /// `MaskVersion` 1, `ReferencePoint` `"0.500000 0.500000"` and
     /// `ErrorReason` 0, a luminance range `CorrectionRangeMask.Version` 3 and
     /// `SampleType` 0, when the model does not have them. (No experiment
@@ -189,7 +190,7 @@ pub enum MaskForm {
 pub enum LocalForm {
     /// Every key of [`ADAPTIVE_PRESET_LOCALS`], at 0 unless the model has a
     /// value for it: the correction form of Adobe's adaptive presets, which
-    /// E2 and E4 apply (`DevelopExperiments.aiMaskCorrection`). The legacy
+    /// E2 and E4 applied. The legacy
     /// PV2010 keys in it (`LocalExposure`, `LocalClarity`, ...) are written
     /// only as this 0; a value of theirs never passes the policy filter.
     AdaptivePreset,
@@ -199,10 +200,9 @@ pub enum LocalForm {
 
 /// The `Local*` keys every correction of Adobe's adaptive presets carries,
 /// in their order; [`LocalForm::AdaptivePreset`] writes each at 0 unless
-/// the model has a value. The same list as `LOCAL_KEYS` in
-/// `plugin/LrGeniusAI.lrdevplugin/DevelopExperiments.lua` (pinned by
-/// `tests/lua_wire_goldens.rs`), so the writer can produce the correction
-/// form E2 and E4 apply.
+/// the model has a value. The same list, in the same order, that E2 and E4
+/// applied, so their results vouch for the form the writer produces: keep it
+/// as it is.
 pub const ADAPTIVE_PRESET_LOCALS: &[&str] = &[
     "LocalExposure",
     "LocalHue",

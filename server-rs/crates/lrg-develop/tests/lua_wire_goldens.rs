@@ -33,8 +33,7 @@
 //!   `LuaOptions` field and re-blessing needs no test or reader change;
 //! - `wire/key_classes.txt`, the registry's key classes for the plugin
 //!   spec, generated here like the goldens;
-//! - the adaptive-preset `Local*` list against the experiments' own
-//!   (`DevelopExperiments.lua`).
+//! - the adaptive-preset `Local*` list against the registry.
 
 #[allow(dead_code)] // `header` is for the XMP tests
 #[path = "support/flat.rs"]
@@ -736,22 +735,10 @@ fn every_golden_case_is_clean_under_every_option_flip() {
 
 // --- the plugin side's inputs ----------------------------------------------
 
-/// The `Local*` keys of Adobe's adaptive-preset corrections: the writer's
-/// [`ADAPTIVE_PRESET_LOCALS`] is the list the experiments apply
-/// (`LOCAL_KEYS` in `DevelopExperiments.lua`), in the same order, so a
-/// passing E2/E4 vouches for the form `LocalForm::AdaptivePreset` writes.
+/// Every `Local*` key the writer puts on a correction
+/// ([`ADAPTIVE_PRESET_LOCALS`]) is a correction key of the registry.
 #[test]
-fn the_adaptive_preset_locals_are_the_experiments_own() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../plugin/LrGeniusAI.lrdevplugin/DevelopExperiments.lua");
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
-    let start = text
-        .find("local LOCAL_KEYS = {")
-        .expect("DevelopExperiments.lua has no LOCAL_KEYS");
-    let body = &text[start..];
-    let body = &body[..body.find('}').expect("LOCAL_KEYS is not closed")];
-    let theirs: Vec<&str> = body.split('"').skip(1).step_by(2).collect();
-    assert_eq!(theirs, ADAPTIVE_PRESET_LOCALS);
+fn the_adaptive_preset_locals_are_correction_keys() {
     for k in ADAPTIVE_PRESET_LOCALS {
         assert!(
             registry::lookup(Level::Correction, k).is_some(),

@@ -126,10 +126,6 @@ if _G.prefs.enableValidation == nil then
 	_G.prefs.enableValidation = true
 end
 
-if _G.prefs.showCosts == nil then
-	_G.prefs.showCosts = true
-end
-
 if _G.prefs.generateLanguage == nil then
 	_G.prefs.generateLanguage = Defaults.defaultGenerateLanguage
 end
@@ -234,14 +230,6 @@ end
 -- none of its items carry.
 _G.prefs.prompt = Util.resolvePromptName(_G.prefs.prompts, _G.prefs.prompt, Defaults.defaultPromptName)
 
-if _G.prefs.editPrompts == nil then
-	_G.prefs.editPrompts = { Default = Defaults.defaultEditSystemInstruction }
-end
-
-if _G.prefs.editPrompt == nil then
-	_G.prefs.editPrompt = Defaults.defaultEditPromptName
-end
-
 if _G.prefs.backendServerUrl == nil or _G.prefs.backendServerUrl == "" then
 	_G.prefs.backendServerUrl = Defaults.defaultBackendServerUrl
 end
@@ -263,10 +251,6 @@ end
 -- most of a catalog.
 if _G.prefs.autoIndexCleanup == nil then
 	_G.prefs.autoIndexCleanup = true
-end
-
-if _G.prefs.useLightroomKeywords == nil then
-	_G.prefs.useLightroomKeywords = false
 end
 
 if _G.prefs.topLevelKeyword == nil then
