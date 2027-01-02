@@ -2,33 +2,44 @@
 
 /// Cosine distance, `1 - similarity`, in `0..=2`. `None` when a vector has no
 /// direction (all zeros), so there is nothing to compare.
-///
-/// A search runs this over every photo in the catalog. The sums are kept in
-/// lanes because the compiler may not reorder a plain float sum, and so could
-/// not vectorize it.
 pub fn cosine_distance(a: &[f32], b: &[f32]) -> Option<f64> {
-    const LANES: usize = 8;
-    let (mut dot, mut norm_a, mut norm_b) = ([0f64; LANES], [0f64; LANES], [0f64; LANES]);
-    let mut add = |lane: usize, x: f32, y: f32| {
-        let (x, y) = (x as f64, y as f64);
-        dot[lane] += x * y;
-        norm_a[lane] += x * x;
-        norm_b[lane] += y * y;
-    };
-    let ((xs, x_rest), (ys, y_rest)) = (a.as_chunks::<LANES>(), b.as_chunks::<LANES>());
-    for (x, y) in xs.iter().zip(ys) {
-        for lane in 0..LANES {
-            add(lane, x[lane], y[lane]);
-        }
-    }
-    for (x, y) in x_rest.iter().zip(y_rest) {
-        add(0, *x, *y);
-    }
-    let [dot, norm_a, norm_b] = [dot, norm_a, norm_b].map(|lanes| lanes.iter().sum::<f64>());
+    cosine_distance_with_norms(a, norm(a), b, norm(b))
+}
+
+/// [`cosine_distance`] for a caller that compares many vectors with each other
+/// and computes each [`norm`] once. Gives bit for bit the same result.
+pub fn cosine_distance_with_norms(a: &[f32], norm_a: f64, b: &[f32], norm_b: f64) -> Option<f64> {
     if norm_a == 0.0 || norm_b == 0.0 {
         return None;
     }
-    Some(1.0 - (dot / (norm_a.sqrt() * norm_b.sqrt())).clamp(-1.0, 1.0))
+    Some(1.0 - (dot(a, b) / (norm_a * norm_b)).clamp(-1.0, 1.0))
+}
+
+/// The length (L2 norm) of a vector.
+pub fn norm(v: &[f32]) -> f64 {
+    dot(v, v).sqrt()
+}
+
+/// A search runs this over every photo in the catalog. The sum is kept in
+/// lanes because the compiler may not reorder a plain float sum, and so could
+/// not vectorize it.
+fn dot(a: &[f32], b: &[f32]) -> f64 {
+    const LANES: usize = 8;
+    let common = a.len().min(b.len());
+    let (xs, x_rest) = a[..common].as_chunks::<LANES>();
+    let (ys, y_rest) = b[..common].as_chunks::<LANES>();
+    let mut lanes = [0f64; LANES];
+    for (x, y) in xs.iter().zip(ys) {
+        for lane in 0..LANES {
+            lanes[lane] += x[lane] as f64 * y[lane] as f64;
+        }
+    }
+    let rest: f64 = x_rest
+        .iter()
+        .zip(y_rest)
+        .map(|(x, y)| *x as f64 * *y as f64)
+        .sum();
+    lanes.iter().sum::<f64>() + rest
 }
 
 #[cfg(test)]
