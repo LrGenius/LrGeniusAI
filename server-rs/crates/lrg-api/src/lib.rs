@@ -61,6 +61,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .merge(routes::index_by_reference::router())
         .merge(routes::jobs::router())
         .merge(routes::search::router())
+        .merge(routes::search_history::router())
         .merge(routes::find_similar::router())
         .merge(routes::group_similar::router())
         .merge(routes::edit::router())

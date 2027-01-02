@@ -92,57 +92,68 @@ async fn database_stats(
         // number that says whether the organism pre-filter is earning its
         // keep.
         let (mut with_species, mut with_species_id) = (0u64, 0u64);
-        for (id, m) in store
-            .scan_meta(IMAGE_TABLE)
-            .await
-            .map_err(|e| e.to_string())?
-        {
-            if let Some(cat) = catalog_id {
-                if !meta::parse_catalog_ids(&m).contains(cat) {
-                    continue;
+        let fields = [
+            meta::CATALOG_IDS_FIELD,
+            meta::HAS_EMBEDDING_FIELD,
+            meta::EMBEDDING_MODEL_FIELD,
+            "title",
+            "caption",
+            "keywords",
+            "flattened_keywords",
+            "species_rank",
+        ];
+        store
+            .for_each_row(IMAGE_TABLE, false, &fields, |id, _, m| {
+                if let Some(cat) = catalog_id {
+                    if !meta::parse_catalog_ids(&m).contains(cat) {
+                        return;
+                    }
                 }
-            }
-            total += 1;
-            if meta::has_embedding(&m) {
-                with_embedding += 1;
-                if m.get(meta::EMBEDDING_MODEL_FIELD)
+                total += 1;
+                if meta::has_embedding(&m) {
+                    with_embedding += 1;
+                    if m.get(meta::EMBEDDING_MODEL_FIELD)
+                        .and_then(Value::as_str)
+                        .is_some_and(|stored| stored != lrg_ml::siglip::MODEL_ID)
+                    {
+                        with_outdated_embedding += 1;
+                    }
+                }
+                if non_empty(&m, "title") {
+                    with_title += 1;
+                }
+                if non_empty(&m, "caption") {
+                    with_caption += 1;
+                }
+                if non_empty(&m, "keywords") || non_empty(&m, "flattened_keywords") {
+                    with_keywords += 1;
+                }
+                if species_ids.contains(id) {
+                    with_species += 1;
+                }
+                if m.get("species_rank")
                     .and_then(Value::as_str)
-                    .is_some_and(|stored| stored != lrg_ml::siglip::MODEL_ID)
+                    .is_some_and(|r| r != "none")
                 {
-                    with_outdated_embedding += 1;
+                    with_species_id += 1;
                 }
-            }
-            if non_empty(&m, "title") {
-                with_title += 1;
-            }
-            if non_empty(&m, "caption") {
-                with_caption += 1;
-            }
-            if non_empty(&m, "keywords") || non_empty(&m, "flattened_keywords") {
-                with_keywords += 1;
-            }
-            if species_ids.contains(&id) {
-                with_species += 1;
-            }
-            if m.get("species_rank")
-                .and_then(Value::as_str)
-                .is_some_and(|r| r != "none")
-            {
-                with_species_id += 1;
-            }
-        }
-
-        let face_rows = store
-            .scan_meta(FACE_TABLE)
+            })
             .await
             .map_err(|e| e.to_string())?;
-        let faces_total = face_rows.len();
-        let persons: BTreeSet<String> = face_rows
-            .iter()
-            .filter_map(|(_, m)| m.get("person_id").and_then(Value::as_str))
-            .filter(|p| !p.is_empty() && *p != "person_unassigned")
-            .map(str::to_string)
-            .collect();
+
+        let mut faces_total = 0u64;
+        let mut persons: BTreeSet<String> = BTreeSet::new();
+        store
+            .for_each_row(FACE_TABLE, false, &["person_id"], |_, _, m| {
+                faces_total += 1;
+                if let Some(Value::String(person)) = m.get("person_id") {
+                    if !person.is_empty() && person != "person_unassigned" {
+                        persons.insert(person.clone());
+                    }
+                }
+            })
+            .await
+            .map_err(|e| e.to_string())?;
 
         Ok(json!({
             "photos": {"total": total, "with_embedding": with_embedding,

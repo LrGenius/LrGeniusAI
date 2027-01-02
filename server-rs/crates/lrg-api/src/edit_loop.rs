@@ -46,7 +46,7 @@ use crate::state::AppState;
 
 /// A session nobody has touched for this long is dropped: the plugin that
 /// drove it is gone.
-const IDLE_LIMIT: Duration = Duration::from_secs(30 * 60);
+const IDLE_LIMIT: Duration = Duration::from_secs(10 * 60);
 
 /// Long edge of every image the model sees. Larger costs tokens on every
 /// turn and shows the model nothing an edit decision needs.

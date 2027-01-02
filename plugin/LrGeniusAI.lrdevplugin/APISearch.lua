@@ -91,6 +91,66 @@ function SearchIndexAPI.searchIndex(searchTerm, photosToSearch, searchOptions)
 end
 
 ---
+-- Tells the backend that a search by term is likely soon, so that it loads the
+-- search model while the user is still typing. Returns at once; runs in its
+-- own task.
+--
+-- A failure is only logged: nothing was asked for yet, and the search itself
+-- loads the model again and reports what is wrong.
+--
+function SearchIndexAPI.prepareSearch()
+	LrTasks.startAsyncTask(function()
+		local _, err = SearchIndexAPI._request("POST", SearchIndexAPI.url("SEARCH_PREPARE"), {})
+		if err then
+			log:warn("Could not prepare the search model: " .. tostring(err))
+		end
+	end)
+end
+
+---
+-- The last search terms, newest first. The backend keeps them, for the dialog
+-- and the browser page alike. Terms the plug-in still has in its own settings,
+-- from before that, are handed over once.
+--
+-- A failure is only logged: the dialog then opens without suggestions, and the
+-- search itself reports a backend that does not answer.
+--
+-- @return table List of terms, possibly empty.
+--
+function SearchIndexAPI.getSearchHistory()
+	local url = SearchIndexAPI.url("SEARCH_HISTORY")
+	local old = prefs.searchHistory
+	local handOver = type(old) == "table" and #old > 0
+	local result, err
+	if handOver then
+		result, err = SearchIndexAPI._request("POST", url, { terms = old })
+	else
+		result, err = SearchIndexAPI._request("GET", url)
+	end
+	if err or type(result) ~= "table" or type(result.terms) ~= "table" then
+		log:warn("Could not read the search history: " .. tostring(err))
+		return handOver and old or {}
+	end
+	if handOver then
+		prefs.searchHistory = nil
+	end
+	return result.terms
+end
+
+---
+-- Puts a term at the top of the search history. Returns at once; runs in its
+-- own task. A failure is only logged, as in getSearchHistory.
+--
+function SearchIndexAPI.rememberSearchTerm(term)
+	LrTasks.startAsyncTask(function()
+		local _, err = SearchIndexAPI._request("POST", SearchIndexAPI.url("SEARCH_HISTORY"), { term = term })
+		if err then
+			log:warn("Could not save the search term: " .. tostring(err))
+		end
+	end)
+end
+
+---
 -- The genres a search can be restricted to, from the classifier's own list.
 --
 -- @return table|nil `{ { id = "macro", label = "Macro" }, ... }` — `other` last — or nil

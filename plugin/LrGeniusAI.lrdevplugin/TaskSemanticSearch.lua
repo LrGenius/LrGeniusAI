@@ -74,7 +74,7 @@ local function buildCoverageWarning()
 	return table.concat(lines, "\n\n")
 end
 
-local function showAdvancedSearchDialog(ctx, coverageWarning, genres)
+local function showAdvancedSearchDialog(ctx, coverageWarning, genres, history)
 	local props = LrBinding.makePropertyTable(ctx)
 	props.searchTerm = ""
 	-- Scope and search-in options from prefs (persisted)
@@ -144,7 +144,7 @@ local function showAdvancedSearchDialog(ctx, coverageWarning, genres)
 				f:combo_box({
 					value = bind("searchTerm"),
 					immediate = true,
-					items = Util.historyItems(prefs.searchHistory),
+					items = Util.historyItems(history),
 					width_in_chars = 40,
 				}),
 			}),
@@ -361,7 +361,7 @@ local function showAdvancedSearchDialog(ctx, coverageWarning, genres)
 		prefs.searchMinAestheticPosition = props.minAestheticPosition
 		prefs.searchGenre = props.searchGenre
 		if Util.trim(props.searchTerm or "") ~= "" then
-			prefs.searchHistory = Util.pushHistory(prefs.searchHistory, props.searchTerm, Defaults.inputHistoryLength)
+			SearchIndexAPI.rememberSearchTerm(props.searchTerm)
 		end
 		props.genreItems = genreItems
 		props.openInBrowser = result == "other"
@@ -382,7 +382,15 @@ LrTasks.startAsyncTask(function()
 			return
 		end
 
-		local props = showAdvancedSearchDialog(context, buildCoverageWarning(), SearchIndexAPI.getSearchGenres())
+		if prefs.searchInSemanticSiglip ~= false then
+			SearchIndexAPI.prepareSearch()
+		end
+		local props = showAdvancedSearchDialog(
+			context,
+			buildCoverageWarning(),
+			SearchIndexAPI.getSearchGenres(),
+			SearchIndexAPI.getSearchHistory()
+		)
 		if props == nil then
 			return
 		end
@@ -392,7 +400,10 @@ LrTasks.startAsyncTask(function()
 			return
 		end
 		local hasTerm = Util.trim(props.searchTerm or "") ~= ""
-		if hasTerm and not Util.waitForServerDialog({ requireClip = true }) then
+		-- The full check again only when the model (or the backend) is not ready:
+		-- it also asks every local AI provider for its models, which would be
+		-- waiting time between the click and the results.
+		if hasTerm and not SearchIndexAPI.isClipReady() and not Util.waitForServerDialog({ requireClip = true }) then
 			return
 		end
 

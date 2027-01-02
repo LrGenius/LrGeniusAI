@@ -327,8 +327,11 @@ async fn unload(State(state): State<Arc<AppState>>) -> Json<Value> {
     state.siglip.unload();
     state.aesthetic.unload();
     state.face.unload();
+    state.face_state.unload();
     state.subject.unload();
     state.bioclip.unload();
+    state.llm.unload_if_unused();
+    state.mlx.unload_if_unused();
     // Store handles stay open (LanceDB keeps its own lazy IO, nothing to
     // proactively drop).
     Json(json!({"status": "Resources unloaded successfully."}))

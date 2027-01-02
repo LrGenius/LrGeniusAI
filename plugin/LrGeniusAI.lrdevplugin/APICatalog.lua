@@ -468,43 +468,45 @@ function SearchIndexAPI.findPhotosByPhotoIds(photoIds)
 		return photos
 	end
 
-	local idSet = {}
-	local remaining = 0
-	for _, photoId in ipairs(photoIds) do
-		if not idSet[photoId] then
-			idSet[photoId] = true
-			remaining = remaining + 1
-		end
-	end
-
-	local photoById = {}
-	local identityErrors = {}
+	-- The cached identities first, which touches no file. Only when some IDs are
+	-- still open are photos without a cached identity (imported since) resolved:
+	-- one of them may be the photo an ID means.
 	local startedAt = LrDate.currentTime()
-	local allPhotos = catalog:getAllPhotos()
-	local allPhotosElapsed = math.floor((LrDate.currentTime() - startedAt) * 1000)
-	log:trace(
-		"findPhotosByPhotoIds: catalog:getAllPhotos() returned "
-			.. tostring(#allPhotos)
-			.. " photos in "
-			.. tostring(allPhotosElapsed)
-			.. "ms"
-	)
-
-	for _, photo in ipairs(allPhotos) do
-		-- Resolve through the same catalog cache used for indexing and claims;
-		-- new photos no longer have a globalPhotoId property on the photo.
-		local candidateId, idErr = getPhotoIdForPhoto(photo)
-		if not candidateId then
-			identityErrors[#identityErrors + 1] = tostring(idErr)
+	local photoById, uncached = Util.indexCachedPhotoIds(catalog, catalog:getAllPhotos())
+	local function missingCount()
+		local count = 0
+		for _, photoId in ipairs(photoIds) do
+			if not photoById[photoId] then
+				count = count + 1
+			end
 		end
-		if candidateId and idSet[candidateId] and not photoById[candidateId] then
-			photoById[candidateId] = photo
-			remaining = remaining - 1
-			if remaining == 0 then
-				break
+		return count
+	end
+	local identityErrors = {}
+	if #uncached > 0 and missingCount() > 0 then
+		for index, photo in ipairs(uncached) do
+			local candidateId, idErr = getPhotoIdForPhoto(photo)
+			if not candidateId then
+				identityErrors[#identityErrors + 1] = tostring(idErr)
+			elseif not photoById[candidateId] then
+				photoById[candidateId] = photo
+				if index % 100 == 0 and missingCount() == 0 then
+					break
+				end
+			end
+			if index % 100 == 0 then
+				LrTasks.yield()
 			end
 		end
 	end
+	log:trace(
+		string.format(
+			"findPhotosByPhotoIds: looked up %d IDs in %d ms, %d photo(s) without a cached ID",
+			#photoIds,
+			math.floor((LrDate.currentTime() - startedAt) * 1000),
+			#uncached
+		)
+	)
 
 	if #identityErrors > 0 then
 		ErrorHandler.handleError("Could not resolve photo identities", SearchIndexAPI.condenseMessages(identityErrors))

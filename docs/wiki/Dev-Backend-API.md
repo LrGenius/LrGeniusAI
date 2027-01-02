@@ -157,7 +157,11 @@ Gracefully shuts down the backend process.
 Restarts the backend process. The new process starts once this one has let go of the port; under the macOS installer's LaunchAgent, launchd starts it.
 
 ### `POST /v1/server/unload`
-Unloads heavy ML models from memory without shutting the server down (useful to reclaim VRAM/RAM between sessions).
+Unloads the AI models from memory without shutting the server down: the ONNX models and the local language
+model (llama.cpp or MLX), unless a request or an edit session is working with that one.
+
+Without it, models go by themselves: an ONNX model after 2 minutes without use, the local language model
+after 5 (`AppState::run_maintenance`).
 
 ### `POST /update/apply`
 Installs a release over a local installation: downloads the plugin zip and the
@@ -735,6 +739,26 @@ not a match. Without a term, photos in scope with no score are counted the same 
 `warnings` (a list) and `warning` (the same joined, for clients that predate it) appear whenever
 there is something to say; before this the route only ever returned `warning` for a missing model.
 
+### `POST /v1/search/prepare`
+Starts loading the SigLIP2 text tower for a search that is likely soon. The Search Photos dialog and
+the browser search page call it when they open (the page again when the search field gets the focus),
+so that the seconds it takes pass while the user types. No body. Answers at once with
+`{"status": "loading"}`, also when the tower is loaded already, or `{"status": "not_downloaded"}`.
+A failed load is only logged: the search that follows tries again and reports it in `warnings`.
+
+### `GET /v1/search/history`
+### `POST /v1/search/history`
+The last 50 search terms, newest first, as `{"terms": ["heron", "…"]}`, shared by the Search Photos dialog
+and the browser search page. `POST` takes `term`, which was just searched for and goes to the front
+(one entry per term, whatever its case), or `terms`, an older list that goes behind what is there: how the
+plugin and the page hand over what they kept before the backend did. It answers with the new list. Only
+searches the user ran on purpose are posted, not each one the page makes while they type.
+
+The terms are in `search_history.json` beside the database, and each term's embedding, once a search has
+made it, in the `text_embeddings` table under the model id `<model>#query`. `/v1/search` takes it from there,
+so an old search needs no text tower, even after a restart. Both are part of a database backup. An embedding
+goes when its term drops out of the 50. 400 when no catalog is open.
+
 ### `GET /v1/search/genres`
 The genres a search can be restricted to, `{"genres": [{"id": "macro", "label": "Macro"}, ...]}`,
 `other` last. From `lrg_ml::genre::GENRES`, the list the classifier itself uses, so a UI never
@@ -1217,7 +1241,7 @@ the edit, the model sees the render with its measurements and corrects, until it
 calls `finish` or runs out of edits. Lightroom has to sit between the rounds, so
 the backend keeps the conversation in memory (`lrg_api::edit_loop`) and the plugin
 drives it (`EditLoop.lua`): apply the step's table, render, upload the render to
-`…/render`, repeat. Sessions nobody touches for 30 minutes are dropped.
+`…/render`, repeat. Sessions nobody touches for 10 minutes are dropped.
 
 Multipart:
 
@@ -1576,7 +1600,6 @@ plugin being there.
   },
   "defaults": { "scope": "all", "relevance_strictness": 50, "max_results": 300, "sort": "relevance",
                 "min_aesthetic_position": 0, "genre": "all", "metadata": true },
-  "history": ["heron", "…"],
   "notices": ["12 of 14000 photos have no search index yet …"]
 }
 ```

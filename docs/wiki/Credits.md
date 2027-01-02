@@ -15,7 +15,7 @@ LrGeniusAI is made possible by these amazing open-source projects and AI framewo
 - **ONNX Runtime**: Cross-platform, high performance ML inferencing, used via the `ort` crate for SigLIP2, BioCLIP 2, YuNet and FaceNet. [Website](https://onnxruntime.ai/)
 - **LanceDB**: Embedded vector database storing embeddings and metadata. [Website](https://lancedb.com/)
 - **axum / tokio**: Async HTTP server and runtime for `geniusai-server`. [GitHub](https://github.com/tokio-rs/axum)
-- **Hugging Face Tokenizers**: Fast tokenizers used for the SigLIP2 text tower. [GitHub](https://github.com/huggingface/tokenizers)
+- **Hugging Face Tokenizers**: The reference our tokenizer for the SigLIP2 text tower is tested against. [GitHub](https://github.com/huggingface/tokenizers)
 - **rmcp** (Apache-2.0): The official Rust SDK for the Model Context Protocol; serves the `/mcp` endpoint AI agents connect to, and connects the in-app chat to the same tools. [GitHub](https://github.com/modelcontextprotocol/rust-sdk)
 
 ## Species Identification

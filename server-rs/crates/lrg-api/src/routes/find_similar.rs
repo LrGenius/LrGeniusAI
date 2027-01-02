@@ -25,6 +25,16 @@ fn phash_to_int(value: Option<&Value>) -> Option<u64> {
     u64::from_str_radix(s, 16).ok()
 }
 
+/// What a photo in scope is compared by.
+struct Candidate {
+    photo_id: String,
+    phash: Option<u64>,
+    /// `None` when either photo has no embedding, or they are from two models.
+    clip_distance: Option<f64>,
+    /// It has an embedding, but from another model.
+    other_model: bool,
+}
+
 async fn find_similar(State(state): State<Arc<AppState>>, body: Option<Json<Value>>) -> Response {
     let data = body.map(|Json(v)| v).unwrap_or_else(|| json!({}));
     let photo_id = data
@@ -112,32 +122,6 @@ async fn find_similar(State(state): State<Arc<AppState>>, body: Option<Json<Valu
         }
     }
 
-    let all_records = match store.scan_all(IMAGE_TABLE).await {
-        Ok(r) => r,
-        Err(e) => {
-            return (
-                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": e.to_string()})),
-            )
-                .into_response()
-        }
-    };
-    let candidates: Vec<_> = all_records
-        .into_iter()
-        .filter(|r| r.id != photo_id)
-        .filter(|r| {
-            scope_photo_ids
-                .as_ref()
-                .is_none_or(|ids| ids.contains(&r.id))
-        })
-        .filter(|r| {
-            scope_photo_ids.is_some()
-                || catalog_id
-                    .as_ref()
-                    .is_none_or(|cid| meta::parse_catalog_ids(&r.metadata).contains(cid.as_str()))
-        })
-        .collect();
-
     // Photos analyzed with another model than this one cannot be compared by
     // embedding.
     let model_of = |metadata: &Map<String, Value>| {
@@ -148,29 +132,64 @@ async fn find_similar(State(state): State<Arc<AppState>>, body: Option<Json<Valu
             .to_string()
     };
     let target_model = model_of(&target.metadata);
-    let comparable = |metadata: &Map<String, Value>| model_of(metadata) == target_model;
+    let phash_of = |m: &Map<String, Value>| phash_to_int(m.get("cull_phash").or(m.get("phash")));
 
-    if similarity_mode == "clip" {
-        let Some(target_emb) = target.vector.as_ref() else {
+    let by_clip = similarity_mode == "clip";
+    let target_emb = target.vector.as_deref().filter(|_| by_clip || use_clip);
+    let mut candidates: Vec<Candidate> = Vec::new();
+    let scan = store
+        .for_each_row(
+            IMAGE_TABLE,
+            target_emb.is_some(),
+            &[
+                meta::CATALOG_IDS_FIELD,
+                meta::EMBEDDING_MODEL_FIELD,
+                "cull_phash",
+                "phash",
+            ],
+            |id, vector, m| {
+                let in_scope = match &scope_photo_ids {
+                    Some(ids) => ids.contains(id),
+                    None => catalog_id
+                        .as_ref()
+                        .is_none_or(|cid| meta::parse_catalog_ids(&m).contains(cid.as_str())),
+                };
+                if id == photo_id || !in_scope {
+                    return;
+                }
+                let comparable = model_of(&m) == target_model;
+                candidates.push(Candidate {
+                    photo_id: id.to_string(),
+                    phash: phash_of(&m),
+                    clip_distance: target_emb
+                        .zip(vector)
+                        .filter(|_| comparable)
+                        .map(|(a, b)| cosine_distance(a, b)),
+                    other_model: vector.is_some() && !comparable,
+                });
+            },
+        )
+        .await;
+    if let Err(e) = scan {
+        return (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": e.to_string()})),
+        )
+            .into_response();
+    }
+
+    if by_clip {
+        if target_emb.is_none() {
             return Json(json!({
                 "results": [],
                 "warning": "This photo has no image embedding. Run 'Tag & Describe' with embeddings enabled.",
             }))
             .into_response();
-        };
-        let skipped = candidates
-            .iter()
-            .filter(|r| r.vector.is_some() && !comparable(&r.metadata))
-            .count();
+        }
+        let skipped = candidates.iter().filter(|c| c.other_model).count();
         let mut scored: Vec<(String, f64)> = candidates
-            .iter()
-            .filter(|r| comparable(&r.metadata))
-            .filter_map(|r| {
-                Some((
-                    r.id.clone(),
-                    cosine_distance(target_emb, r.vector.as_ref()?),
-                ))
-            })
+            .into_iter()
+            .filter_map(|c| Some((c.photo_id, c.clip_distance?)))
             .collect();
         scored.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
         scored.truncate(max_results);
@@ -191,12 +210,7 @@ async fn find_similar(State(state): State<Arc<AppState>>, body: Option<Json<Valu
     }
 
     // Default: pHash mode, optionally re-ranked by CLIP distance.
-    let target_phash = phash_to_int(
-        target
-            .metadata
-            .get("cull_phash")
-            .or_else(|| target.metadata.get("phash")),
-    );
+    let target_phash = phash_of(&target.metadata);
     let Some(target_phash) = target_phash else {
         return Json(json!({
             "results": [],
@@ -204,30 +218,13 @@ async fn find_similar(State(state): State<Arc<AppState>>, body: Option<Json<Valu
         }))
         .into_response();
     };
-    let target_emb = if use_clip {
-        target.vector.as_ref()
-    } else {
-        None
-    };
-
     let mut results: Vec<(String, u32, Option<f64>)> = candidates
-        .iter()
-        .filter_map(|r| {
-            let cand_phash = phash_to_int(
-                r.metadata
-                    .get("cull_phash")
-                    .or_else(|| r.metadata.get("phash")),
-            )?;
-            let phash_dist = (target_phash ^ cand_phash).count_ones();
-            if phash_dist > phash_max_hamming {
-                return None;
-            }
-            // Only the order among equal hashes rests on this, so a photo that
-            // cannot be compared just sorts last there.
-            let clip_dist = target_emb
-                .filter(|_| comparable(&r.metadata))
-                .and_then(|te| r.vector.as_ref().map(|ce| cosine_distance(te, ce)));
-            Some((r.id.clone(), phash_dist, clip_dist))
+        .into_iter()
+        .filter_map(|c| {
+            let phash_dist = (target_phash ^ c.phash?).count_ones();
+            // Only the order among equal hashes rests on the distance, so a
+            // photo that cannot be compared just sorts last there.
+            (phash_dist <= phash_max_hamming).then_some((c.photo_id, phash_dist, c.clip_distance))
         })
         .collect();
     results.sort_by(|a, b| {

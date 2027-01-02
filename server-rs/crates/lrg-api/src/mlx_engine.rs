@@ -26,10 +26,10 @@ use lrg_providers::local::{
     TextDeltas,
 };
 
-/// How long the model may sit unused before it is dropped. Matches the ONNX
-/// models' and llama.cpp's policy — and here it also reaps the sidecar process,
+/// How long the model may sit unused before it is dropped. Matches
+/// llama.cpp's policy — and here it also reaps the sidecar process,
 /// which is the thing actually holding the weights.
-const IDLE_UNLOAD_AFTER: Duration = Duration::from_secs(30 * 60);
+const IDLE_UNLOAD_AFTER: Duration = Duration::from_secs(5 * 60);
 
 /// Everything that, when changed, requires a reload.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -276,16 +276,27 @@ impl MlxEngineSlot {
         }
     }
 
+    /// Drops the model when nobody has used it for a while.
     pub fn unload_if_idle(&self) {
-        let idle = {
-            let guard = self.loaded.lock().unwrap();
-            guard
-                .as_ref()
-                .is_some_and(|l| l.last_used.elapsed() >= IDLE_UNLOAD_AFTER)
-        };
-        if idle {
-            log::info!("Unloading idle MLX model");
-            self.loaded.lock().unwrap().take();
+        self.unload_unused_for(IDLE_UNLOAD_AFTER);
+    }
+
+    /// Drops the model unless a request is working with it right now.
+    pub fn unload_if_unused(&self) {
+        self.unload_unused_for(Duration::ZERO);
+    }
+
+    fn unload_unused_for(&self, limit: Duration) {
+        let mut guard = self.loaded.lock().unwrap();
+        let Some(loaded) = guard.as_mut() else { return };
+        // A request or an edit session holds the engine as long as it works with
+        // it. Letting go of it here would free nothing, and the next request would
+        // load a second copy beside it, which llama.cpp refuses.
+        if Arc::strong_count(&loaded.engine) > 1 {
+            loaded.last_used = Instant::now();
+        } else if loaded.last_used.elapsed() >= limit {
+            log::info!("Unloading unused MLX model");
+            *guard = None;
         }
     }
 

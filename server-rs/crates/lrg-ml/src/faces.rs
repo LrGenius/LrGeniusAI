@@ -24,8 +24,6 @@ use lrg_imaging::metrics::round4;
 
 use crate::tower::{build_cpu_session, now_unix};
 
-const IDLE_UNLOAD_SECONDS: i64 = 30 * 60;
-
 /// Identifies the detector/recognizer pair that produced a stored face row.
 ///
 /// Stamped onto every `FACE_TABLE` row and onto each photo's `faces_checked`
@@ -438,8 +436,7 @@ impl FaceModel {
     /// looked like an idle timeout in the log, which is the kind of small lie
     /// that costs an hour the next time someone reads it.
     fn unload_with_reason(&self, reason: &str) {
-        let mut guard = self.loaded.lock().unwrap();
-        if guard.take().is_some() {
+        if crate::tower::take(&mut self.loaded.lock().unwrap()) {
             log::debug!("Unloading face models ({reason})");
         }
     }
@@ -449,9 +446,8 @@ impl FaceModel {
     }
 
     pub fn unload_if_idle(&self) {
-        let last = self.last_used_unix.load(Ordering::Relaxed);
-        if last != 0 && now_unix() - last >= IDLE_UNLOAD_SECONDS {
-            self.unload_with_reason("idle");
+        if crate::tower::take_if_idle(&self.loaded, &self.last_used_unix) {
+            log::debug!("Unloading face models (idle)");
         }
     }
 

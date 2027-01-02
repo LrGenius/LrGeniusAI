@@ -5,7 +5,7 @@
 -- Frees the models the backend is holding in memory, on demand.
 --
 -- The backend loads the two SigLIP2 towers, the face pair and BioCLIP lazily
--- and drops them again after 30 minutes without a request. Until this existed
+-- and drops them again after 2 minutes without use. Until this existed
 -- the only way to hand that memory back sooner was to quit Lightroom: the
 -- plug-in called `/server/unload` from its shutdown function and nowhere else,
 -- so a session that indexed a catalog and then sat idle kept several GB
