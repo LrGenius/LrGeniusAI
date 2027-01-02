@@ -913,7 +913,7 @@ async fn remove_image(State(state): State<Arc<AppState>>, body: Option<Json<Valu
         // The faces and the species row go first: once the photo's own row is
         // gone, nothing would lead back to what a failure left behind.
         // delete_faces_by_photo_uuid: face ids are always `{photo_id}_{n}`
-        // (index_upload.rs stamps both photo_id and photo_uuid to the same
+        // (index_upload stamps both photo_id and photo_uuid to the same
         // value), so a prefix delete finds them without a full-table
         // scan_meta — see Store::delete_by_id_prefix for why that scan
         // (decoding every face's metadata, including its base64 thumbnail,
