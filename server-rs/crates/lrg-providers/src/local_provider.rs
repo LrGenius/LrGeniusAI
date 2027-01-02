@@ -37,7 +37,7 @@ use crate::prompts::{
 use crate::provider::LlmProvider;
 use crate::schema::{bounded_for_constrained_decoding, prepare_response_structure};
 use crate::types::{
-    EditGenerationRequest, EditGenerationResponse, MetadataGenerationRequest,
+    fail, fail_edit, EditGenerationRequest, EditGenerationResponse, MetadataGenerationRequest,
     MetadataGenerationResponse,
 };
 
@@ -431,24 +431,6 @@ fn fail_after(uuid: &str, error: String, output: &LocalResponse) -> MetadataGene
         input_tokens: output.prompt_tokens,
         output_tokens: output.completion_tokens,
         ..fail(uuid, error)
-    }
-}
-
-fn fail(uuid: &str, error: String) -> MetadataGenerationResponse {
-    MetadataGenerationResponse {
-        uuid: uuid.to_string(),
-        success: false,
-        error: Some(error),
-        ..Default::default()
-    }
-}
-
-fn fail_edit(uuid: &str, error: String) -> EditGenerationResponse {
-    EditGenerationResponse {
-        uuid: uuid.to_string(),
-        success: false,
-        error: Some(error),
-        ..Default::default()
     }
 }
 

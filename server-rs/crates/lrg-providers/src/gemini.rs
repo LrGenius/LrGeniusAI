@@ -25,7 +25,7 @@ use crate::prompts::{
 };
 use crate::retry::{is_retryable, retry_after, retry_wait, MAX_RETRIES};
 use crate::types::{
-    EditGenerationRequest, EditGenerationResponse, MetadataGenerationRequest,
+    fail, fail_edit, EditGenerationRequest, EditGenerationResponse, MetadataGenerationRequest,
     MetadataGenerationResponse, ProviderError, ReasoningEffort,
 };
 
@@ -796,24 +796,6 @@ fn max_tokens_message(max_tokens: u32, output_tokens: u32, hint: Option<&str>) -
          rather than running short of room: switch to a different Gemini model.",
     );
     msg
-}
-
-fn fail(uuid: &str, error: String) -> MetadataGenerationResponse {
-    MetadataGenerationResponse {
-        uuid: uuid.to_string(),
-        success: false,
-        error: Some(error),
-        ..Default::default()
-    }
-}
-
-fn fail_edit(uuid: &str, error: String) -> EditGenerationResponse {
-    EditGenerationResponse {
-        uuid: uuid.to_string(),
-        success: false,
-        error: Some(error),
-        ..Default::default()
-    }
 }
 
 #[cfg(test)]

@@ -193,6 +193,26 @@ pub struct MetadataGenerationResponse {
     pub warning: Option<String>,
 }
 
+/// The answer of a provider that generated nothing, with the reason.
+pub(crate) fn fail(uuid: &str, error: String) -> MetadataGenerationResponse {
+    MetadataGenerationResponse {
+        uuid: uuid.to_string(),
+        success: false,
+        error: Some(error),
+        ..Default::default()
+    }
+}
+
+/// [`fail`] for an edit.
+pub(crate) fn fail_edit(uuid: &str, error: String) -> EditGenerationResponse {
+    EditGenerationResponse {
+        uuid: uuid.to_string(),
+        success: false,
+        error: Some(error),
+        ..Default::default()
+    }
+}
+
 /// Port of `providers/base.py::EditGenerationRequest`. Deliberately no
 /// `Default` impl: most bool fields default to `true` in Python (unlike
 /// `bool::default()`), so callers must go through [`EditGenerationRequest::new`].

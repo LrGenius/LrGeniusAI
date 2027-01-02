@@ -8,6 +8,8 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value};
 
+use lrg_imaging::metrics::round4;
+
 use crate::culling_config::{get_culling_config, CullingConfig, IntentionalSet, RankingConfig};
 use crate::sets::{detect_intentional_set, SetFrame};
 
@@ -34,15 +36,7 @@ fn effective_embedding(v: &Option<Vec<f32>>) -> Option<&[f32]> {
 }
 
 fn cosine_distance(a: Option<&[f32]>, b: Option<&[f32]>) -> Option<f64> {
-    let (a, b) = (a?, b?);
-    let dot: f64 = a.iter().zip(b).map(|(x, y)| *x as f64 * *y as f64).sum();
-    let norm_a: f64 = a.iter().map(|x| (*x as f64).powi(2)).sum::<f64>().sqrt();
-    let norm_b: f64 = b.iter().map(|x| (*x as f64).powi(2)).sum::<f64>().sqrt();
-    if norm_a == 0.0 || norm_b == 0.0 {
-        return None;
-    }
-    let similarity = (dot / (norm_a * norm_b)).clamp(-1.0, 1.0);
-    Some(1.0 - similarity)
+    crate::vectors::cosine_distance(a?, b?)
 }
 
 /// [`cosine_distance`] with the L2 norms supplied by the caller instead of
@@ -57,10 +51,6 @@ fn cosine_distance_pre(a: Option<(&[f32], f64)>, b: Option<(&[f32], f64)>) -> Op
 
 fn phash_hamming(a: Option<u64>, b: Option<u64>) -> Option<u32> {
     Some((a? ^ b?).count_ones())
-}
-
-fn round4(v: f64) -> f64 {
-    (v * 10000.0).round_ties_even() / 10000.0
 }
 
 fn unit(v: f64) -> f64 {

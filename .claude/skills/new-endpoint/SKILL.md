@@ -36,7 +36,7 @@ writing the handler.
 - **A degraded success is not a success.** If the call worked but lost a
   signal, return it in `"warnings": [...]` next to the result —
   `routes/faces.rs` (`POST /faces/search`) is the example; batch routes return
-  `error_messages` and `warnings` together (`routes/index_upload.rs`).
+  `error_messages` and `warnings` together (`routes/index_upload/mod.rs`).
   Collect warnings in a list, never in one slot, and word each one as what
   the user should do.
 - Log through the `log` facade (`log::warn!` …) — and a log line is not a

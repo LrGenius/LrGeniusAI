@@ -30,7 +30,7 @@ use crate::llm_engine::{settings_for, EngineOverrides};
 use crate::llm_models::{self, CatalogEntry};
 use crate::mlx_engine::MlxEngineSettings;
 use crate::mlx_models;
-use crate::routes::clip::ModelDownloadStatus;
+use crate::routes::clip::{claim_download, download_progress, ModelDownloadStatus};
 use crate::state::AppState;
 
 /// Key for this download group in `AppState::model_download`.
@@ -232,7 +232,7 @@ async fn download_start(State(state): State<Arc<AppState>>, body: Option<Json<Va
         return bad_request(format!("Unknown model id '{id}'."));
     };
 
-    if !claim_download_slot(&state) {
+    if !claim_download(&state, DOWNLOAD_KEY) {
         // This used to answer "started" and drop the request, so the user
         // waited for a model that was never going to arrive.
         return busy_response();
@@ -254,18 +254,6 @@ fn bad_request(message: impl Into<String>) -> Response {
         Json(json!({"error": message.into()})),
     )
         .into_response()
-}
-
-/// Mark the single download slot as taken. `false` if a download is running.
-fn claim_download_slot(state: &AppState) -> bool {
-    let mut downloads = state.model_download.lock().unwrap();
-    let status = downloads.entry(DOWNLOAD_KEY.to_string()).or_default();
-    if status.status == "downloading" {
-        false
-    } else {
-        *status = ModelDownloadStatus::downloading();
-        true
-    }
 }
 
 fn download_running(state: &AppState) -> bool {
@@ -360,7 +348,7 @@ async fn custom_download_start(state: &Arc<AppState>, repo: &str, data: &Value) 
             Ok(check) => check,
             Err(e) => return check_error_response(e),
         };
-    if !claim_download_slot(state) {
+    if !claim_download(state, DOWNLOAD_KEY) {
         return busy_response();
     }
     let downloads = state.model_download.clone();
@@ -392,14 +380,7 @@ fn busy_response() -> Response {
 }
 
 async fn download_status(State(state): State<Arc<AppState>>) -> Json<Value> {
-    let status = state
-        .model_download
-        .lock()
-        .unwrap()
-        .get(DOWNLOAD_KEY)
-        .cloned()
-        .unwrap_or_default();
-    Json(json!(status))
+    download_progress(&state, DOWNLOAD_KEY)
 }
 
 type Downloads = Arc<Mutex<std::collections::HashMap<String, ModelDownloadStatus>>>;

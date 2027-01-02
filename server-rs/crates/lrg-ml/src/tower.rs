@@ -125,7 +125,7 @@ pub(crate) fn status_of<T>(
     }
 }
 
-fn now_unix() -> i64 {
+pub(crate) fn now_unix() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -160,10 +160,36 @@ pub(crate) fn build_session(path: &Path) -> ort::Result<Session> {
     // the OS) — confirmed via per-photo RSS logging showing this same
     // pattern on lrg-ml::faces's sessions. CoreML falls back to CPU for
     // unsupported ops, so this matters on macOS too, not just the
-    // CPU-only platforms. See faces::build_session for the full writeup.
+    // CPU-only platforms. See build_cpu_session for the full writeup.
     builder = builder
         .with_execution_providers([ort::ep::CPU::default().with_arena_allocator(false).build()])?;
     // KleidiAI is left enabled: it is worth ~4x on this tower and no longer
     // leaks on onnxruntime 1.28. See `crate::DISABLE_KLEIDIAI`.
+    crate::apply_kleidiai_policy(builder)?.commit_from_file(path)
+}
+
+/// A CPU-only session, for the graphs that gain nothing from CoreML or do not
+/// qualify for it (a dynamic batch axis, see [`build_session`]).
+///
+/// Disables ONNX Runtime's CPU arena allocator. The arena's default
+/// extend strategy only ever grows (each `Session::run` can mint a new,
+/// larger chunk instead of reusing freed ones) and never returns memory
+/// to the OS — a well-documented onnxruntime behavior, confirmed here by
+/// per-photo RSS logging showing a ~30-40MB step on every single
+/// `detect_faces` call that never comes back down. Falling back to plain
+/// malloc/free per allocation is slower per call but keeps steady-state
+/// memory bounded, which matters far more for a long indexing run.
+///
+/// The detector is convolution-heavy, so it used to be the single largest source
+/// of memory growth during indexing via onnxruntime's leaking KleidiAI
+/// kernels. That leak is gone as of onnxruntime 1.28 and these sessions run
+/// with KleidiAI enabled again — see [`crate::DISABLE_KLEIDIAI`] for the
+/// measurements and the `LRG_DISABLE_KLEIDIAI` escape hatch.
+///
+/// Optimization level pinned per [`crate::OPTIMIZATION_LEVEL`], as in
+/// [`build_session`].
+pub(crate) fn build_cpu_session(path: &Path) -> ort::Result<Session> {
+    let builder = crate::session_builder()?
+        .with_execution_providers([ort::ep::CPU::default().with_arena_allocator(false).build()])?;
     crate::apply_kleidiai_policy(builder)?.commit_from_file(path)
 }

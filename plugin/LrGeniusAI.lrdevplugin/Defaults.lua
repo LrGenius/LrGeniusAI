@@ -33,7 +33,7 @@ Defaults.defaultSpeciesKeyword = "Species"
 Defaults.speciesMinConfidence = 0.35
 
 -- Only run BioCLIP on photos where the organism gate fires. See the
--- `species_prefilter` option in the backend's `index_upload.rs` for why this
+-- `species_prefilter` option in the backend's `index_upload/options.rs` for why this
 -- defaults on.
 Defaults.speciesPrefilter = true
 

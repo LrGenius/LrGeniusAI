@@ -20,6 +20,7 @@ use lrg_analysis::edit_guardrails::{
     GuardrailConfig,
 };
 use lrg_imaging::cull_config::FaceMetricsConfig;
+use lrg_imaging::metrics::round4;
 use lrg_imaging::scene::{scene_state, SceneState, SceneStateConfig};
 use lrg_ml::face_state::{EyeState, FaceGeometry, FaceStateModel};
 use lrg_ml::faces::{FaceModel, FacePass};
@@ -37,10 +38,6 @@ const CONTRAST_FIELDS: [&str; 3] = ["contrast", "clarity", "dehaze"];
 /// The parametric tone-curve fields, in the order they lift or drop the range.
 /// The first two raise the top half, the last two drop the bottom.
 const CURVE_FIELDS: [&str; 4] = ["highlights", "lights", "darks", "shadows"];
-
-fn round4(v: f64) -> f64 {
-    (v * 10000.0).round_ties_even() / 10000.0
-}
 
 fn number(map: &Map<String, Value>, key: &str) -> f64 {
     map.get(key).and_then(Value::as_f64).unwrap_or(0.0)

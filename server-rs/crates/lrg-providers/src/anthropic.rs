@@ -56,7 +56,7 @@ use crate::prompts::{
 use crate::retry::{is_retryable, retry_after, retry_wait, MAX_RETRIES};
 use crate::schema::prepare_response_structure;
 use crate::types::{
-    EditGenerationRequest, EditGenerationResponse, MetadataGenerationRequest,
+    fail, fail_edit, EditGenerationRequest, EditGenerationResponse, MetadataGenerationRequest,
     MetadataGenerationResponse, ReasoningEffort,
 };
 
@@ -1069,24 +1069,6 @@ fn offered_models(entries: &[Value]) -> Vec<String> {
         }
     }
     ids
-}
-
-fn fail(uuid: &str, error: String) -> MetadataGenerationResponse {
-    MetadataGenerationResponse {
-        uuid: uuid.to_string(),
-        success: false,
-        error: Some(error),
-        ..Default::default()
-    }
-}
-
-fn fail_edit(uuid: &str, error: String) -> EditGenerationResponse {
-    EditGenerationResponse {
-        uuid: uuid.to_string(),
-        success: false,
-        error: Some(error),
-        ..Default::default()
-    }
 }
 
 #[cfg(test)]

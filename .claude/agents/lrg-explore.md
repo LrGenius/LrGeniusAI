@@ -39,10 +39,11 @@ endpoint path in Lua and its axum route in Rust), Markdown and TOML.
   `lrg-api`) is not compiled by default, so rust-analyzer knows nothing in it.
   Grep there.
 - On a large Lua file, `documentSymbol` lists every local and every `if`/`for`
-  block (Util.lua comes to about 75 KB). Use `workspaceSymbol` with a name, or
+  block. Use `workspaceSymbol` with a name, or
   grep for `function Util\.name` or `Util\.name *=`, instead.
 - The plugin's modules are globals (`Util`, `SearchIndexAPI`, ...) defined in
-  one file and used in all of them; `findReferences` on `Util.foo` finds the
+  one file (`Util` and `SearchIndexAPI` in several, `Util*.lua` and `API*.lua`)
+  and used in all of them; `findReferences` on `Util.foo` finds the
   callers across files. The busted specs in `plugin/spec/` are left out of the
   Lua index on purpose (their mocks would shadow the real definitions), so
   grep them when tests matter.

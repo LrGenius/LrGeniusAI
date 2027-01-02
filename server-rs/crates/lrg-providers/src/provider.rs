@@ -2,7 +2,7 @@
 //! place that maps a wire provider name onto an implementation.
 //!
 //! Before this existed the same four-arm `match` was copy-pasted across
-//! `index_upload.rs`, `edit.rs`, `keywords.rs`, `server.rs` and `text_llm.rs`,
+//! `index_upload`, `edit.rs`, `keywords.rs`, `server.rs` and `text_llm.rs`,
 //! and they had already drifted apart: `"openai"` was accepted as an alias for
 //! `"chatgpt"` by two of them and rejected by the other three. Name resolution
 //! now happens exactly once, in [`build_provider`].

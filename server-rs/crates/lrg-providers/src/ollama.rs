@@ -18,7 +18,7 @@ use crate::prompts::{
 };
 use crate::schema::prepare_response_structure;
 use crate::types::{
-    EditGenerationRequest, EditGenerationResponse, MetadataGenerationRequest,
+    fail, fail_edit, EditGenerationRequest, EditGenerationResponse, MetadataGenerationRequest,
     MetadataGenerationResponse, ProviderError,
 };
 
@@ -301,24 +301,6 @@ fn read_response(status: u16, text: &str) -> Result<Value, String> {
         return Err(format!("Ollama answered HTTP {status}."));
     }
     answer.ok_or_else(|| "Ollama answered with something that is not JSON.".to_string())
-}
-
-fn fail(uuid: &str, error: String) -> MetadataGenerationResponse {
-    MetadataGenerationResponse {
-        uuid: uuid.to_string(),
-        success: false,
-        error: Some(error),
-        ..Default::default()
-    }
-}
-
-fn fail_edit(uuid: &str, error: String) -> EditGenerationResponse {
-    EditGenerationResponse {
-        uuid: uuid.to_string(),
-        success: false,
-        error: Some(error),
-        ..Default::default()
-    }
 }
 
 fn build_success(

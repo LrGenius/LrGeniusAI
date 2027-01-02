@@ -25,12 +25,13 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use ort::session::Session;
 use ort::value::Tensor;
 
 use crate::bioclip_pre;
+
+use crate::tower::{build_cpu_session, now_unix};
 
 pub const EMBED_DIM: usize = 768;
 const IDLE_UNLOAD_SECONDS: i64 = 30 * 60;
@@ -413,28 +414,6 @@ pub struct BioclipModel {
     taxa_version: Mutex<Option<String>>,
 }
 
-fn now_unix() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
-
-/// CPU-only, arena disabled, KleidiAI per the crate-wide policy — see
-/// [`crate::faces::build_session`]'s writeup for why the arena is off.
-///
-/// No CoreML here even on macOS: this graph has a dynamic batch axis, which
-/// is exactly the case `siglip::build_session` documents as not qualifying
-/// for CoreML's MLProgram path.
-///
-/// Optimization level pinned per [`crate::OPTIMIZATION_LEVEL`] — onnxruntime
-/// segfaults on this exact graph at its own `ORT_ENABLE_ALL` default.
-fn build_session(path: &Path) -> ort::Result<Session> {
-    let builder = crate::session_builder()?
-        .with_execution_providers([ort::ep::CPU::default().with_arena_allocator(false).build()])?;
-    crate::apply_kleidiai_policy(builder)?.commit_from_file(path)
-}
-
 impl BioclipModel {
     pub fn new(paths: BioclipModelPaths) -> Self {
         BioclipModel {
@@ -458,7 +437,7 @@ impl BioclipModel {
         }
         let result = (|| -> Result<Loaded, BioclipError> {
             let head = TaxaHead::load(&self.paths.taxa_bin, &self.paths.taxa_json)?;
-            let image_session = build_session(&self.paths.image_onnx)?;
+            let image_session = build_cpu_session(&self.paths.image_onnx)?;
             Ok(Loaded {
                 image_session,
                 head,
