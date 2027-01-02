@@ -32,7 +32,15 @@ _G.log:enable("logfile")
 
 -- Load modules early
 _G.JSON = require("JSON")
+-- Util: the core first, then the files that add one area each to it.
 require("Util")
+require("UtilPhotos")
+require("UtilPrompts")
+require("UtilKeywords")
+require("UtilHealth")
+require("UtilIndexing")
+require("UtilSearch")
+require("UtilCulling")
 require("Defaults")
 require("MetadataManager")
 require("KeywordConfigProvider")
